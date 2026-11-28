@@ -684,6 +684,106 @@ TEST_F(GenFFTest, Json)
     EXPECT_FALSE(std::filesystem::exists("gen_ff.json"));
 }
 
+/*! \brief Copy the file of atom types of the tests with other vdwtypes
+ * \param[in] fileManager To find the files
+ * \param[in] name        The name of the copy
+ * \param[in] vdwtypes    The new vdwtype of particle types
+ * \param[in] keepOwn     Whether a particle type with another vdwtype
+ *                        keeps its own Van der Waals parameters
+ * \return the name of the copy with its path
+ */
+static std::string vdwtypeFile(gmx::test::TestFileManager               *fileManager,
+                               const std::string                        &name,
+                               const std::map<std::string, std::string> &vdwtypes,
+                               bool                                      keepOwn)
+{
+    std::ifstream in(fileManager->getInputFilePath("forcefields/genff-atomtypes.csv"));
+    auto          copy = fileManager->getTemporaryFilePath(name);
+    std::ofstream out(copy);
+    std::vector<std::string> header;
+    std::string              line;
+    while (std::getline(in, line))
+    {
+        std::vector<std::string> words;
+        std::istringstream       stream(line);
+        std::string              word;
+        while (std::getline(stream, word, '|'))
+        {
+            words.push_back(word);
+        }
+        if (header.empty())
+        {
+            header = words;
+        }
+        else if (!words.empty() && vdwtypes.count(words[0]) > 0)
+        {
+            words.resize(header.size());
+            for (size_t i = 0; i < header.size(); i++)
+            {
+                if (header[i] == "vdwtype")
+                {
+                    words[i] = vdwtypes.at(words[0]);
+                }
+                else if (!keepOwn && header[i].rfind("VANDERWAALS:", 0) == 0)
+                {
+                    words[i].clear();
+                }
+            }
+            line.clear();
+            for (size_t i = 0; i < words.size(); i++)
+            {
+                line += (i > 0 ? "|" : "") + words[i];
+            }
+        }
+        out << line << "\n";
+    }
+    return copy;
+}
+
+// Test: A particle type with a vdwtype of another particle type uses the
+// Van der Waals parameters of that one and has none of its own. It is an
+// error if it has parameters of its own anyway, or if the other one has
+// none of its own.
+TEST_F(GenFFTest, SharedVanDerWaals)
+{
+    const auto output = fileManager().getTemporaryFilePath("generated.xml");
+    {
+        gmx::test::CommandLine cmd;
+        cmd.append("gen_ff");
+        cmd.addOption("-f", vdwtypeFile(&fileManager(), "shared.csv",
+                                        { { "v2f1", "f" }, { "v2cl1", "cl" } }, false));
+        cmd.addOption("-vs", fileManager().getInputFilePath("forcefields/genff-vsites.json"));
+        cmd.addOption("-o", output);
+        ASSERT_EQ(0, gen_ff(cmd.argc(), cmd.argv()));
+        ForceField pd;
+        readForceField(output, &pd);
+        EXPECT_EQ("f", pd.findParticleType("v2f1")->optionValue("vdwtype"));
+        EXPECT_EQ("cl", pd.findParticleType("v2cl1")->optionValue("vdwtype"));
+        // The other ones keep their own
+        EXPECT_EQ("v2br1", pd.findParticleType("v2br1")->optionValue("vdwtype"));
+        EXPECT_EQ("f", pd.findParticleType("f")->optionValue("vdwtype"));
+        const auto &vdw = pd.findForcesConst(InteractionType::VDW);
+        EXPECT_FALSE(vdw.parameterExists(Identifier("v2f1")));
+        EXPECT_FALSE(vdw.parameterExists(Identifier("v2cl1")));
+        EXPECT_TRUE(vdw.parameterExists(Identifier("f")));
+        EXPECT_TRUE(vdw.parameterExists(Identifier("cl")));
+        EXPECT_TRUE(vdw.parameterExists(Identifier("v2br1")));
+        EXPECT_TRUE(validateForceField(pd).empty());
+    }
+    for (const auto &wrong : std::vector<std::pair<std::map<std::string, std::string>, bool>>
+             { { { { "v2f1", "f" } }, true },
+               { { { "v2f1", "nosuchtype" } }, false },
+               { { { "v2f1", "v2cl1" }, { "v2cl1", "cl" } }, false } })
+    {
+        gmx::test::CommandLine cmd;
+        cmd.append("gen_ff");
+        cmd.addOption("-f", vdwtypeFile(&fileManager(), "wrong.csv", wrong.first, wrong.second));
+        cmd.addOption("-vs", fileManager().getInputFilePath("forcefields/genff-vsites.json"));
+        cmd.addOption("-o", output);
+        EXPECT_THROW(gen_ff(cmd.argc(), cmd.argv()), gmx::InvalidInputError) << wrong.first.begin()->second;
+    }
+}
+
 } // namespace
 
 } // namespace alexandria

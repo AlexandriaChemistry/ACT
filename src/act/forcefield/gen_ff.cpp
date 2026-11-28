@@ -584,6 +584,9 @@ void runGenFF(const GenFFOptions &options)
     }
     
     std::map<InteractionType, ForceFieldParameterList> ffpl;
+    // The particle types that use the Van der Waals parameters of another
+    // one, with the name of that one
+    std::map<std::string, std::string> sharedVdw;
     for(const auto &entry : table)
     {
         // Generate particle type
@@ -614,7 +617,18 @@ void runGenFF(const GenFFOptions &options)
             GMX_THROW(gmx::InvalidInputError(gmx::formatString("Unknown element '%s' of atom type %s", elem.c_str(), entry.first.c_str()).c_str()));
         }
         ptp.setOption("atomnumber", gmx::formatString("%d", apropsptr->second.atomnumber()));
-        ptp.setOption("vdwtype", entry.first);
+        // The Van der Waals parameters are those of the particle type
+        // itself, unless the column vdwtype names another one
+        std::string vdwtype = table[entry.first]["vdwtype"];
+        if (vdwtype.empty())
+        {
+            vdwtype = entry.first;
+        }
+        else if (vdwtype != entry.first)
+        {
+            sharedVdw[entry.first] = vdwtype;
+        }
+        ptp.setOption("vdwtype", vdwtype);
         ptp.setOption("vdwcorrtype", entry.first);
         ptp.setOption("induccorrtype", entry.first);
         // Now "parameters"
@@ -742,6 +756,24 @@ void runGenFF(const GenFFOptions &options)
             {
                 key = table[entry.first]["zetatype"];
             }
+            else if (ap->first == InteractionType::VDW && sharedVdw.count(entry.first) > 0)
+            {
+                // Its columns of Van der Waals parameters must be empty
+                const std::string prefix = interactionTypeToString(ap->first) + ":";
+                for (const auto &column : myatype)
+                {
+                    const auto &name = column.first;
+                    const bool  bound = (name.size() > 4 &&
+                                         (name.compare(name.size() - 4, 4, ":min") == 0 ||
+                                          name.compare(name.size() - 4, 4, ":max") == 0));
+                    if (name.rfind(prefix, 0) == 0 && bound && !column.second.empty())
+                    {
+                        GMX_THROW(gmx::InvalidInputError(gmx::formatString("Particle type %s has Van der Waals parameters of its own, but its vdwtype is %s",
+                                                                           entry.first.c_str(), sharedVdw[entry.first].c_str()).c_str()));
+                    }
+                }
+                continue;
+            }
             if (!key.empty())
             {
                 for(const auto &pname : ap->second)
@@ -777,6 +809,18 @@ void runGenFF(const GenFFOptions &options)
                                                                      pmin, pmax, pmut, true, nonneg));
                 }
             }
+        }
+    }
+    // A particle type can only use the Van der Waals parameters of a
+    // particle type that has them itself
+    for (const auto &shared : sharedVdw)
+    {
+        const auto vdw = ffpl.find(InteractionType::VDW);
+        if (sharedVdw.count(shared.second) > 0 || vdw == ffpl.end() ||
+            !vdw->second.parameterExists(Identifier(shared.second)))
+        {
+            GMX_THROW(gmx::InvalidInputError(gmx::formatString("Particle type %s uses the Van der Waals parameters of %s, but %s has none of its own",
+                                                               shared.first.c_str(), shared.second.c_str(), shared.second.c_str()).c_str()));
         }
     }
     // Now add the necessary terms to the final force field.
@@ -897,7 +941,11 @@ int gen_ff(int argc, char*argv[])
         "models, can be specified as a second charge of the atom type with the",
         "columns [TT]:chargeVS:[tt], [TT]:zetaVS:[tt] and [TT]rowVS[tt]. Virtual",
         "sites of type VSITE1 that only carry a charge are replaced by such second",
-        "charges as well.[PAR]"
+        "charges as well.[PAR]",
+        "A particle type has Van der Waals parameters of its own, unless the",
+        "column [TT]vdwtype[tt] names another particle type. Then it uses the",
+        "parameters of that one, which must have them, and has none itself.",
+        "This way a virtual site can share the parameters of an atom type.[PAR]",
         "Some input files are taken from the data directory of ACT, or from",
         "the directory in the ACTDATA environment variable if that is set, namely:[BR]",
         "atomprops.csv - containing properties for atoms.[BR]",
