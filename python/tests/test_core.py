@@ -248,7 +248,7 @@ class ForceFieldTest(unittest.TestCase):
         shell = ff.particle_type("c3_s")
         self.assertEqual(("c3_s", "Shell"), (shell.name, shell.kind))
         self.assertEqual("X", shell.options["element"])
-        self.assertEqual(["charge", "mass", "ref_enthalpy", "zeta"],
+        self.assertEqual(["charge", "mass", "zeta"],
                          [p.name for p in shell.parameters])
         charge = [p for p in shell.parameters if p.name == "charge"][0]
         self.assertEqual(("", "c3_s", -1.2, -2.0, -0.4, "e", "Bounded"),
