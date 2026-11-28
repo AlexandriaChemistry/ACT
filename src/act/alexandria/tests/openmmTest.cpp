@@ -417,6 +417,13 @@ TEST_F(OpenMMXmlTest, WaterVsite3)
     testOpenMM("ACS-pg-vs3", "water_dimer.pdb", true);
 }
 
+// Test: VSITE3FD on water, a site at a fixed distance from the oxygen,
+// which is a local coordinate site in OpenMM
+TEST_F(OpenMMXmlTest, WaterVsite3FD)
+{
+    testOpenMM("ACS-v3fds", "water.sdf", true);
+}
+
 // Test: OpenMM has no four particle virtual sites, hence the amine of
 // methylamine cannot be written
 TEST(OpenMMXmlVsite4Test, Methylamine)
