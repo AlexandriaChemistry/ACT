@@ -54,6 +54,10 @@ const static std::map<const std::string, std::pair<const std::string, double> > 
         { "nm3",         { "nm3", 1 } },
         { "kcal/mol",    { "kJ/mol", CAL2JOULE } },
         { "kJ/mol",      { "kJ/mol", 1 } },
+        { "J/mol",       { "kJ/mol", 1/KILO } },
+        // Joule per molecule
+        { "J",           { "kJ/mol", AVOGADRO/KILO } },
+        { "Joule",       { "kJ/mol", AVOGADRO/KILO } },
         { "kJ/mol e",    { "kJ/mol e", 1 } },
         { "J/mol K",     { "J/mol K", 1 } },
         { "cal/mol K",   { "J/mol K", CAL2JOULE } },
@@ -103,6 +107,8 @@ const static std::map<const std::string, std::pair<const std::string, double> > 
         { "kJ/mol/nm2",  { "kJ/mol/nm2", 1 } },
         { "kJ/mol/nm3",  { "kJ/mol/nm3", 1 } },
         { "kJ/mol/nm4",  { "kJ/mol/nm4", 1 } },
+        // Force constant in Newton per meter, i.e. J/m2 per molecule
+        { "N/m",         { "kJ/mol/nm2", AVOGADRO/(KILO*1e18) } },
         { "e",           { "e", 1 } },
         { "cm^-1",       { "THz", SPEED_OF_LIGHT/1e7 } },
         { "km/mol",      { "nm/mol", 1e-12 } },
