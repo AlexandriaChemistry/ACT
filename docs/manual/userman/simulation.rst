@@ -94,6 +94,8 @@ A finite number of beads gives too low an energy and too high a heat capacity: f
    | Gibbs energy (kJ/mol)       | -18.173  | -18.545 +/- 0.010  | -18.570      |
    +-----------------------------+----------+--------------------+--------------+
 
+The simulation also gives the zero point energy and the enthalpy of formation, as the harmonic values plus what the internal energy of the simulation differs from the harmonic one. The zero point energy is printed with more than one bead only. It is exact if the vibrations are in their ground state and the rotation is classical: for hydrogen fluoride the exact levels give 24.580 kJ/mol in this way, while the lowest level is at 24.656 kJ/mol, since the quantum rotation has an energy that is lower by a third of the rotational constant. The enthalpy of formation follows Eqn. :eq:`dhformT` with the internal energy of the simulation. It needs the experimental data of all atoms at the temperature, and it is meaningful only for a force field with an energy of zero for the separated atoms (:ref:`sec-nma`). For hydrogen fluoride with the potential of Hua it is -277.3 kJ/mol from the normal modes and -277.7 kJ/mol with the exact levels, against -273.3 kJ/mol in experiment (CODATA).
+
 The identical nuclei of a compound are not exchanged in the simulation. As in the normal mode analysis, the rotational symmetry number accounts for them, which is correct unless the temperature is close to the rotational temperature, as for hydrogen below room temperature. The entropy is that of the conformations that the classical simulations reach from the minimum: for a compound with high barriers between conformations they have to be long enough to cross them.
 
 ========================

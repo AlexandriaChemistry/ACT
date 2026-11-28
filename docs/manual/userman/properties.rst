@@ -354,7 +354,7 @@ where :math:`\epsilon_M` is the potential energy of the minimized compound. At t
 .. math:: \Delta_f H^o(M, T) = \Delta_f H^o(M, 0) + \left[ E(T) - E_{\mathrm ZPE} + RT \right] - \sum_X \left[ H^o_X(T) - H^o_X(0) \right]
    :label: dhformT
 
-The values for the atoms and the elements are taken from the `NIST-JANAF`_ tables. Eqn. :eq:`dhform0` has no term for the energy of the atoms: the enthalpy of formation is meaningful only for a force field in which the potential energy is relative to the separated atoms, that is, one with bonds that can dissociate and that was trained on such energies.
+The values for the atoms and the elements are taken from the `NIST-JANAF`_ tables, interpolated linearly between the temperatures of the tables. Eqn. :eq:`dhform0` has no term for the energy of the atoms: the enthalpy of formation is meaningful only for a force field in which the potential energy is relative to the separated atoms. That holds for bonds that go to zero at large distance, such as the potential of Hua, or for bonds with a constant energy, the parameters *bondenergy* of harmonic bonds and *D0* of Morse bonds, that was trained on atomization energies. Path integral simulations give the enthalpy of formation with the nuclear quantum effects and the anharmonicity, see :ref:`sec-simulate-thermo`.
 
 .. _NIST-JANAF: https://janaf.nist.gov
 
