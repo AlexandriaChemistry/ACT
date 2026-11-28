@@ -61,13 +61,17 @@ namespace alexandria
         ~AtomizationEnergy();
         
         /*! \brief Return a term according to specifications
+         * A temperature between two temperatures in the table gives
+         * a value interpolated linearly in the temperature.
          * \param[in] elem   The element or atom
          * \param[in] charge The charge of the element/atom
          * \param[in] source The source of the data
          * \param[in] prop   The property to extract
-         * \param[in] T      The temperature (multiples of 100K or 298.15K only)
+         * \param[in] T      The temperature
          * \param[out] unit  The unit of the value (may be nullptr)
          * \param[out] ref   The reference (may be nullptr)
+         * \return the value, or zero when there is no data or the
+         *         temperature is outside the range of the table
          */
         double term(const std::string &elem,
                     int                charge,

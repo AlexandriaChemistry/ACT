@@ -172,4 +172,53 @@ TEST_F (AtomizationEnergyTest, Nitrogen700)
     test("N", 700);
 }
 
+TEST(AtomizationEnergyInterpolation, BetweenTemperatures)
+{
+    alexandria::AtomizationEnergy atomenergy;
+    atomenergy.read();
+    std::string unit, ref;
+    // Carbon has 0.682 kJ/mol at 250 K and 1.051 at 298.15 K
+    const double T      = 270;
+    const double lambda = (T - 250)/(298.15 - 250);
+    EXPECT_NEAR((1-lambda)*0.682 + lambda*1.051,
+                atomenergy.term("C", 0, "exp", "H(0)-H(T)", T, &unit, &ref), 1e-12);
+    EXPECT_EQ("kJ/mol", unit);
+    // and 4.394 and 5.74 J/mol K for the entropy
+    EXPECT_NEAR((1-lambda)*4.394 + lambda*5.74,
+                atomenergy.term("C", 0, "exp", "S0(T)", T, &unit, nullptr), 1e-12);
+    EXPECT_EQ("J/mol K", unit);
+    // Halfway between 300 and 350 K
+    EXPECT_NEAR(0.5*(1.067 + 1.538),
+                atomenergy.term("C", 0, "exp", "H(0)-H(T)", 325, nullptr, nullptr), 1e-12);
+    // A temperature in the table is not changed
+    EXPECT_DOUBLE_EQ(1.051, atomenergy.term("C", 0, "exp", "H(0)-H(T)", 298.15, nullptr, nullptr));
+    // Every temperature within the table has a value, which lies
+    // between those of the neighbouring temperatures in the table
+    const std::vector<double> table = { 0, 100, 200, 250, 298.15, 300, 350, 400, 450, 500,
+                                        600, 700, 800, 900, 1000 };
+    for (size_t i = 0; i + 1 < table.size(); i++)
+    {
+        const double first = atomenergy.term("O", 0, "exp", "DHf(T)", table[i], nullptr, nullptr);
+        const double last  = atomenergy.term("O", 0, "exp", "DHf(T)", table[i+1], nullptr, nullptr);
+        const double temp  = 0.3*table[i] + 0.7*table[i+1];
+        const double value = atomenergy.term("O", 0, "exp", "DHf(T)", temp, nullptr, nullptr);
+        EXPECT_NE(0, value) << "T = " << temp;
+        EXPECT_NEAR(0.3*first + 0.7*last, value, 1e-10) << "T = " << temp;
+    }
+}
+
+TEST(AtomizationEnergyInterpolation, OutsideTable)
+{
+    alexandria::AtomizationEnergy atomenergy;
+    atomenergy.read();
+    // No negative temperatures, nothing beyond the end of the table
+    EXPECT_EQ(0, atomenergy.term("C", 0, "exp", "H(0)-H(T)", -10, nullptr, nullptr));
+    EXPECT_EQ(0, atomenergy.term("C", 0, "exp", "H(0)-H(T)", 1e6, nullptr, nullptr));
+    // Quantum chemistry is given at 0 K only
+    EXPECT_NE(0, atomenergy.term("C", 0, "G4", "G4(0K)", 0, nullptr, nullptr));
+    EXPECT_EQ(0, atomenergy.term("C", 0, "G4", "G4(0K)", 298.15, nullptr, nullptr));
+    // An unknown element
+    EXPECT_EQ(0, atomenergy.term("Xx", 0, "exp", "H(0)-H(T)", 300, nullptr, nullptr));
+}
+
 }

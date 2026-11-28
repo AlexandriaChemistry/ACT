@@ -2172,8 +2172,12 @@ TEST_F(SimulateBeadsTest, ThermochemistryHydrogenFluoride)
     EXPECT_NEAR(-595.587, tc["Minimum energy"]["value"].get<double>(), 0.01);
     // The normal mode analysis
     EXPECT_NEAR(24.921, tc["Zero point energy"]["Harmonic"].get<double>(), 0.01);
-    EXPECT_FALSE(tc["Zero point energy"].contains("Average"));
     EXPECT_NEAR(31.118, tc["Internal energy"]["Harmonic"].get<double>(), 0.01);
+    // The enthalpy of formation from the atoms of atomization-energies.csv,
+    // DHf(0 K) of 216.035 and 77.284 kJ/mol, and H(T)-H(0) of 4.2335 and
+    // 4.4125 kJ/mol for the elements: 216.035 + 77.284 - 595.587 + 31.118
+    // + kT - 4.2335 - 4.4125. The Hua bond is zero for the separated atoms.
+    EXPECT_NEAR(-277.317, tc["Enthalpy of formation"]["Harmonic"].get<double>(), 0.01);
     EXPECT_NEAR(20.786, tc["Heat capacity cV"]["Harmonic"].get<double>(), 0.01);
     EXPECT_NEAR(173.639, tc["Standard entropy"]["Harmonic"].get<double>(), 0.02);
     EXPECT_NEAR(3.82, tc["Bead correction"]["Energy"]["value"].get<double>(), 0.02);
@@ -2181,6 +2185,18 @@ TEST_F(SimulateBeadsTest, ThermochemistryHydrogenFluoride)
     // The simulations, within about six standard errors
     EXPECT_NEAR(30.778, average(tc, "Internal energy"), 0.5);
     EXPECT_NEAR(average(tc, "Internal energy") + BOLTZ*298.15, average(tc, "Enthalpy"), 1e-4);
+    // The zero point energy and the enthalpy of formation differ from
+    // the harmonic ones as much as the internal energy. With the exact
+    // energy the zero point energy is 24.580 kJ/mol, where the exact one
+    // is 24.656: the quantum rotation lowers the energy by B/3.
+    const double extra = average(tc, "Internal energy") - tc["Internal energy"]["Harmonic"].get<double>();
+    EXPECT_NEAR(24.580, average(tc, "Zero point energy"), 0.5);
+    EXPECT_NEAR(tc["Zero point energy"]["Harmonic"].get<double>() + extra,
+                average(tc, "Zero point energy"), 1e-6);
+    EXPECT_NEAR(-277.658, average(tc, "Enthalpy of formation"), 0.5);
+    EXPECT_NEAR(tc["Enthalpy of formation"]["Harmonic"].get<double>() + extra,
+                average(tc, "Enthalpy of formation"), 1e-6);
+    EXPECT_NEAR(error(tc, "Internal energy"), error(tc, "Enthalpy of formation"), 1e-9);
     EXPECT_NEAR(20.82, average(tc, "Heat capacity cV"), 8.0);
     EXPECT_NEAR(average(tc, "Heat capacity cV") + RGAS, average(tc, "Heat capacity cP"), 1e-6);
     EXPECT_NEAR(173.83, average(tc, "Standard entropy"), 2.0);
@@ -2230,6 +2246,8 @@ TEST_F(SimulateBeadsTest, ThermochemistryHydrogenFluoride)
     // The log file has the table
     EXPECT_TRUE(fileContains(files.log, "Thermochemistry at 298.15 K and 1 bar from simulations with 16 beads"));
     EXPECT_TRUE(fileContains(files.log, "Standard entropy (J/mol K)"));
+    EXPECT_TRUE(fileContains(files.log, "Enthalpy of formation (kJ/mol)"));
+    EXPECT_TRUE(fileContains(files.log, "The zero point energy of the simulation is the harmonic one"));
 }
 
 TEST_F(SimulateBeadsTest, ThermochemistryClassicalAndWithoutEntropy)
@@ -2256,6 +2274,9 @@ TEST_F(SimulateBeadsTest, ThermochemistryClassicalAndWithoutEntropy)
         EXPECT_EQ(1, tc["Beads"].get<int>());
         EXPECT_EQ(2, tc["Symmetry number"].get<int>());
         EXPECT_FALSE(tc.contains("Bead correction"));
+        // A classical simulation has no zero point energy
+        EXPECT_TRUE(tc["Zero point energy"].contains("Harmonic"));
+        EXPECT_FALSE(tc["Zero point energy"].contains("Average"));
         EXPECT_NEAR(6*BOLTZ*T, average(tc, "Internal energy"), 0.5);
         EXPECT_NEAR(6*RGAS, average(tc, "Heat capacity cV"), 8.0);
         // The quantum oscillators have a zero point energy and hardly a heat capacity

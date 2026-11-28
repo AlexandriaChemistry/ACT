@@ -36,8 +36,10 @@
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <random>
+#include <string>
 #include <vector>
 
+#include "act/basics/atomization_energy.h"
 #include "act/properties/fragmentwall.h"
 #include "act/properties/pathintegralmd.h"
 #include "act/properties/pathintegralthermo.h"
@@ -478,6 +480,8 @@ HarmonicReference harmonicCompound(double T)
     ref.internalEnergy     = harmonicBeadEnergy(waterLike, T, 0, 1.0, &cv) + 3*kT;
     ref.heatCapacity       = KILO*(cv + 3*BOLTZ);
     ref.entropy            = ref.entropyTranslation + ref.entropyRotation;
+    ref.haveEnthalpyOfFormation = true;
+    ref.enthalpyOfFormation     = -241.8;
     for(auto nu : waterLike)
     {
         const double x       = 0.5*PLANCK*nu/kT;
@@ -550,6 +554,11 @@ TEST(ComputeThermochemistryTest, HarmonicCompound)
             EXPECT_NEAR(ref.entropy, thermo.entropy.average, 1e-7) << T << " " << nbeads;
             EXPECT_NEAR(ref.internalEnergy + BOLTZ*T - T*ref.entropy/KILO, thermo.gibbsEnergy.average, 1e-8);
             EXPECT_EQ(0.0, thermo.entropy.error);
+            // The harmonic zero point energy and enthalpy of formation
+            ASSERT_TRUE(thermo.haveZeroPointEnergy);
+            EXPECT_NEAR(ref.zeroPointEnergy, thermo.zeroPointEnergy.average, 1e-9);
+            EXPECT_NEAR(ref.enthalpyOfFormation, thermo.enthalpyOfFormation.average, 1e-9);
+            EXPECT_EQ(main.etot.n, thermo.enthalpyOfFormation.n);
         }
     }
 }
@@ -580,6 +589,12 @@ TEST(ComputeThermochemistryTest, AnharmonicityAndErrors)
     EXPECT_NEAR(harmonic.internalEnergy.average + a*kT*kT, thermo.internalEnergy.average, 1e-10);
     EXPECT_NEAR(0.05, thermo.internalEnergy.error, 1e-12);
     EXPECT_NEAR(1.0, thermo.heatCapacity.error, 1e-12);
+    // The anharmonicity is in the zero point energy and the enthalpy of
+    // formation, with the error of the internal energy
+    EXPECT_NEAR(ref.zeroPointEnergy + a*kT*kT, thermo.zeroPointEnergy.average, 1e-10);
+    EXPECT_NEAR(0.05, thermo.zeroPointEnergy.error, 1e-12);
+    EXPECT_NEAR(ref.enthalpyOfFormation + a*kT*kT, thermo.enthalpyOfFormation.average, 1e-10);
+    EXPECT_NEAR(0.05, thermo.enthalpyOfFormation.error, 1e-12);
     // The errors of the integrals, with their weights
     double va = 0, vq = 0;
     for(size_t i = 0; i < ti.nodes.size(); i++)
@@ -608,6 +623,11 @@ TEST(ComputeThermochemistryTest, OneBeadIsClassical)
     EXPECT_EQ(0.0, thermo.quantum.average);
     EXPECT_NEAR(6*kT, thermo.internalEnergy.average, 1e-10);
     EXPECT_NEAR(ref.classicalEnergy(T), thermo.internalEnergy.average, 1e-10);
+    // A classical simulation has no zero point energy, its enthalpy of
+    // formation lacks it
+    EXPECT_FALSE(thermo.haveZeroPointEnergy);
+    EXPECT_NEAR(ref.enthalpyOfFormation + 6*kT - ref.internalEnergy,
+                thermo.enthalpyOfFormation.average, 1e-10);
     EXPECT_NEAR(KILO*6*BOLTZ, thermo.heatCapacity.average, 1e-9);
     ASSERT_TRUE(thermo.haveEntropy);
     // The entropy of classical oscillators, which is negative for these frequencies
@@ -629,6 +649,13 @@ TEST(ComputeThermochemistryTest, WithoutEntropyAndWrongInput)
     const auto        thermo = computeThermochemistry(ref, main, nullptr);
     EXPECT_FALSE(thermo.haveEntropy);
     EXPECT_NEAR(ref.internalEnergy, thermo.internalEnergy.average, 1e-9);
+    // These do not need the simulations of the entropy
+    EXPECT_TRUE(thermo.haveZeroPointEnergy);
+    EXPECT_NEAR(ref.enthalpyOfFormation, thermo.enthalpyOfFormation.average, 1e-9);
+    // Without atomic data there is no enthalpy of formation
+    auto noData = ref;
+    noData.haveEnthalpyOfFormation = false;
+    EXPECT_EQ(0U, computeThermochemistry(noData, main, nullptr).enthalpyOfFormation.n);
     // Simulations that are missing
     auto fewer = ti;
     fewer.quantumEkin.pop_back();
@@ -639,6 +666,22 @@ TEST(ComputeThermochemistryTest, WithoutEntropyAndWrongInput)
     fewer = ti;
     fewer.quantumBeads.clear();
     EXPECT_THROW(computeThermochemistry(ref, main, &fewer), gmx::InvalidInputError);
+}
+
+TEST(HaveAtomicDataTest, ElementsAndTemperatures)
+{
+    AtomizationEnergy atomenergy;
+    atomenergy.read();
+    const std::vector<std::string> water = { "O", "H", "H" };
+    // In the table, between temperatures of the table and at zero K
+    for(double T : { 0.0, 298.15, 310.0, 1234.5 })
+    {
+        EXPECT_TRUE(haveAtomicData(atomenergy, water, T)) << T;
+    }
+    // Beyond the table, an unknown element and no atoms at all
+    EXPECT_FALSE(haveAtomicData(atomenergy, water, 1e5));
+    EXPECT_FALSE(haveAtomicData(atomenergy, { "O", "Xx" }, 298.15));
+    EXPECT_FALSE(haveAtomicData(atomenergy, {}, 298.15));
 }
 
 TEST(HarmonicReferenceTest, DegreesOfFreedom)

@@ -30,7 +30,6 @@
  * Implements part of the alexandria program.
  * \author David van der Spoel <david.vanderspoel@icm.uu.se>
  */
-#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -182,30 +181,52 @@ double AtomizationEnergy::term(const std::string &elem,
                                std::string       *unit,
                                std::string       *ref) const
 {
-    //    AtomizationEnergyTerm aet(elem, charge, source, prop, T, 0, 1, "", "");
-    const auto term = std::find_if(terms_.begin(), terms_.end(),
-                                   [&](const AtomizationEnergyTerm *x)
-                                   { return (elem   == x->elem() &&
-                                             charge == x->charge() &&
-                                             source == x->source() &&
-                                             prop   == x->prop() &&
-                                             std::abs(T - x->T()) < 1e-3); });
-    if (terms_.end() == term)
+    // The nearest temperatures below and above T in the table, or a
+    // temperature that matches.
+    const AtomizationEnergyTerm *below = nullptr;
+    const AtomizationEnergyTerm *above = nullptr;
+    for (const auto *x : terms_)
+    {
+        if (elem != x->elem() || charge != x->charge() ||
+            source != x->source() || prop != x->prop())
+        {
+            continue;
+        }
+        if (std::abs(T - x->T()) < 1e-3)
+        {
+            below = x;
+            above = x;
+            break;
+        }
+        if (x->T() < T && (nullptr == below || x->T() > below->T()))
+        {
+            below = x;
+        }
+        else if (x->T() > T && (nullptr == above || x->T() < above->T()))
+        {
+            above = x;
+        }
+    }
+    // Outside the range of the table there is no value
+    if (nullptr == below || nullptr == above)
     {
         return 0;
     }
-    else
+    if (nullptr != unit)
     {
-        if (nullptr != unit)
-        {
-            *unit = (*term)->unit();
-        }
-        if (nullptr != ref)
-        {
-            *ref = (*term)->ref();
-        }
-        return (*term)->value();
+        *unit = below->unit();
     }
+    if (nullptr != ref)
+    {
+        *ref = below->ref();
+    }
+    if (below == above)
+    {
+        return below->value();
+    }
+    // Linear interpolation between the two temperatures
+    const double lambda = (T - below->T())/(above->T() - below->T());
+    return (1-lambda)*below->value() + lambda*above->value();
 }
 
 void AtomizationEnergy::dump(const std::string &filenm)

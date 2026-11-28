@@ -36,6 +36,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "act/properties/pathintegralmd.h"
@@ -45,6 +46,7 @@ namespace alexandria
 {
 
 class ACTMol;
+class AtomizationEnergy;
 class ForceComputer;
 class ForceField;
 class JsonTree;
@@ -124,6 +126,11 @@ struct HarmonicReference
     double              heatCapacity       = 0;
     //! The standard entropy in J/mol K
     double              entropy            = 0;
+    //! Whether there are atomic data for the enthalpy of formation
+    bool                haveEnthalpyOfFormation = false;
+    //! The enthalpy of formation in kJ/mol, from the energy of the
+    //! minimum relative to the separated atoms
+    double              enthalpyOfFormation     = 0;
 
     //! \return the number of rotations: none for an atom, two for a linear compound
     int nrotation() const { return natom < 2 ? 0 : (linear ? 2 : 3); }
@@ -144,6 +151,19 @@ struct HarmonicReference
      */
     double classicalEntropy(double temperature) const;
 };
+
+/*! \brief Whether the enthalpy of formation can be computed
+ * The atoms need their enthalpy of formation at zero K and the
+ * enthalpy of their elements at the temperature, in the experimental
+ * data of atomization-energies.csv.
+ * \param[in] atomenergy  The atomic data
+ * \param[in] elements    The elements of the atoms
+ * \param[in] temperature The temperature in K
+ * \return true if all atoms have both
+ */
+bool haveAtomicData(const AtomizationEnergy        &atomenergy,
+                    const std::vector<std::string> &elements,
+                    double                          temperature);
 
 /*! \brief Normal mode analysis of a minimized compound for the thermochemistry
  * \param[in] msghandler  For output and warnings
@@ -198,6 +218,16 @@ struct PathIntegralThermo
     AverageError      enthalpy;
     //! The heat capacity at constant volume in J/mol K
     AverageError      heatCapacity;
+    //! Whether there is a zero point energy, only with more than one bead
+    bool              haveZeroPointEnergy = false;
+    /*! The zero point energy in kJ/mol: the harmonic one plus the
+     * difference of the internal energy of the simulation from the
+     * harmonic one, which is exact if the vibrations are in their
+     * ground state and the rotation is classical
+     */
+    AverageError      zeroPointEnergy;
+    //! The enthalpy of formation in kJ/mol, if the harmonic reference has one
+    AverageError      enthalpyOfFormation;
     //! Whether there is an entropy
     bool              haveEntropy     = false;
     //! The standard entropy in J/mol K
