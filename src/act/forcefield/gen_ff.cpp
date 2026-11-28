@@ -680,10 +680,36 @@ void runGenFF(const GenFFOptions &options)
         auto myatype = table[entry.first];
         std::map<InteractionType, std::map<std::string, ForceFieldParameter>> atomparams;
         std::map<InteractionType, std::map<std::string, bool>>                nonNegative;
+        // A parameter is only there if its row has a minimum and a maximum:
+        // empty cells belong to the parameters of other particle types,
+        // such as the polarizability of a shell in the row of an atom.
+        // Which of the two each parameter has, by interaction and name.
+        std::map<std::string, std::pair<bool, bool>> bounds;
         for (const auto &key : myatype)
         {
             auto content = split(key.first, ':');
-            if (content.size() != 3)
+            if (content.size() == 3 && !key.second.empty() &&
+                (content[2] == "min" || content[2] == "max"))
+            {
+                auto &given = bounds[content[0] + ":" + content[1]];
+                (content[2] == "min" ? given.first : given.second) = true;
+            }
+        }
+        for (const auto &given : bounds)
+        {
+            if (!given.second.first || !given.second.second)
+            {
+                GMX_THROW(gmx::InvalidInputError(gmx::formatString("Particle type %s has a %s but no %s for %s",
+                                                                   entry.first.c_str(),
+                                                                   given.second.first ? "minimum" : "maximum",
+                                                                   given.second.first ? "maximum" : "minimum",
+                                                                   given.first.c_str()).c_str()));
+            }
+        }
+        for (const auto &key : myatype)
+        {
+            auto content = split(key.first, ':');
+            if (content.size() != 3 || bounds.count(content[0] + ":" + content[1]) == 0)
             {
                 continue;
             }

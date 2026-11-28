@@ -784,6 +784,38 @@ TEST_F(GenFFTest, SharedVanDerWaals)
     }
 }
 
+// Test: Empty cells of the table are no parameters: only the shells get
+// a polarizability, not the atoms whose rows have empty cells there. A
+// parameter with a minimum but no maximum is an error.
+TEST_F(GenFFTest, EmptyCellsAreNoParameters)
+{
+    const auto output = fileManager().getTemporaryFilePath("generated.xml");
+    {
+        auto cmd = commandLine({}, "", "forcefields/genff-atomtypes-shells.csv");
+        cmd.addOption("-o", output);
+        ASSERT_EQ(0, gen_ff(cmd.argc(), cmd.argv()));
+        ForceField pd;
+        readForceField(output, &pd);
+        const auto &pol = pd.findForcesConst(InteractionType::POLARIZATION);
+        for (const auto &shell : { "hc_s", "c3_s" })
+        {
+            EXPECT_TRUE(pol.parameterExists(Identifier(shell))) << shell;
+        }
+        for (const auto &atom : { "hc", "c3", "o1" })
+        {
+            EXPECT_FALSE(pol.parameterExists(Identifier(atom))) << atom;
+        }
+        EXPECT_TRUE(validateForceField(pd).empty());
+    }
+    {
+        gmx::test::CommandLine cmd;
+        cmd.append("gen_ff");
+        cmd.addOption("-f", chiFile(&fileManager(), "nomax.csv", "4", "", true));
+        cmd.addOption("-o", output);
+        EXPECT_THROW(gen_ff(cmd.argc(), cmd.argv()), gmx::InvalidInputError);
+    }
+}
+
 } // namespace
 
 } // namespace alexandria
