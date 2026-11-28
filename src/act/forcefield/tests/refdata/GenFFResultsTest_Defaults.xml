@@ -110,30 +110,15 @@
  </interaction>
  <interaction type="POLARIZATION" function="POLARIZATION" canswap="true">
  <option key="shellmaxdistance" value="0.02"/>
- <parameterlist identifier="c3">
- <parameter type="alpha" unit="" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="0" mutability="Fixed" nonnegative="no"/>
- <parameter type="fchyper" unit="" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="0" mutability="Fixed" nonnegative="no"/>
- <parameter type="rhyper" unit="" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="0" mutability="Fixed" nonnegative="no"/>
- </parameterlist>
  <parameterlist identifier="c3_s">
  <parameter type="alpha" unit="Angstrom3" value="1e-06" uncertainty="0" minimum="1e-06" maximum="12" ntrain="0" mutability="Bounded" nonnegative="yes"/>
  <parameter type="fchyper" unit="kJ/mol nm4" value="0" uncertainty="0" minimum="0" maximum="500000000" ntrain="0" mutability="Bounded" nonnegative="no"/>
  <parameter type="rhyper" unit="nm" value="0" uncertainty="0" minimum="0" maximum="0.04" ntrain="0" mutability="Fixed" nonnegative="yes"/>
  </parameterlist>
- <parameterlist identifier="hc">
- <parameter type="alpha" unit="" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="0" mutability="Fixed" nonnegative="no"/>
- <parameter type="fchyper" unit="" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="0" mutability="Fixed" nonnegative="no"/>
- <parameter type="rhyper" unit="" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="0" mutability="Fixed" nonnegative="no"/>
- </parameterlist>
  <parameterlist identifier="hc_s">
  <parameter type="alpha" unit="Angstrom3" value="1e-06" uncertainty="0" minimum="1e-06" maximum="12" ntrain="0" mutability="Bounded" nonnegative="yes"/>
  <parameter type="fchyper" unit="kJ/mol nm4" value="0" uncertainty="0" minimum="0" maximum="500000000" ntrain="0" mutability="Bounded" nonnegative="no"/>
  <parameter type="rhyper" unit="nm" value="0" uncertainty="0" minimum="0" maximum="0.04" ntrain="0" mutability="Fixed" nonnegative="yes"/>
- </parameterlist>
- <parameterlist identifier="o1">
- <parameter type="alpha" unit="" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="0" mutability="Fixed" nonnegative="no"/>
- <parameter type="fchyper" unit="" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="0" mutability="Fixed" nonnegative="no"/>
- <parameter type="rhyper" unit="" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="0" mutability="Fixed" nonnegative="no"/>
  </parameterlist>
  </interaction>
  <interaction type="ELECTRONEGATIVITYEQUALIZATION" function="" canswap="true">
