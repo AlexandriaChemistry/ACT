@@ -97,6 +97,34 @@ TEST_F(UnitsTest, FromGromacs)
     fromTest(1.23e-5);
 }
 
+TEST(UnitsTestSimple, NewtonPerMeter)
+{
+    // 1 N/m = 1 J/m2 per molecule = 6.02214076e23 * 1e-3 kJ/mol / 1e18 nm2
+    EXPECT_EQ("kJ/mol/nm2", gromacsUnit("N/m"));
+    EXPECT_NEAR(602.214076, convertToGromacs(1.0, "N/m"), 1e-9);
+    // A typical C-H bond force constant
+    EXPECT_NEAR(301107.038, convertToGromacs(500.0, "N/m"), 1e-6);
+    EXPECT_NEAR(500.0, convertFromGromacs(301107.038, "N/m"), 1e-9);
+    // Round trip
+    EXPECT_NEAR(1234.5, convertFromGromacs(convertToGromacs(1234.5, "N/m"), "N/m"), 1e-9);
+}
+
+TEST(UnitsTestSimple, Joule)
+{
+    EXPECT_EQ("kJ/mol", gromacsUnit("J/mol"));
+    EXPECT_NEAR(4.184, convertToGromacs(4184.0, "J/mol"), 1e-12);
+    EXPECT_NEAR(4184.0, convertFromGromacs(4.184, "J/mol"), 1e-9);
+    // Joule per molecule
+    for (const std::string unit : { "J", "Joule" })
+    {
+        EXPECT_EQ("kJ/mol", gromacsUnit(unit));
+        EXPECT_NEAR(602.214076, convertToGromacs(1e-18, unit), 1e-9);
+        EXPECT_NEAR(1e-18, convertFromGromacs(602.214076, unit), 1e-30);
+    }
+    // One electron volt is 1.602176634e-19 J
+    EXPECT_NEAR(convertToGromacs(1.0, "eV"), convertToGromacs(1.602176634e-19, "J"), 1e-9);
+}
+
 TEST(UnitsTestSimple, WrongUnitThrows)
 {
     EXPECT_THROW((void) gromacsUnit("Baz"), gmx::InternalError);
