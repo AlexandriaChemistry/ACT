@@ -10,7 +10,7 @@
 # of the conda-forge feedstock takes the archive of a release tag instead.
 
 context:
-  version: "1.95"
+  version: "1.96"
 
 recipe:
   name: alexandria-split
