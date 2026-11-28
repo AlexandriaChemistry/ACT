@@ -210,6 +210,24 @@ double HarmonicReference::classicalEntropy(double temperature) const
     return entropyTranslation + entropyRotation + RGAS*vib;
 }
 
+bool haveAtomicData(const AtomizationEnergy        &atomenergy,
+                    const std::vector<std::string> &elements,
+                    double                          temperature)
+{
+    for(const auto &elem : elements)
+    {
+        // The enthalpy of formation of every atom differs from zero,
+        // the enthalpy of an element only at zero K
+        if (0 == atomenergy.term(elem, 0, "exp", "DHf(T)", 0, nullptr, nullptr) ||
+            (temperature > 0 &&
+             0 == atomenergy.term(elem, 0, "exp", "H(0)-H(T)", temperature, nullptr, nullptr)))
+        {
+            return false;
+        }
+    }
+    return !elements.empty();
+}
+
 HarmonicReference harmonicReference(MsgHandler                   *msghandler,
                                     const ForceField             *pd,
                                     const ACTMol                 *actmol,
@@ -259,6 +277,16 @@ HarmonicReference harmonicReference(MsgHandler                   *msghandler,
                              temperature, 1.0, 1.0);
     ref.symmetryNumber     = tc.symmetryNumber();
     ref.zeroPointEnergy    = tc.ZPE();
+    std::vector<std::string> elements;
+    for(const auto &a : actmol->atomsConst())
+    {
+        if (a.pType() == ActParticle::Atom)
+        {
+            elements.push_back(a.element());
+        }
+    }
+    ref.haveEnthalpyOfFormation = haveAtomicData(atomenergy, elements, temperature);
+    ref.enthalpyOfFormation     = tc.DHform();
     ref.entropyTranslation = tc.S0(TCComponent::Translation);
     ref.internalEnergy     = tc.Einternal(TCComponent::Translation) + tc.Einternal(TCComponent::Vibration);
     ref.heatCapacity       = tc.cv(TCComponent::Translation) + tc.cv(TCComponent::Vibration);
@@ -303,6 +331,23 @@ PathIntegralThermo computeThermochemistry(const HarmonicReference   &harmonic,
         thermo.internalEnergy.average += thermo.beadEnergy;
         thermo.enthalpy.average       += thermo.beadEnergy;
         thermo.heatCapacity.average   += thermo.beadHeatCapacity;
+    }
+    // What the simulation adds to the harmonic compound, of which the
+    // translation and rotation are classical as well
+    const double extra = thermo.internalEnergy.average - harmonic.internalEnergy;
+    if (quantum)
+    {
+        // Exact if the vibrations are in their ground state, apart from
+        // the quantum correction of the rotation, -B/3 for a linear
+        // compound (0.08 kJ/mol for hydrogen fluoride)
+        thermo.haveZeroPointEnergy     = true;
+        thermo.zeroPointEnergy         = thermo.internalEnergy;
+        thermo.zeroPointEnergy.average = harmonic.zeroPointEnergy + extra;
+    }
+    if (harmonic.haveEnthalpyOfFormation)
+    {
+        thermo.enthalpyOfFormation         = thermo.internalEnergy;
+        thermo.enthalpyOfFormation.average = harmonic.enthalpyOfFormation + extra;
     }
     if (nullptr == integration)
     {
@@ -498,9 +543,14 @@ void reportThermochemistry(MsgHandler               *msghandler,
         sub.addObject("Unit", std::string(unit));
         tree.addObject(sub);
     };
-    add("Zero point energy", "kJ/mol", h.zeroPointEnergy, nullptr);
+    add("Zero point energy", "kJ/mol", h.zeroPointEnergy,
+        thermo.haveZeroPointEnergy ? &thermo.zeroPointEnergy : nullptr);
     add("Internal energy", "kJ/mol", h.internalEnergy, &thermo.internalEnergy);
     add("Enthalpy", "kJ/mol", h.internalEnergy + kT, &thermo.enthalpy);
+    if (h.haveEnthalpyOfFormation)
+    {
+        add("Enthalpy of formation", "kJ/mol", h.enthalpyOfFormation, &thermo.enthalpyOfFormation);
+    }
     add("Heat capacity cV", "J/mol K", h.heatCapacity, &thermo.heatCapacity);
     auto cp     = thermo.heatCapacity;
     cp.average += RGAS;
@@ -535,6 +585,18 @@ void reportThermochemistry(MsgHandler               *msghandler,
     {
         add("Standard entropy", "J/mol K", h.entropy, nullptr);
         add("Gibbs energy", "kJ/mol", gharmonic, nullptr);
+    }
+    if (thermo.haveZeroPointEnergy)
+    {
+        msghandler->write("The zero point energy of the simulation is the harmonic one plus what the internal energy of the simulation differs from the harmonic one. It is exact if the vibrations are in their ground state and the rotation is classical.");
+    }
+    if (h.haveEnthalpyOfFormation)
+    {
+        msghandler->write("The enthalpy of formation takes the energy of the minimum relative to the separated atoms, which holds only for a force field that has an energy of zero for them, for instance with bond energies trained on atomization energies.");
+    }
+    else
+    {
+        msghandler->write(gmx::formatString("There is no enthalpy of formation: atomization-energies.csv lacks experimental data for an atom of the compound at %g K.", T));
     }
     if (jtree)
     {
