@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <!DOCTYPE alexandria_chemistry.dtd PUBLIC "alexandria_chemistry.dtd" "alexandria_chemistry.dtd">
 <alexandria_chemistry>
-  <version checksum="c5737b366aa222ca282c40ae420b17a5" timestamp="2024-09-18 12:40:18"/>
+  <version checksum="37de5f320c8f58afb2e0572a27ddfd1a" timestamp="2026-11-28 13:47:55"/>
   <particletypes>
     <particletype identifier="Be2+" type="Atom" description="beryllium ion">
       <option key="atomnumber" value="4"/>
@@ -11,7 +11,6 @@
       <option key="zetatype" value="Be2+_z"/>
       <parameter type="charge" unit="e" value="3" uncertainty="0" minimum="2.4" maximum="3.6" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="9.0122" uncertainty="0" minimum="7.20976" maximum="10.8146" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="Br-" type="Atom" description="bromide ion">
       <option key="atomnumber" value="35"/>
@@ -21,7 +20,6 @@
       <option key="zetatype" value="Br-_z"/>
       <parameter type="charge" unit="e" value="-1" uncertainty="0" minimum="-1" maximum="-1" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="79.904" uncertainty="0" minimum="63.9232" maximum="95.8848" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="Ca2+" type="Atom" description="calcium ion">
       <option key="atomnumber" value="20"/>
@@ -31,7 +29,6 @@
       <option key="zetatype" value="Ca2+_z"/>
       <parameter type="charge" unit="e" value="2" uncertainty="0" minimum="2" maximum="2" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="40.078" uncertainty="0" minimum="32.0624" maximum="48.0936" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="Cl-" type="Atom" description="chloride ion">
       <option key="atomnumber" value="17"/>
@@ -41,7 +38,6 @@
       <option key="zetatype" value="Cl-_z"/>
       <parameter type="charge" unit="e" value="-1" uncertainty="0" minimum="-1" maximum="-1" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="35.453" uncertainty="0" minimum="28.3624" maximum="42.5436" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="Cs+" type="Atom" description="cesium ion">
       <option key="atomnumber" value="55"/>
@@ -51,7 +47,6 @@
       <option key="zetatype" value="Cs+_z"/>
       <parameter type="charge" unit="e" value="1" uncertainty="0" minimum="1" maximum="1" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="132.905" uncertainty="0" minimum="106.324" maximum="159.486" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="F-" type="Atom" description="fluoride ion">
       <option key="atomnumber" value="9"/>
@@ -61,7 +56,6 @@
       <option key="zetatype" value="F-_z"/>
       <parameter type="charge" unit="e" value="-1" uncertainty="0" minimum="-1" maximum="-1" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="18.9984" uncertainty="0" minimum="15.1987" maximum="22.7981" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="I-" type="Atom" description="iodide ion">
       <option key="atomnumber" value="53"/>
@@ -71,7 +65,6 @@
       <option key="zetatype" value="I-_z"/>
       <parameter type="charge" unit="e" value="-1" uncertainty="0" minimum="6.0904" maximum="9.1356" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="126.904" uncertainty="0" minimum="101.523" maximum="152.285" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="K+" type="Atom" description="potassium ion">
       <option key="atomnumber" value="19"/>
@@ -81,7 +74,6 @@
       <option key="zetatype" value="K+_z"/>
       <parameter type="charge" unit="e" value="1" uncertainty="0" minimum="1" maximum="1" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="39.0983" uncertainty="0" minimum="31.2786" maximum="46.918" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="Li+" type="Atom" description="lithium ion">
       <option key="atomnumber" value="3"/>
@@ -91,7 +83,6 @@
       <option key="zetatype" value="Li+_z"/>
       <parameter type="charge" unit="e" value="1" uncertainty="0" minimum="1" maximum="1" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="6.941" uncertainty="0" minimum="5.5528" maximum="8.3292" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="Mg2+" type="Atom" description="magnesium ion">
       <option key="atomnumber" value="12"/>
@@ -101,7 +92,6 @@
       <option key="zetatype" value="Mg2+_z"/>
       <parameter type="charge" unit="e" value="2" uncertainty="0" minimum="2" maximum="2" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="24.305" uncertainty="0" minimum="19.444" maximum="29.166" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="152.098" uncertainty="0" minimum="121.678" maximum="182.518" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="Na+" type="Atom" description="sodium ion">
       <option key="atomnumber" value="11"/>
@@ -111,7 +101,6 @@
       <option key="zetatype" value="Na+_z"/>
       <parameter type="charge" unit="e" value="1" uncertainty="0" minimum="1" maximum="1" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="22.9897" uncertainty="0" minimum="18.3918" maximum="27.5876" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="Rb+" type="Atom" description="rubidium ion">
       <option key="atomnumber" value="37"/>
@@ -121,7 +110,6 @@
       <option key="zetatype" value="Rb+_z"/>
       <parameter type="charge" unit="e" value="1" uncertainty="0" minimum="1" maximum="1" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="85.4678" uncertainty="0" minimum="68.3742" maximum="102.561" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="br" type="Atom" description="general bromine">
       <option key="acmtype" value="br_z"/>
@@ -133,7 +121,6 @@
       <option key="zetatype" value="br_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="79.904" uncertainty="0" minimum="63.9232" maximum="95.8848" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="124.114" uncertainty="0" minimum="99.2912" maximum="148.937" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="c1" type="Atom" description="sp C">
       <option key="acmtype" value="c1_z"/>
@@ -145,7 +132,6 @@
       <option key="zetatype" value="c1_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="12.0107" uncertainty="0" minimum="9.60856" maximum="14.4128" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="717.721" uncertainty="0" minimum="574.177" maximum="861.265" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="c2" type="Atom" description="C=O or C=S">
       <option key="acmtype" value="c2_z"/>
@@ -157,7 +143,6 @@
       <option key="zetatype" value="c2_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="12.0107" uncertainty="0" minimum="9.60856" maximum="14.4128" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="717.721" uncertainty="0" minimum="574.177" maximum="861.265" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="c3" type="Atom" description="sp3 C">
       <option key="acmtype" value="c3_z"/>
@@ -169,7 +154,6 @@
       <option key="zetatype" value="c3_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="12.0107" uncertainty="0" minimum="9.60856" maximum="14.4128" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="717.721" uncertainty="0" minimum="574.177" maximum="861.265" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="cl" type="Atom" description="general chlorine">
       <option key="acmtype" value="cl_z"/>
@@ -181,7 +165,6 @@
       <option key="zetatype" value="cl_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="35.453" uncertainty="0" minimum="28.3624" maximum="42.5436" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="125.893" uncertainty="0" minimum="100.714" maximum="151.072" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="f" type="Atom" description="general fluorine">
       <option key="acmtype" value="f_z"/>
@@ -193,7 +176,6 @@
       <option key="zetatype" value="f_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="18.9984" uncertainty="0" minimum="15.1987" maximum="22.7981" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="83.8025" uncertainty="0" minimum="67.042" maximum="100.563" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="h" type="Atom" description="hydrogen on aliphatic C with 1 electron-withdrawal group">
       <option key="acmtype" value="h_z"/>
@@ -205,7 +187,6 @@
       <option key="zetatype" value="h_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="1.0079" uncertainty="0" minimum="0.80632" maximum="1.20948" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="222.232" uncertainty="0" minimum="177.786" maximum="266.678" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="i" type="Atom" description="general iodine">
       <option key="acmtype" value="i_z"/>
@@ -217,7 +198,6 @@
       <option key="zetatype" value="i_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="126.904" uncertainty="0" minimum="101.523" maximum="152.285" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="113.361" uncertainty="0" minimum="90.6888" maximum="136.033" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="n1" type="Atom" description="sp1 N">
       <option key="acmtype" value="n1_z"/>
@@ -229,7 +209,6 @@
       <option key="zetatype" value="n1_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="14.0067" uncertainty="0" minimum="11.2054" maximum="16.808" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="477.018" uncertainty="0" minimum="381.614" maximum="572.422" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="n2" type="Atom" description="sp2 N with 2 subst.">
       <option key="acmtype" value="n2_z"/>
@@ -241,7 +220,6 @@
       <option key="zetatype" value="n2_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="14.0067" uncertainty="0" minimum="11.2054" maximum="16.808" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="477.018" uncertainty="0" minimum="381.614" maximum="572.422" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="n3" type="Atom" description="sp3 N with 3 subst.">
       <option key="acmtype" value="n3_z"/>
@@ -253,7 +231,6 @@
       <option key="zetatype" value="n3_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="14.0067" uncertainty="0" minimum="11.2054" maximum="16.808" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="477.018" uncertainty="0" minimum="381.614" maximum="572.422" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="n4" type="Atom" description="sp3 N with 4 subst.">
       <option key="acmtype" value="n4_z"/>
@@ -265,7 +242,6 @@
       <option key="zetatype" value="n4_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="14.0067" uncertainty="0" minimum="11.2054" maximum="16.808" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="477.018" uncertainty="0" minimum="381.614" maximum="572.422" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="o1" type="Atom" description="sp O">
       <option key="acmtype" value="o1_z"/>
@@ -277,7 +253,6 @@
       <option key="zetatype" value="o1_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="15.9994" uncertainty="0" minimum="12.7995" maximum="19.1993" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="253.514" uncertainty="0" minimum="202.811" maximum="304.217" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="o2" type="Atom" description="sp2 O">
       <option key="acmtype" value="o2_z"/>
@@ -289,7 +264,6 @@
       <option key="zetatype" value="o2_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="15.9994" uncertainty="0" minimum="12.7995" maximum="19.1993" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="253.514" uncertainty="0" minimum="202.811" maximum="304.217" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="o3" type="Atom" description="sp3 O">
       <option key="acmtype" value="o3_z"/>
@@ -301,7 +275,6 @@
       <option key="zetatype" value="o3_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="15.9994" uncertainty="0" minimum="12.7995" maximum="19.1993" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="253.514" uncertainty="0" minimum="202.811" maximum="304.217" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="ow" type="Atom" description="wter O">
       <option key="acmtype" value="o3_z"/>
@@ -313,7 +286,6 @@
       <option key="zetatype" value="o3_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="15.9994" uncertainty="0" minimum="12.7995" maximum="19.1993" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="253.514" uncertainty="0" minimum="202.811" maximum="304.217" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="p1" type="Atom" description="sp P">
       <option key="acmtype" value="p1_z"/>
@@ -325,7 +297,6 @@
       <option key="zetatype" value="p1_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="30.9738" uncertainty="0" minimum="24.779" maximum="37.1686" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="321.75" uncertainty="0" minimum="257.4" maximum="386.1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="p2" type="Atom" description="other sp2 P">
       <option key="acmtype" value="p2_z"/>
@@ -337,7 +308,6 @@
       <option key="zetatype" value="p2_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="30.9738" uncertainty="0" minimum="24.779" maximum="37.1686" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="321.75" uncertainty="0" minimum="257.4" maximum="386.1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="p3" type="Atom" description="other sp3 P">
       <option key="acmtype" value="p3_z"/>
@@ -349,7 +319,6 @@
       <option key="zetatype" value="p3_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="30.9738" uncertainty="0" minimum="24.779" maximum="37.1686" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="321.75" uncertainty="0" minimum="257.4" maximum="386.1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="s1" type="Atom" description="sp sulfur">
       <option key="acmtype" value="s1_z"/>
@@ -361,7 +330,6 @@
       <option key="zetatype" value="s1_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="32.065" uncertainty="0" minimum="25.652" maximum="38.478" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="281.392" uncertainty="0" minimum="225.114" maximum="337.67" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="s2" type="Atom" description="sp2 sulfur">
       <option key="acmtype" value="s2_z"/>
@@ -373,7 +341,6 @@
       <option key="zetatype" value="s2_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="32.065" uncertainty="0" minimum="25.652" maximum="38.478" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="281.392" uncertainty="0" minimum="225.114" maximum="337.67" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="s3" type="Atom" description="sp3 sulfur">
       <option key="acmtype" value="s3_z"/>
@@ -385,7 +352,6 @@
       <option key="zetatype" value="s3_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="ACM" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="32.065" uncertainty="0" minimum="25.652" maximum="38.478" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="281.392" uncertainty="0" minimum="225.114" maximum="337.67" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="v2" type="Atom" description="virtual site on a bond">
       <option key="atomnumber" value="0"/>
@@ -395,7 +361,6 @@
       <option key="zetatype" value="v2_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-1" maximum="1" ntrain="0" mutability="Fixed" nonnegative="no"/>
       <parameter type="mass" unit="Da" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
-      <parameter type="ref_enthalpy" unit="kJ/mol" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
     </particletype>
   </particletypes>
   <interaction type="BONDS" function="MORSE_BONDS" canswap="true">

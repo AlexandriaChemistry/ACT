@@ -106,8 +106,6 @@ class ForceFieldTest : public gmx::test::CommandLineTestBase
             atp.setOption("atomnumber", "92");
             const ForceFieldParameter mm("Da", 238.29, 0.0,  1, 230, 240, Mutability::Bounded, true, false);
             atp.addForceFieldParameter("mass", mm);
-            const ForceFieldParameter rr("kJ/mol", 1000.0, 0.0,  1, 990, 1010, Mutability::Bounded, true, true);
-            atp.addForceFieldParameter("ref_enthalpy", rr);
             pd->addParticleType(atp);
         }
 };
