@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -151,6 +152,8 @@ private:
     mutable std::vector<char> packBuffer_;
     //! Position of the next data to unpack
     mutable size_t            packPosition_  = 0;
+    //! Messages sent to each destination since the last synchronous one, see send_low
+    mutable std::map<int, int> sendsSinceSync_;
     /*************************************************
      *           LOW LEVEL ROUTINES                  *
      *************************************************/
