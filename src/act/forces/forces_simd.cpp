@@ -1508,7 +1508,18 @@ static ACT_ALWAYS_INLINE void ureyBradleyOne(gmx_unused MsgHandler *msghandler,
     harmonic(kUB, r13, norm_rik, &vUB, &fUB);
 
     e[0]   += vUB;
-    fUB    *= gmx::invsqrt(rik2);
+    // The distance of i and k is well defined at all angles, also at 0 and
+    // 180 degrees, where the angle has no force (issue #1689)
+    if (rik2 > 0)
+    {
+        fUB *= gmx::invsqrt(rik2);
+#pragma unroll
+        for (auto m = 0; m < DIM; m++)
+        {
+            f[ai][m] += fUB*r_ik[m];
+            f[ak][m] -= fUB*r_ik[m];
+        }
+    }
 
     auto costh2 = gmx::square(costh);
     if (costh2 < 1)
@@ -1536,9 +1547,9 @@ static ACT_ALWAYS_INLINE void ureyBradleyOne(gmx_unused MsgHandler *msghandler,
             double f_i = -(cik*r_kj[m] - cii*r_ij[m]);
             double f_k = -(cik*r_ij[m] - ckk*r_kj[m]);
             double f_j = -f_i - f_k;
-            f[ai][m] += f_i + fUB*r_ik[m];
+            f[ai][m] += f_i;
             f[aj][m] += f_j;
-            f[ak][m] += f_k - fUB*r_ik[m];
+            f[ak][m] += f_k;
         }
     }
 }

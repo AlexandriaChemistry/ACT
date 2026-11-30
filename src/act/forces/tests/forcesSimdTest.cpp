@@ -1118,6 +1118,37 @@ TEST_F(ForcesSimdTest, UreyBradleyAngles)
     test(Potential::UREY_BRADLEY_ANGLES, angles({ 400, 1.9, 0.24, 20000 }));
 }
 
+// Test: At an angle of 180 degrees the angle has no force, but the
+// distance between the outer atoms has: here the force of the stretched
+// distance pulls atoms 0 and 2 together, with an energy and forces that
+// agree (issue #1689). Before, the force of the distance was left out
+// at 0 and 180 degrees.
+TEST_F(ForcesSimdTest, UreyBradleyLinear)
+{
+    const double kt = 400, theta0 = 3, r13 = 0.24, kUB = 20000, r = 0.3;
+    ConformationData coords;
+    coords.confs.resize(1);
+    std::vector<gmx::RVec> x(atoms_.size(), { 0, 1, 1 });
+    x[0] = { 0, 0, 0 };
+    x[1] = { 0.15, 0, 0 };
+    x[2] = { static_cast<real>(r), 0, 0 };
+    coords.setX(0, x);
+    computePotential(nullptr, Potential::UREY_BRADLEY_ANGLES,
+                     makeEntries({ { { 0, 1, 2 }, { kt, theta0, r13, kUB } } }),
+                     atoms_, &coords, 1, true);
+    // The distance as stored, which may be in single precision
+    const double r02 = coords.x(0)[2][XX] - coords.x(0)[0][XX];
+    const double dth = M_PI - theta0, dr = r02 - r13;
+    // acos is ill-conditioned at 180 degrees
+    const double toler = gmx::test::precisionTolerance(1e-6, 1e-4);
+    EXPECT_NEAR(0.5*kt*dth*dth + 0.5*kUB*dr*dr, epot(coords, 0), toler*kUB*dr*dr);
+    const double fub = kUB*dr;
+    EXPECT_NEAR(fub, coords.f(0)[0][XX], toler*fub);
+    EXPECT_NEAR(0, coords.f(0)[1][XX], toler*fub);
+    EXPECT_NEAR(-fub, coords.f(0)[2][XX], toler*fub);
+    checker_.checkReal(epot(coords, 0), "EPOT");
+}
+
 TEST_F(ForcesSimdTest, CrossBondAngles)
 {
     // Bond lengths, distance between the outer atoms and the force
