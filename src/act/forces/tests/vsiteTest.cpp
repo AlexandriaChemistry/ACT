@@ -346,6 +346,47 @@ TEST_F (VsiteHandlerTest, SpreadVsite3FDWater)
                { InteractionType::VSITE3FD });
 }
 
+TEST_F (VsiteHandlerTest, SpreadVsite3FADWater)
+{
+    testSpread("ACS-v3fad", gmx::test::TestFileManager::getInputFilePath("molecules/water.sdf"),
+               { InteractionType::VSITE3FAD });
+}
+
+// Test: The force field ACS-v3fad has a VSITE3FAD site on H~O~H, which is
+// attached to the first atom, such that water gets one site on each
+// hydrogen, at 0.03 nm from it and at 110 degrees with the bond to the
+// oxygen, in the plane of the molecule
+TEST_F (VsiteHandlerTest, Vsite3FADWater)
+{
+    ACTMol mol;
+    ASSERT_TRUE(setup("ACS-v3fad", "water", &mol));
+    const auto *top    = mol.topology();
+    auto        coords = mol.xOriginal();
+    const VsiteHandler vh;
+    vh.constructPositions(top, &coords);
+    ASSERT_TRUE(top->hasEntry(InteractionType::VSITE3FAD));
+    const auto &sites = top->entry(InteractionType::VSITE3FAD);
+    ASSERT_EQ(2u, sites.size());
+    std::set<int> hydrogens;
+    const double  toler = gmx::test::precisionTolerance(1e-10, 1e-5);
+    for (const auto &site : sites)
+    {
+        const auto ai = site->atomIndices();
+        ASSERT_EQ(4u, ai.size());
+        EXPECT_EQ("HOH", elements(top, site));
+        hydrogens.insert(ai[0]);
+        EXPECT_NEAR(0.03, distance(coords, ai[3], ai[0]), toler);
+        gmx::RVec xiv, xij, xjk, normal;
+        rvec_sub(coords[ai[3]], coords[ai[0]], xiv);
+        rvec_sub(coords[ai[1]], coords[ai[0]], xij);
+        rvec_sub(coords[ai[2]], coords[ai[1]], xjk);
+        EXPECT_NEAR(std::cos(110*M_PI/180), iprod(xiv, xij)/(norm(xiv)*norm(xij)), toler);
+        cprod(xij, xjk, normal);
+        EXPECT_NEAR(0, iprod(normal, xiv)/(norm(normal)*norm(xiv)), toler);
+    }
+    EXPECT_EQ(2u, hydrogens.size()) << "one site on each hydrogen";
+}
+
 TEST_F (VsiteHandlerTest, VSite2HF)
 {
     testX("ACS-pg-vs2", "hydrogen-fluoride");
@@ -664,9 +705,9 @@ TEST(VSite4S3, nh3CanSwapNo)
     EXPECT_TRUE(fs.findParameterType(nh3, vsite4_name[vsite4s3A])->internalValue() == -0.2);
 }
 
-/*! \brief A topology with one virtual site of each type that can be constructed
+/*! \brief A topology with one virtual site of each type
  * Five atoms and the virtual sites, each constructed from some of the
- * atoms. VSITE3FAD is left out, since it cannot be constructed yet.
+ * atoms.
  * \return the topology
  */
 static Topology allVsiteTypes()
@@ -691,6 +732,8 @@ static Topology allVsiteTypes()
         { InteractionType::VSITE3,     3, { 0.2, 0.3 },        0 },
         { InteractionType::VSITE3S,    3, { 0.25 },            0 },
         { InteractionType::VSITE3FD,   3, { 0.4, 0.07 },       0 },
+        // An angle of about 115 degrees, in radians, and the distance
+        { InteractionType::VSITE3FAD,  3, { 2.0, 0.04 },       0 },
         { InteractionType::VSITE3OUT,  3, { 0.1, 0.2, 2.0 },   1 },
         { InteractionType::VSITE3OUTS, 3, { 0.15, -1.5 },     -1 },
         { InteractionType::VSITE4,     4, { 0.1, 0.2, 0.3 },   0 },
@@ -785,7 +828,7 @@ TEST(VsiteHandlerArrays, AllTypes)
     {
         ntype += isVsite(entry.first) ? 1 : 0;
     }
-    EXPECT_EQ(11u, ntype);
+    EXPECT_EQ(12u, ntype);
     auto         xstart = x;
     const VsiteHandler vsiteHandler;
     vsiteHandler.constructPositions(&top, xa.data(), stride, stride, nconf);
@@ -850,6 +893,125 @@ TEST(VsiteHandlerArrays, AllTypes)
             }
         }
     }
+}
+
+// Test: Spreading the forces on the virtual sites of all types agrees with
+// finite differences of the energy E = -sum_v F_v . x_v(x) of constant
+// forces F_v on the sites, as in VsiteHandlerTest::testSpread, which needs
+// a force field with the types. Each site is tested on its own, since a
+// site is not a parent of another one.
+TEST(VsiteHandlerArrays, FiniteDifferences)
+{
+    const auto   top   = allVsiteTypes();
+    const auto  &atoms = top.atoms();
+    const size_t natom = atoms.size();
+    std::vector<gmx::RVec> x(natom, { 0, 0, 0 });
+    unsigned int seed = 1993;
+    const auto random = [&seed]()
+    {
+        seed = 1103515245*seed + 12345;
+        return ((seed >> 8) % 2001)/1000.0 - 1.0;
+    };
+    for (size_t a = 0; a < natom; a++)
+    {
+        for (int m = 0; m < DIM; m++)
+        {
+            x[a][m] = 0.1*random() + (m == 0 ? 0.1*a : 0.0);
+        }
+    }
+    const VsiteHandler vh;
+    vh.constructPositions(&top, &x);
+    std::vector<gmx::RVec> fvsite(natom, { 0, 0, 0 });
+    int nvsite = 0;
+    for (size_t i = 0; i < natom; i++)
+    {
+        if (atoms[i].pType() == ActParticle::Vsite)
+        {
+            nvsite += 1;
+            fvsite[i] = { static_cast<real>(1.0*nvsite), -0.5, static_cast<real>(0.25*nvsite) };
+        }
+    }
+    ASSERT_EQ(12, nvsite);
+    auto forces = fvsite;
+    vh.distributeForces(&top, x, &forces);
+    const auto energy = [&](std::vector<gmx::RVec> xs)
+    {
+        vh.constructPositions(&top, &xs);
+        double e = 0;
+        for (size_t i = 0; i < natom; i++)
+        {
+            e -= iprod(fvsite[i], xs[i]);
+        }
+        return e;
+    };
+    // As in testSpread
+    const double h = GMX_DOUBLE ? 1e-6 : 1.0/256;
+    for (size_t i = 0; i < natom; i++)
+    {
+        for (int m = 0; m < DIM; m++)
+        {
+            if (atoms[i].pType() == ActParticle::Vsite)
+            {
+                EXPECT_EQ(0, forces[i][m]) << "vsite " << i;
+                continue;
+            }
+            const auto shifted = [&](double dx)
+            {
+                auto xs = x;
+                xs[i][m] += dx;
+                return energy(xs);
+            };
+            double fnum = -(8*(shifted(h) - shifted(-h)) - (shifted(2*h) - shifted(-2*h)))/(12*h);
+            EXPECT_NEAR(fnum, forces[i][m], gmx::test::precisionTolerance(1e-5, 1e-3)*std::max(1.0, std::abs(fnum)))
+                << "atom " << i << " dim " << m;
+        }
+    }
+}
+
+// Test: VSITE3FAD is at its distance from the first atom, at its angle with
+// the bond to the second atom, in the plane of the three atoms, on the side
+// of the third atom
+TEST(VsiteHandlerArrays, Vsite3FADGeometry)
+{
+    Topology top;
+    for (int i = 0; i < 3; i++)
+    {
+        top.addAtom(ActAtom("A", "C", "c", ActParticle::Atom, 6, 12.0, 0.0, 1));
+    }
+    top.addAtom(ActAtom("V", "X", "v", ActParticle::Vsite, 0, 0.0, 0.0, 1));
+    const double theta = 2.0, d = 0.04;
+    TopologyEntry te;
+    for (int a = 0; a < 4; a++)
+    {
+        te.addAtom(a);
+    }
+    te.setParams({ theta, d });
+    TopologyEntryVector entries;
+    entries.emplace_back(std::move(te));
+    top.addEntry(InteractionType::VSITE3FAD, entries);
+    std::vector<gmx::RVec> x = { { 0.1, 0.2, 0.3 }, { 0.22, 0.25, 0.28 }, { 0.3, 0.35, 0.2 }, { 0, 0, 0 } };
+    const VsiteHandler vh;
+    vh.constructPositions(&top, &x);
+    gmx::RVec xiv, xij, xjk, normal;
+    rvec_sub(x[3], x[0], xiv);
+    rvec_sub(x[1], x[0], xij);
+    rvec_sub(x[2], x[1], xjk);
+    const double toler = gmx::test::precisionTolerance(1e-12, 1e-5);
+    EXPECT_NEAR(d, norm(xiv), toler);
+    EXPECT_NEAR(std::cos(theta), iprod(xiv, xij)/(norm(xiv)*norm(xij)), toler);
+    // In the plane
+    cprod(xij, xjk, normal);
+    EXPECT_NEAR(0, iprod(normal, xiv)/(norm(normal)*norm(xiv)), toler);
+    // On the side of the third atom: the parts perpendicular to the bond
+    // point the same way
+    gmx::RVec pv, pk;
+    const double cv = iprod(xiv, xij)/iprod(xij, xij), ck = iprod(xjk, xij)/iprod(xij, xij);
+    for (int m = 0; m < DIM; m++)
+    {
+        pv[m] = xiv[m] - cv*xij[m];
+        pk[m] = xjk[m] - ck*xij[m];
+    }
+    EXPECT_GT(iprod(pv, pk), 0);
 }
 
 }  // namespace

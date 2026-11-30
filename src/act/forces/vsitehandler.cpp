@@ -42,6 +42,7 @@
 #include "actpre.h"
 
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
@@ -147,6 +148,39 @@ static void constr_vsite3FD(const rvec xi, const rvec xj, const rvec xk, rvec x,
     /* 6 Flops */
 
     /* TOTAL: 34 flops */
+}
+
+/*! \brief Construct a virtual site with a fixed angle and distance
+ * As constr_vsite3FAD of GROMACS. The site is at distance d from atom i,
+ * in the plane of the three atoms, at an angle theta with the bond from
+ * i to j, on the side of atom k:
+ * x = xi + d cos(theta) u + d sin(theta) w, with u the unit vector from i
+ * to j and w the unit vector of the part of xk - xj perpendicular to u.
+ * \param[in]  xi    The atom the site is attached to
+ * \param[in]  xj    The atom that gives the direction of the angle
+ * \param[in]  xk    The atom that gives the plane
+ * \param[out] x     The virtual site
+ * \param[in]  theta The angle, in radians
+ * \param[in]  d     The distance
+ */
+static void constr_vsite3FAD(const rvec xi, const rvec xj, const rvec xk, rvec x,
+                             real theta, real d)
+{
+    rvec xij, xjk, xp;
+    rvec_sub(xj, xi, xij);
+    rvec_sub(xk, xj, xjk);
+    real invdij = gmx::invsqrt(iprod(xij, xij));
+    real c1     = invdij*invdij*iprod(xij, xjk);
+    for (int m = 0; m < DIM; m++)
+    {
+        xp[m] = xjk[m] - c1*xij[m];
+    }
+    real a1 = d*std::cos(theta)*invdij;
+    real b1 = d*std::sin(theta)*gmx::invsqrt(iprod(xp, xp));
+    for (int m = 0; m < DIM; m++)
+    {
+        x[m] = xi[m] + a1*xij[m] + b1*xp[m];
+    }
 }
 
 static void constr_vsite3OUT(const rvec xi, const rvec xj, const rvec xk, rvec x,
@@ -325,6 +359,78 @@ static void spread_vsite3FD(const Indices &ia, real a, real b,
     }
 }
 
+/*! \brief Distribute the force on a virtual site with a fixed angle and distance
+ * See constr_vsite3FAD. With u = xij/|xij|, P = 1 - u u^T, xp = P xjk,
+ * w = xp/|xp| and Q = 1 - w w^T the site is at xi + a u + b w, with
+ * a = d cos(theta) and b = d sin(theta). For a force F on the site the
+ * gradient with respect to xp is gp = b Q F/|xp|, that with respect to u
+ * is gu = a F - (u.xjk) gp - (u.gp) xjk, and that with respect to xij
+ * is P gu/|xij|. Atom k gets P gp, atom j the force of xij minus that of
+ * xjk and atom i the remainder, such that the total force is the same.
+ * \param[in]    ia    The particles, the virtual site last
+ * \param[in]    theta The angle, in radians
+ * \param[in]    d     The distance
+ * \param[in]    x     The coordinates
+ * \param[inout] f     The forces
+ */
+template <class Indices>
+static void spread_vsite3FAD(const Indices &ia, real theta, real d,
+                             const rvec x[], rvec f[])
+{
+    int  ai = ia[0];
+    int  aj = ia[1];
+    int  ak = ia[2];
+    int  av = ia[3];
+    rvec fv;
+    copy_rvec(f[av], fv);
+    clear_rvec(f[av]);
+
+    rvec xij, xjk, u, xp;
+    rvec_sub(x[aj], x[ai], xij);
+    rvec_sub(x[ak], x[aj], xjk);
+    real invdij = gmx::invsqrt(iprod(xij, xij));
+    svmul(invdij, xij, u);
+    real uxjk = iprod(u, xjk);
+    for (int m = 0; m < DIM; m++)
+    {
+        xp[m] = xjk[m] - uxjk*u[m];
+    }
+    real invdp = gmx::invsqrt(iprod(xp, xp));
+    rvec w;
+    svmul(invdp, xp, w);
+    real a = d*std::cos(theta);
+    real b = d*std::sin(theta);
+
+    // Gradient with respect to xp
+    real wf = iprod(w, fv);
+    rvec gp;
+    for (int m = 0; m < DIM; m++)
+    {
+        gp[m] = b*invdp*(fv[m] - wf*w[m]);
+    }
+    // Gradient with respect to u
+    real ugp = iprod(u, gp);
+    rvec gu;
+    for (int m = 0; m < DIM; m++)
+    {
+        gu[m] = a*fv[m] - uxjk*gp[m] - ugp*xjk[m];
+    }
+    // Projected perpendicular to u, the forces of xij and xjk
+    real ugu = iprod(u, gu);
+    rvec fij, fjk;
+    for (int m = 0; m < DIM; m++)
+    {
+        fij[m] = invdij*(gu[m] - ugu*u[m]);
+        fjk[m] = gp[m] - ugp*u[m];
+    }
+    for (int m = 0; m < DIM; m++)
+    {
+        f[ai][m] += fv[m] - fij[m];
+        f[aj][m] += fij[m] - fjk[m];
+        f[ak][m] += fjk[m];
+    }
+}
+
 template <class Indices>
 static void spread_vsite3OUT(const Indices &ia, real a, real b, real c,
                              const rvec x[],
@@ -401,6 +507,9 @@ static double vsiteFlops(InteractionType itype, bool spread)
         return spread ? 20 : 17;
     case InteractionType::VSITE3FD:
         return spread ? 65 : 34;
+    case InteractionType::VSITE3FAD:
+        // The cosine and sine counted as ten each
+        return spread ? 150 : 75;
     case InteractionType::VSITE3OUT:
     case InteractionType::VSITE3OUTS:
         return spread ? 54 : 33;
@@ -496,6 +605,12 @@ void VsiteHandler::constructPositions(const Topology         *top,
                 al = atomIndices[3];
                 constr_vsite3FD(x[ai], x[aj], x[ak], x[al],
                                 params[vsite3fdA], params[vsite3fdB]);
+                break;
+            case InteractionType::VSITE3FAD:
+                ak = atomIndices[2];
+                al = atomIndices[3];
+                constr_vsite3FAD(x[ai], x[aj], x[ak], x[al],
+                                 params[vsite3fadA], params[vsite3fadB]);
                 break;
             case InteractionType::VSITE3OUT:
                 {
@@ -594,6 +709,9 @@ void VsiteHandler::distributeForces(const Topology               *top,
                 break;
             case InteractionType::VSITE3FD:
                 spread_vsite3FD(atomIndices, params[vsite3fdA], params[vsite3fdB], x, f);
+                break;
+            case InteractionType::VSITE3FAD:
+                spread_vsite3FAD(atomIndices, params[vsite3fadA], params[vsite3fadB], x, f);
                 break;
             case InteractionType::VSITE3OUT:
                 {
@@ -794,6 +912,11 @@ static void constructStrided(const Topology *top,
                                { constr_vsite3FD(xl[0], xl[1], xl[2], xl[3],
                                                  params[vsite3fdA], params[vsite3fdB]); });
                 break;
+            case InteractionType::VSITE3FAD:
+                constructSlots<4>(ai, x, stride, nslot, [&params](rvec *xl)
+                               { constr_vsite3FAD(xl[0], xl[1], xl[2], xl[3],
+                                                  params[vsite3fadA], params[vsite3fadB]); });
+                break;
             case InteractionType::VSITE3OUT:
                 {
                     double sc = static_cast<const Vsite3OUT*>(vs->self())->sign()*params[vsite3outC];
@@ -888,6 +1011,10 @@ static void distributeStrided(const Topology *top,
             case InteractionType::VSITE3FD:
                 spreadSlots<4>(ai, x, f, stride, nslot, [&](rvec *xl, rvec *fl)
                             { spread_vsite3FD(ia, params[vsite3fdA], params[vsite3fdB], xl, fl); });
+                break;
+            case InteractionType::VSITE3FAD:
+                spreadSlots<4>(ai, x, f, stride, nslot, [&](rvec *xl, rvec *fl)
+                            { spread_vsite3FAD(ia, params[vsite3fadA], params[vsite3fadB], xl, fl); });
                 break;
             case InteractionType::VSITE3OUT:
                 {

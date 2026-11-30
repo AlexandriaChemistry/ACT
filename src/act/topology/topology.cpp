@@ -856,6 +856,7 @@ std::map<InteractionType, size_t> Topology::makeVsite3s(MsgHandler       *msghan
     const std::vector<InteractionType> v3s = { InteractionType::VSITE3,
                                          InteractionType::VSITE3S,
                                          InteractionType::VSITE3FD,
+                                         InteractionType::VSITE3FAD,
                                          InteractionType::VSITE3OUT,
                                          InteractionType::VSITE3OUTS };
     std::map<InteractionType, ForceFieldParameterList> ffvs;
@@ -914,107 +915,114 @@ std::map<InteractionType, size_t> Topology::makeVsite3s(MsgHandler       *msghan
                 msghandler->writeDebug(gmx::formatString("Found angle %s %s %s", bai.c_str(), baj.c_str(), bak.c_str()));
 
 
-                bool found   = false;
-                if (border[0] == vsbo[0] && border[1] == vsbo[1] &&
-                    bai == vsatoms[0] && baj == vsatoms[1] && bak == vsatoms[2])
+                // The orientations of the angle that match the identifier.
+                // A VSITE3FAD site is attached to the first atom, such
+                // that a symmetric identifier gives a site on both ends,
+                // the other types are made once.
+                const bool forward = (border[0] == vsbo[0] && border[1] == vsbo[1] &&
+                                      bai == vsatoms[0] && baj == vsatoms[1] && bak == vsatoms[2]);
+                const bool reverse = (baj == vsatoms[1] && bak == vsatoms[0] &&
+                                      bai == vsatoms[2] && border[1] == vsbo[0] && border[0] == vsbo[1]);
+                std::vector<std::pair<int, int>> ends;
+                if (forward)
                 {
-                    found = true;
+                    ends.emplace_back(ai, ak);
                 }
-                else if (baj == vsatoms[1] && bak == vsatoms[0] &&
-                         bai == vsatoms[2] && border[1] == vsbo[0] && border[0] == vsbo[1] )
+                if (reverse && (!forward || InteractionType::VSITE3FAD == myffvs.first))
                 {
-                    found   = true;
-                    int tmp = ak; ak = ai; ai = tmp;
+                    ends.emplace_back(ak, ai);
                 }
-                if (!found)
+                for (const auto &end : ends)
                 {
-                    continue;
-                }
+                    ai = end.first;
+                    ak = end.second;
 
-                const auto &vsname = vsatoms[vsatoms.size() - 1];
-                if (!pd->hasParticleType(vsname))
-                {
-                    msghandler->msg(ACTStatus::Warning,
-                                    gmx::formatString("No such particle type %s as found in vsite %s\n",
-                                                      vsname.c_str(), fvs.first.id().c_str()));
-                }
-                else
-                {
-                    auto ptype = pd->findParticleType(vsname);
-                    const std::string vstype = ptype->optionValue("bondtype");
-                    // Check whether the particle is vsite
-                    if (ptype->apType() != ActParticle::Vsite)
+                    const auto &vsname = vsatoms[vsatoms.size() - 1];
+                    if (!pd->hasParticleType(vsname))
                     {
-                        msghandler->fatal(gmx::formatString("Force field inconsistency. Particle %s should have type VSite", ptype->id().id().c_str()));
+                        msghandler->msg(ACTStatus::Warning,
+                                        gmx::formatString("No such particle type %s as found in vsite %s\n",
+                                                          vsname.c_str(), fvs.first.id().c_str()));
                     }
-                   // Determine how many particles to add
-                    int maxpid = 1;
-                    if (InteractionType::VSITE3OUT == myffvs.first ||
-                        InteractionType::VSITE3OUTS == myffvs.first)
+                    else
                     {
-                        maxpid = 2;
-                    }
-                    for (int pid=0; pid<maxpid; pid++)
-                    {
-                        ActAtom newatom(ptype->id().id(), vstype, ptype->id().id(),
-                                        ptype->apType(),
-                                        0, ptype->mass(), ptype->charge(), ptype->row());
-                        newatom.setZeta(ptype->zeta());
-
-                        int vs3 = atomList->size();
-                        newatom.addCore(ai);
-                        newatom.addCore(aj);
-                        newatom.addCore(ak);
-                        newatom.setResidueNumber(atoms_[ai].residueNumber());
-                        msghandler->writeDebug(gmx::formatString("Adding %s %s%d %s%d %s%d %d",
-                                                                 interactionTypeToString(myffvs.first).c_str(),
-                                                                 atoms_[ai].element().c_str(), ai,
-                                                                 atoms_[aj].element().c_str(), aj,
-                                                                 atoms_[ak].element().c_str(), ak, vs3));
-
-                        const gmx::RVec vzero = {0, 0, 0};
-                        size_t after = std::max({ai, aj, ak});
-                        const auto iter = std::find(atomList->begin(), atomList->end(), after);
-                        atomList->insert(std::next(iter), ActAtomListItem(newatom, vs3, vzero));
-
-                        // Create new topology entry
-                        switch(myffvs.first)
+                        auto ptype = pd->findParticleType(vsname);
+                        const std::string vstype = ptype->optionValue("bondtype");
+                        // Check whether the particle is vsite
+                        if (ptype->apType() != ActParticle::Vsite)
                         {
-                        case InteractionType::VSITE3:
-                        case InteractionType::VSITE3S:
-                        case InteractionType::VSITE3FD:
-                            {
-                                Vsite3 vsnew(ai, aj, ak, vs3);
-                                // Add bond orders, cp from the angle.
-                                for (auto b : border)
-                                {
-                                    vsnew.addBondOrder(b);
-                                }
+                            msghandler->fatal(gmx::formatString("Force field inconsistency. Particle %s should have type VSite", ptype->id().id().c_str()));
+                        }
+                       // Determine how many particles to add
+                        int maxpid = 1;
+                        if (InteractionType::VSITE3OUT == myffvs.first ||
+                            InteractionType::VSITE3OUTS == myffvs.first)
+                        {
+                            maxpid = 2;
+                        }
+                        for (int pid=0; pid<maxpid; pid++)
+                        {
+                            ActAtom newatom(ptype->id().id(), vstype, ptype->id().id(),
+                                            ptype->apType(),
+                                            0, ptype->mass(), ptype->charge(), ptype->row());
+                            newatom.setZeta(ptype->zeta());
 
-                                // Special bond order for vsites
-                                vsnew.addBondOrder(9);
-                                v3top.emplace_back(std::any_cast<Vsite3>(std::move(vsnew)));
-                            }
-                            break;
-                        case InteractionType::VSITE3OUT:
-                        case InteractionType::VSITE3OUTS:
-                            {
-                                // We are creating two of these, with different sign on the c parameter.
-                                int       sign = 2*pid - 1;
-                                Vsite3OUT vsnew(ai, aj, ak, vs3, sign);
-                                // Add bond orders, cp from the angle.
-                                for (auto b : border)
-                                {
-                                    vsnew.addBondOrder(b);
-                                }
+                            int vs3 = atomList->size();
+                            newatom.addCore(ai);
+                            newatom.addCore(aj);
+                            newatom.addCore(ak);
+                            newatom.setResidueNumber(atoms_[ai].residueNumber());
+                            msghandler->writeDebug(gmx::formatString("Adding %s %s%d %s%d %s%d %d",
+                                                                     interactionTypeToString(myffvs.first).c_str(),
+                                                                     atoms_[ai].element().c_str(), ai,
+                                                                     atoms_[aj].element().c_str(), aj,
+                                                                     atoms_[ak].element().c_str(), ak, vs3));
 
-                                // Special bond order for vsites
-                                vsnew.addBondOrder(9);
-                                v3top.emplace_back(std::any_cast<Vsite3OUT>(std::move(vsnew)));
+                            const gmx::RVec vzero = {0, 0, 0};
+                            size_t after = std::max({ai, aj, ak});
+                            const auto iter = std::find(atomList->begin(), atomList->end(), after);
+                            atomList->insert(std::next(iter), ActAtomListItem(newatom, vs3, vzero));
+
+                            // Create new topology entry
+                            switch(myffvs.first)
+                            {
+                            case InteractionType::VSITE3:
+                            case InteractionType::VSITE3S:
+                            case InteractionType::VSITE3FD:
+                            case InteractionType::VSITE3FAD:
+                                {
+                                    Vsite3 vsnew(ai, aj, ak, vs3);
+                                    // Add bond orders, cp from the angle.
+                                    for (auto b : border)
+                                    {
+                                        vsnew.addBondOrder(b);
+                                    }
+
+                                    // Special bond order for vsites
+                                    vsnew.addBondOrder(9);
+                                    v3top.emplace_back(std::any_cast<Vsite3>(std::move(vsnew)));
+                                }
+                                break;
+                            case InteractionType::VSITE3OUT:
+                            case InteractionType::VSITE3OUTS:
+                                {
+                                    // We are creating two of these, with different sign on the c parameter.
+                                    int       sign = 2*pid - 1;
+                                    Vsite3OUT vsnew(ai, aj, ak, vs3, sign);
+                                    // Add bond orders, cp from the angle.
+                                    for (auto b : border)
+                                    {
+                                        vsnew.addBondOrder(b);
+                                    }
+
+                                    // Special bond order for vsites
+                                    vsnew.addBondOrder(9);
+                                    v3top.emplace_back(std::any_cast<Vsite3OUT>(std::move(vsnew)));
+                                }
+                                break;
+                            default: // This is ok?
+                                break;
                             }
-                            break;
-                        default: // This is ok?
-                            break;
                         }
                     }
                 }

@@ -334,8 +334,12 @@ static void add_vsites(const std::vector<std::string> &vsfiles,
                 {
                     error(k, gmx::formatString("the minimum of %s is larger than its maximum", name.c_str()));
                 }
+                // The angle of VSITE3FAD is in degrees, as the angles of
+                // the bonded interactions, the other parameters have no unit
+                const std::string unit = (InteractionType::VSITE3FAD == itype &&
+                                          name == names[vsite3fadA]) ? "degree" : "";
                 fs.addParameter(vs, name,
-                                ForceFieldParameter("", (pmin+pmax)/2, 0, 0, pmin, pmax,
+                                ForceFieldParameter(unit, (pmin+pmax)/2, 0, 0, pmin, pmax,
                                                     Mutability::Bounded, false, false));
             }
         }
