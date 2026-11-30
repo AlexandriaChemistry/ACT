@@ -85,6 +85,9 @@ bool gpuPairKernel(Potential mypot, gpu::PairKernel *kernel)
     case Potential::LJ14_7:           *kernel = gpu::PairKernel::LJ14_7; return true;
     case Potential::WANG_BUCKINGHAM:  *kernel = gpu::PairKernel::WangBuckingham; return true;
     case Potential::MACDANIEL_SCHMIDT: *kernel = gpu::PairKernel::DoubleExponential; return true;
+    case Potential::BORN_MAYER:       *kernel = gpu::PairKernel::BornMayer; return true;
+    case Potential::TANG_TOENNIES:    *kernel = gpu::PairKernel::TangToennies; return true;
+    case Potential::TT2b:             *kernel = gpu::PairKernel::TT2b; return true;
     case Potential::HARMONIC_BONDS:   *kernel = gpu::PairKernel::HarmonicBond; return true;
     case Potential::CUBIC_BONDS:      *kernel = gpu::PairKernel::CubicBond; return true;
     case Potential::MORSE_BONDS:      *kernel = gpu::PairKernel::MorseBond; return true;

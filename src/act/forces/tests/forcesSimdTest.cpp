@@ -59,6 +59,7 @@
 #include "act/forces/forces_explicit_simd.h"
 #include "act/forces/forces_gpu.h"
 #include "act/forces/simd_information.h"
+#include "act/forces/ttdamping.h"
 #include "act/gpu/gpu.h"
 #include "act/molprop/topologyentry.h"
 #include "act/topology/actatom.h"
@@ -923,6 +924,14 @@ TEST_F(ForcesSimdTest, PairPotentialsGpu)
         { Potential::LJ14_7,            lj147 },
         { Potential::WANG_BUCKINGHAM,   wbh },
         { Potential::MACDANIEL_SCHMIDT, pairs({ 30000, 10000, 30 }) },
+        { Potential::BORN_MAYER,        pairs({ 20000, 30, 0 }) },
+        { Potential::TANG_TOENNIES,     pairs({ 20000, 30, 0.002, 0.0002, 0.00002 }) },
+        { Potential::TT2b,              pairs({ 20000, 30, 25, 0.002, 0.0002, 0.00002 }) },
+        // The damping functions both from the terms beyond 2m and as 1 minus
+        // the sum, see TT2bShortDistances
+        { Potential::TT2b,              pairs({ 20000, 30, 15, 0.002, 0.0002, 0.00002 }) },
+        // Parameters of a force field for water, only from the terms beyond 2m
+        { Potential::TT2b,              pairs({ 54300, 47.5, 5.6, 0.0038, 0.00043, 0.00015 }) },
         { Potential::POLARIZATION,      { { { 4, 6 }, { 0.001, 0.01, 1e8 } }, { { 0, 6 }, { 0, 0.01, 1e8 } } } },
         { Potential::HARMONIC_BONDS,    bonds({ 200000, 0.15, -400 }) },
         { Potential::CUBIC_BONDS,       bonds({ 0.15, 0.2, 400000, 400 }) },

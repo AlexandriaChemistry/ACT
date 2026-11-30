@@ -38,6 +38,7 @@
 
 #include <sycl/sycl.hpp>
 
+#include "act/forces/ttdamping.h"
 #include "gpu.h"
 
 namespace alexandria
@@ -104,6 +105,70 @@ inline float coulombTerm(float qq, float zeta, float rsq, float rinv, float *fsc
         return qq*erfz*rinv;
     }
     return qq*2*zeta*invSqrtPi;
+}
+
+/*! \brief Tang-Toennies damped dispersion
+ * As ttDispersion in forces_explicit_simd.cpp in single precision. The
+ * polynomial of the terms beyond ttTerms, see ttTailCoefficients, is
+ * evaluated in nested form, without a table in the kernel.
+ * \param[in]    bDisp Exponent of the damping
+ * \param[in]    ctt   C6, C8 and C10
+ * \param[in]    r     The distance
+ * \param[in]    rinv  The inverse distance
+ * \param[inout] fscal The scalar force divided by the distance, added to
+ * \return the dispersion energy
+ */
+inline float ttDispersion(float bDisp, const float *ctt, float r, float rinv, float *fscal)
+{
+    float rinv2  = rinv*rinv;
+    float bDispr = bDisp*r;
+    float ebr    = sycl::exp(-bDispr);
+    float rinvn  = rinv2*rinv2*rinv2;
+    float edisp  = 0;
+    float fdisp  = 0;
+    // The damping function for C_2m is f_2m = 1 - exp(-br) sum_k=0^2m (br)^k/k!
+    // The sum is accumulated in fk, with terms[k] holding (br)^k/k!
+    float terms[ttTerms+1];
+    terms[0] = 1;
+    for (int k = 0; k < ttTerms; k++)
+    {
+        terms[k+1] = terms[k]*bDispr*(1.0f/(k+1));
+    }
+    // For small br, f_2m = exp(-br) sum_k>2m (br)^k/k!, with the terms beyond
+    // ttTerms (br)^(ttTerms+1)/(ttTerms+1)! times
+    // 1 + br/(ttTerms+2) (1 + br/(ttTerms+3) (1 + ...))
+    float tail = 1;
+    for (int j = ttTailTerms-ttTerms-1; j >= 1; j--)
+    {
+        tail = 1 + tail*bDispr*(1.0f/(ttTerms+1+j));
+    }
+    tail *= terms[ttTerms]*bDispr*(1.0f/(ttTerms+1));
+    bool  useTail = bDispr < static_cast<float>(ttTailMax);
+    float fk      = 1;
+    int   k       = 0;
+    for (int m = 3; m <= 5; m++)
+    {
+        int nn = 2*m;
+        for (; k < nn; k++)
+        {
+            fk += terms[k+1];
+        }
+        float tk = tail;
+        for (int j = ttTerms; j > nn; j--)
+        {
+            tk += terms[j];
+        }
+        float damp = useTail ? ebr*tk : 1 - ebr*fk;
+        float ed   = -damp*ctt[m-3]*rinvn;
+        edisp += ed;
+        fdisp += ed*nn*rinv;
+        // The derivative of the sum is b times the sum up to 2m-1,
+        // the terms up to 2m-1 cancel against the derivative of exp(-br).
+        fdisp += ctt[m-3]*rinvn*bDisp*ebr*terms[nn];
+        rinvn *= rinv2;
+    }
+    *fscal += fdisp*rinv;
+    return edisp;
 }
 
 /*! \brief Compute one pair interaction
@@ -209,12 +274,26 @@ inline float pairInteraction(PairKernel kernel, const float *p, float rsq, float
         return (-fdisp*erep_exp - vdisp*erep_exp*p[3]*p[4] + fdisp)*rinv;
     }
     case PairKernel::DoubleExponential:
+    case PairKernel::BornMayer:
     {
-        // A2 - A1 and the exponent, as bornMayer
+        // The prefactor and the exponent, as bornMayer
         float rinv = sycl::rsqrt(rsq);
         float eexp = p[0]*sycl::exp(-p[1]*rsq*rinv);
         e[0] = eexp;
         return p[1]*eexp*rinv;
+    }
+    case PairKernel::TangToennies:
+    case PairKernel::TT2b:
+    {
+        // Born-Mayer repulsion and damped dispersion, as TT2b in
+        // forces_explicit_simd.cpp
+        float rinv = sycl::rsqrt(rsq);
+        float r    = rsq*rinv;
+        float erep = p[0]*sycl::exp(-p[1]*r);
+        e[0]  = erep;
+        fscal = p[1]*erep*rinv;
+        e[1]  = ttDispersion(p[2], p+3, r, rinv, &fscal);
+        return fscal;
     }
     case PairKernel::HarmonicBond:
     {

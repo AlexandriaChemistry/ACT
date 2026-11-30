@@ -60,6 +60,7 @@
 #include "act/forces/forces_gpu.h"
 #include "act/forces/gpusystem.h"
 #include "act/forces/simd_information.h"
+#include "act/forces/ttdamping.h"
 #include "act/forces/vsitehandler.h"
 #include "act/gpu/gpu.h"
 #include "act/molprop/molpropobservable.h"
