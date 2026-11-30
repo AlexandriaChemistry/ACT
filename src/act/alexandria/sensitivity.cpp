@@ -64,7 +64,8 @@ std::map<CalcDev, const char *> cdMap =
         { CalcDev::Compute, "Compute" },
         { CalcDev::ComputeAll, "ComputeAll" },
         { CalcDev::Parameters, "Parameter" },
-        { CalcDev::Stop, "Stop" }
+        { CalcDev::Stop, "Stop" },
+        { CalcDev::ForgetShells, "ForgetShells" }
     };
 
 //! \return a string corresponding to a CalcDev.

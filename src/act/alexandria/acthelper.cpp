@@ -91,6 +91,10 @@ void ACTHelper::run(MsgHandler *msghandler)
             // new dataset is distributed from the master or middlemen.
             (void) fitComp_.calcDeviation(msghandler, cd, iMolSelect::Train);
             break;
+        case CalcDev::ForgetShells:
+            // As the master or middleman, for instance for another individual
+            fitComp_.forgetLocalKeptShells();
+            break;
         case CalcDev::ComputeAll:
         case CalcDev::Stop:
             gmx_fatal(FARGS, "Incorrect calcdev %s in helper", calcDevName(cd));

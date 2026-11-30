@@ -243,6 +243,20 @@ void ACMFitnessComputer::forgetKeptShells()
     {
         return;
     }
+    // The helpers, which keep the shells of their part of the molecules
+    if (!sii_->commRec()->isHelper())
+    {
+        (void) distributeTasks(CalcDev::ForgetShells);
+    }
+    forgetLocalKeptShells();
+}
+
+void ACMFitnessComputer::forgetLocalKeptShells()
+{
+    if (!molgen_ || !forceComp_->keepShells())
+    {
+        return;
+    }
     std::vector<ACTMol *> allmols;
     for (auto &mol : *molgen_->actmolsPtr())
     {
