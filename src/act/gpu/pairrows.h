@@ -181,6 +181,54 @@ inline bool pairRow(PairKernel kernel, const double *params, double qshell, doub
         p[4] = static_cast<float>(params[tt2bC8]);
         p[5] = static_cast<float>(params[tt2bC10]);
         return true;
+    case PairKernel::Buckingham:
+    {
+        double a  = params[bhA];
+        double b  = params[bhB];
+        double c6 = params[bhC6];
+        p[0] = static_cast<float>(a);
+        p[1] = static_cast<float>(b);
+        p[2] = static_cast<float>(c6);
+        // As Buckingham in forces_explicit_simd.cpp
+        return a > 0 && b > 0 && c6 > 0;
+    }
+    case PairKernel::LJ8_6:
+    {
+        double sigma = params[lj8_6SIGMA];
+        double c6    = 4*params[lj8_6EPSILON]*power6(sigma);
+        p[0] = static_cast<float>(c6);
+        p[1] = static_cast<float>(0.75*c6*sigma*sigma);
+        return true;
+    }
+    case PairKernel::LJ12_6_4:
+    {
+        double sig6 = power6(params[lj12_6_4SIGMA]);
+        double c6   = 4*params[lj12_6_4EPSILON]*sig6;
+        p[0] = static_cast<float>(c6);
+        p[1] = static_cast<float>(c6*sig6);
+        p[2] = static_cast<float>(params[lj12_6_4GAMMA]);
+        return true;
+    }
+    case PairKernel::SlaterISA:
+        p[0] = static_cast<float>(params[expA]);
+        p[1] = static_cast<float>(params[expB]);
+        return true;
+    case PairKernel::SlaterISATT:
+        p[0] = static_cast<float>(params[SIttA]);
+        p[1] = static_cast<float>(params[SIttBexch]);
+        p[2] = static_cast<float>(params[SIttBdisp]);
+        p[3] = static_cast<float>(params[SIttC6]);
+        p[4] = static_cast<float>(params[SIttC8]);
+        p[5] = static_cast<float>(params[SIttC10]);
+        return true;
+    case PairKernel::QuarticBond:
+        p[0] = static_cast<float>(params[qbLENGTH]);
+        p[1] = static_cast<float>(params[qbC0]);
+        p[2] = static_cast<float>(params[qbC1]);
+        p[3] = static_cast<float>(params[qbC2]);
+        p[4] = static_cast<float>(params[qbC3]);
+        p[5] = static_cast<float>(params[qbC4]);
+        return true;
     }
     return false;
 }
@@ -219,6 +267,20 @@ inline void bondedRow(BondedKernel kernel, const double *params, size_t nparams,
     }
     case BondedKernel::HarmonicDihedral:
         p[0] = static_cast<float>(params[idihKPHI]);
+        break;
+    case BondedKernel::QuarticAngle:
+        p[0] = static_cast<float>(params[qaANGLE]);
+        p[1] = static_cast<float>(params[qaC0]);
+        p[2] = static_cast<float>(params[qaC1]);
+        p[3] = static_cast<float>(params[qaC2]);
+        p[4] = static_cast<float>(params[qaC3]);
+        p[5] = static_cast<float>(params[qaC4]);
+        break;
+    case BondedKernel::UreyBradley:
+        p[0] = static_cast<float>(params[ubKT]);
+        p[1] = static_cast<float>(params[ubANGLE]);
+        p[2] = static_cast<float>(params[ubR13]);
+        p[3] = static_cast<float>(params[ubKUB]);
         break;
     }
 }

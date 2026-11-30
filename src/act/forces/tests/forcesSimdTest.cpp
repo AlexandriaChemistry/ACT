@@ -919,6 +919,9 @@ TEST_F(ForcesSimdTest, PairPotentialsGpu)
     lj147[1].params = { 0, 0, 0.12, 0.07 };
     auto wbh   = pairs({ 0.3, 0.5, 10 });
     wbh[1].params = { 0.3, 0, 10 };
+    // One pair without dispersion, which has no interaction, as on the processor
+    auto bham  = pairs({ 20000, 30, 0.002 });
+    bham[1].params = { 20000, 30, 0 };
     const std::vector<std::pair<Potential, std::vector<Interaction>>> tests = {
         { Potential::LJ12_6,            pairs({ 0.3, 0.5 }) },
         { Potential::LJ14_7,            lj147 },
@@ -932,6 +935,12 @@ TEST_F(ForcesSimdTest, PairPotentialsGpu)
         { Potential::TT2b,              pairs({ 20000, 30, 15, 0.002, 0.0002, 0.00002 }) },
         // Parameters of a force field for water, only from the terms beyond 2m
         { Potential::TT2b,              pairs({ 54300, 47.5, 5.6, 0.0038, 0.00043, 0.00015 }) },
+        { Potential::BUCKINGHAM,        bham },
+        { Potential::LJ8_6,             pairs({ 0.3, 0.5 }) },
+        { Potential::LJ12_6_4,          pairs({ 0.3, 0.5, 0.0002 }) },
+        { Potential::SLATER_ISA,        pairs({ 20000, 30, 0 }) },
+        { Potential::SLATER_ISA_TT,     pairs({ 20000, 30, 25, 0.002, 0.0002, 0.00002 }) },
+        { Potential::QUARTIC_BONDS,     bonds({ 0.15, -400, 150, 100000, -2000000, 25000000 }) },
         { Potential::POLARIZATION,      { { { 4, 6 }, { 0.001, 0.01, 1e8 } }, { { 0, 6 }, { 0, 0.01, 1e8 } } } },
         { Potential::HARMONIC_BONDS,    bonds({ 200000, 0.15, -400 }) },
         { Potential::CUBIC_BONDS,       bonds({ 0.15, 0.2, 400000, 400 }) },

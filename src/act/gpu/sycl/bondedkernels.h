@@ -98,6 +98,46 @@ inline void dihedralForces(const float *r_ij, const float *r_kj, const float *r_
     }
 }
 
+/*! \brief The angle i-j-k and its forces, as computeAngles in forces_explicit_simd.cpp
+ * The energy is a function of the angle, of which the caller gives minus
+ * the derivative.
+ * \param[in]  rij    Vector from j to i
+ * \param[in]  rkj    Vector from j to k
+ * \param[in]  fangle Function that returns minus the derivative of the energy
+ *                    to the angle, given the angle
+ * \param[out] f      Forces on i, j and k
+ * \return the cosine of the angle
+ */
+template <typename FAngle>
+inline float angleForces(const float *rij, const float *rkj, FAngle fangle, float f[4][3])
+{
+    float ip    = dot(rij, rkj);
+    float ipa   = dot(rij, rij);
+    float ipb   = dot(rkj, rkj);
+    float ipab  = ipa*ipb;
+    float costh = ipab > 0 ? ip*sycl::rsqrt(ipab) : 1.0f;
+    costh       = sycl::fmin(sycl::fmax(costh, -1.0f), 1.0f);
+    float fa    = fangle(sycl::acos(costh));
+    // There is no force for angles of 0 and 180 degrees
+    float costh2 = costh*costh;
+    float st     = costh2 < 1 ? fa*sycl::rsqrt(1 - costh2) : 0.0f;
+    float sth    = st*costh;
+    float nrij_1 = sycl::rsqrt(ipa);
+    float nrkj_1 = sycl::rsqrt(ipb);
+    float cik    = st*nrij_1*nrkj_1;
+    float cii    = sth*nrij_1*nrij_1;
+    float ckk    = sth*nrkj_1*nrkj_1;
+    for (int d = 0; d < 3; d++)
+    {
+        float f_i = -(cik*rkj[d] - cii*rij[d]);
+        float f_k = -(cik*rij[d] - ckk*rkj[d]);
+        f[0][d] = f_i;
+        f[1][d] = -f_i - f_k;
+        f[2][d] = f_k;
+    }
+    return costh;
+}
+
 /*! \brief Compute one bonded interaction
  * \param[in]  kernel The potential
  * \param[in]  p      The parameters, see BondedKernel
@@ -118,6 +158,8 @@ inline float bondedInteraction(BondedKernel kernel, const float *p, const float 
     switch (kernel)
     {
     case BondedKernel::HarmonicAngle:
+    case BondedKernel::QuarticAngle:
+    case BondedKernel::UreyBradley:
     {
         // Atoms i j k, r_ij = x_i - x_j, r_kj = x_k - x_j
         float rij[3], rkj[3];
@@ -126,30 +168,51 @@ inline float bondedInteraction(BondedKernel kernel, const float *p, const float 
             rij[d] = -r[0][d];
             rkj[d] = r[1][d] - r[0][d];
         }
-        float ip    = dot(rij, rkj);
-        float ipa   = dot(rij, rij);
-        float ipb   = dot(rkj, rkj);
-        float ipab  = ipa*ipb;
-        float costh = ipab > 0 ? ip*sycl::rsqrt(ipab) : 1.0f;
-        costh       = sycl::fmin(sycl::fmax(costh, -1.0f), 1.0f);
-        float dth   = sycl::acos(costh) - p[1];
-        float costh2 = costh*costh;
-        float st     = costh2 < 1 ? (-p[0]*dth)*sycl::rsqrt(1 - costh2) : 0.0f;
-        float sth    = st*costh;
-        float nrij_1 = sycl::rsqrt(ipa);
-        float nrkj_1 = sycl::rsqrt(ipb);
-        float cik    = st*nrij_1*nrkj_1;
-        float cii    = sth*nrij_1*nrij_1;
-        float ckk    = sth*nrkj_1*nrkj_1;
-        for (int d = 0; d < 3; d++)
+        float energy = 0;
+        if (kernel == BondedKernel::QuarticAngle)
         {
-            float f_i = -(cik*rkj[d] - cii*rij[d]);
-            float f_k = -(cik*rij[d] - ckk*rkj[d]);
-            f[0][d] = f_i;
-            f[1][d] = -f_i - f_k;
-            f[2][d] = f_k;
+            // The angle and the coefficients of the powers of the deviation
+            angleForces(rij, rkj, [p, &energy](float theta)
+            {
+                float dth = theta - p[0];
+                energy = p[1] + dth*(p[2] + dth*(p[3] + dth*(p[4] + dth*p[5])));
+                return -(p[2] + dth*(2*p[3] + dth*(3*p[4] + dth*(4*p[5]))));
+            }, f);
+            return energy;
         }
-        return 0.5f*p[0]*dth*dth;
+        // The force constant and the angle
+        float costh = angleForces(rij, rkj, [p, &energy](float theta)
+        {
+            float dth = theta - p[1];
+            energy = 0.5f*p[0]*dth*dth;
+            return -p[0]*dth;
+        }, f);
+        float costh2 = costh*costh;
+        if (kernel == BondedKernel::UreyBradley)
+        {
+            // The distance of i and k, as ureyBradleyOne in forces_simd.cpp,
+            // with r_ik = x_i - x_k
+            float rik[3];
+            for (int d = 0; d < 3; d++)
+            {
+                rik[d] = -r[1][d];
+            }
+            float rik2 = dot(rik, rik);
+            float dr   = sycl::sqrt(rik2) - p[2];
+            energy    += 0.5f*p[3]*dr*dr;
+            // As on the processor, its force is left out where the angle
+            // has none, at 0 and 180 degrees
+            if (costh2 < 1 && rik2 > 0)
+            {
+                float fub = -p[3]*dr*sycl::rsqrt(rik2);
+                for (int d = 0; d < 3; d++)
+                {
+                    f[0][d] += fub*rik[d];
+                    f[2][d] -= fub*rik[d];
+                }
+            }
+        }
+        return energy;
     }
     case BondedKernel::LinearAngle:
     {

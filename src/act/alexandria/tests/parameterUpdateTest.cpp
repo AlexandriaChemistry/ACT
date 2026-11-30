@@ -58,6 +58,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -379,7 +380,8 @@ VdwRange vdwRange(Potential pot, const std::string &name)
         { "c8tt", { "kJ/mol nm8", 1e-5, 4e-5 } }, { "c8tt2b", { "kJ/mol nm8", 1e-5, 4e-5 } },
         { "c8", { "kJ/mol nm8", 1e-5, 4e-5 } },
         { "c10tt", { "kJ/mol nm10", 1e-7, 4e-7 } }, { "c10tt2b", { "kJ/mol nm10", 1e-7, 4e-7 } },
-        { "c10", { "kJ/mol nm10", 1e-7, 4e-7 } }
+        { "c10", { "kJ/mol nm10", 1e-7, 4e-7 } },
+        { "aexp", { "kJ/mol", 1e4, 1e5 } }, { "bexp", { "1/nm", 30, 45 } }
     };
     if (name == "gamma")
     {
@@ -435,6 +437,99 @@ void replaceVdw(ForceField *pd, Potential pot)
         vdw.addCombinationRule(name, "Geometric");
     }
     (*pd->forces())[InteractionType::VDW] = vdw;
+}
+
+//! A parameter of a bonded interaction made by replaceBonded
+struct NewParameter
+{
+    //! The name
+    std::string name;
+    //! The unit
+    std::string unit;
+    //! The value
+    double      value;
+    //! The smallest value
+    double      minimum;
+    //! The largest value
+    double      maximum;
+    //! Whether it is not trained
+    bool        fixed = false;
+};
+
+/*! \brief Replace the potential of the bonds or angles of a force field
+ * Each interaction gets the parameters that make computes from its old ones,
+ * with ranges of which the test makes random values.
+ * \param[inout] pd    The force field
+ * \param[in]    itype The interactions
+ * \param[in]    pot   The new potential
+ * \param[in]    make  The new parameters from the old ones, by name
+ */
+void replaceBonded(ForceField *pd, InteractionType itype, Potential pot,
+                   const std::function<std::vector<NewParameter>(const std::map<std::string, double> &)> &make)
+{
+    auto *old = pd->findForces(itype);
+    ForceFieldParameterList list(potentialToString(pot), old->canSwap());
+    for (const auto &opt : old->option())
+    {
+        list.addOption(opt.first, opt.second);
+    }
+    for (const auto &entry : old->parametersConst())
+    {
+        if (entry.second.empty())
+        {
+            continue;
+        }
+        std::map<std::string, double> values;
+        for (const auto &p : entry.second)
+        {
+            values[p.first] = p.second.value();
+        }
+        unsigned int ntrain = entry.second.begin()->second.ntrain();
+        for (const auto &np : make(values))
+        {
+            list.addParameter(entry.first, np.name,
+                              ForceFieldParameter(np.unit, np.value, 0, ntrain, np.minimum, np.maximum,
+                                                  np.fixed ? Mutability::Fixed : Mutability::Bounded,
+                                                  true, np.minimum >= 0));
+        }
+    }
+    (*pd->forces())[itype] = list;
+}
+
+//! A harmonic angle as a quartic angle with the same quadratic term
+std::vector<NewParameter> quarticAngle(const std::map<std::string, double> &old)
+{
+    const double angle = old.at("angle"), kt = old.at("kt");
+    return { { "angle", "degree", angle, angle - 5, angle + 5 },
+             { "ct0", "kJ/mol", 0, 0, 0, true },
+             { "ct1", "kJ/mol/rad", 0, 0, 0, true },
+             { "ct2", "kJ/mol/rad2", kt/2, kt/4, kt },
+             { "ct3", "kJ/mol/rad3", 0, -kt/4, kt/4 },
+             { "ct4", "kJ/mol/rad4", kt/8, 0, kt/4 } };
+}
+
+//! A harmonic angle as a Urey-Bradley angle, with a distance of the outer atoms
+std::vector<NewParameter> ureyBradleyAngle(const std::map<std::string, double> &old)
+{
+    const double angle = old.at("angle"), kt = old.at("kt");
+    return { { "kt", "kJ/mol/rad2", kt, kt/2, 2*kt },
+             { "ub_angle", "degree", angle, angle - 5, angle + 5 },
+             { "r13", "nm", 0.25, 0.2, 0.3 },
+             { "kub", "kJ/mol/nm2", 20000, 10000, 40000 } };
+}
+
+//! A Morse bond as a quartic bond, its expansion around the length
+std::vector<NewParameter> quarticBond(const std::map<std::string, double> &old)
+{
+    const double length = old.at("bondlength"), beta = old.at("beta");
+    const double c2     = old.at("De")*beta*beta;
+    const double c3     = -beta*c2, c4 = 7*beta*beta*c2/12;
+    return { { "bondlength", "pm", length, 0.95*length, 1.05*length },
+             { "cb0", "kJ/mol", 0, 0, 0, true },
+             { "cb1", "kJ/mol/nm", 0, 0, 0, true },
+             { "cb2", "kJ/mol/nm2", c2, c2/2, 2*c2 },
+             { "cb3", "kJ/mol/nm3", c3, 2*c3, 0 },
+             { "cb4", "kJ/mol/nm4", c4, 0, 2*c4 } };
 }
 
 /*! \brief Set the combination rules of the van der Waals parameters
@@ -717,6 +812,40 @@ std::map<std::string, UpdateCase> updateCases()
         UpdateCase uc = hf;
         uc.modify     = [pot](ForceField *pd) { replaceVdw(pd, pot); };
         cases["hf-" + potentialToString(pot)] = uc;
+    }
+    return cases;
+}
+
+/*! \brief Polarizable force fields with each of the potentials the GPU computes, see ProcessorMatchesGpu
+ * The GPU trains only polarizable force fields with all their potentials
+ * on the GPU, so the potentials are put into the polarizable force field
+ * of the alcohols, replacing those of the same kind.
+ */
+std::map<std::string, UpdateCase> gpuPotentialCases()
+{
+    const auto base = updateCases()["alc-pol-wbh"];
+    std::map<std::string, UpdateCase> cases;
+    cases["alc-pol-wbh"] = base;
+    for (auto pot : { Potential::BUCKINGHAM, Potential::LJ8_6, Potential::LJ12_6_4,
+                      Potential::SLATER_ISA, Potential::SLATER_ISA_TT, Potential::TT2b })
+    {
+        UpdateCase uc = base;
+        uc.modify     = [pot](ForceField *pd) { replaceVdw(pd, pot); };
+        cases["alc-pol-" + potentialToString(pot)] = uc;
+    }
+    const std::vector<std::tuple<InteractionType, Potential, std::vector<NewParameter>(*)(const std::map<std::string, double> &)>> bonded = {
+        { InteractionType::BONDS, Potential::QUARTIC_BONDS, quarticBond },
+        { InteractionType::ANGLES, Potential::QUARTIC_ANGLES, quarticAngle },
+        { InteractionType::ANGLES, Potential::UREY_BRADLEY_ANGLES, ureyBradleyAngle }
+    };
+    for (const auto &b : bonded)
+    {
+        UpdateCase uc    = base;
+        const auto itype = std::get<0>(b);
+        const auto pot   = std::get<1>(b);
+        const auto make  = std::get<2>(b);
+        uc.modify        = [itype, pot, make](ForceField *pd) { replaceBonded(pd, itype, pot, make); };
+        cases["alc-pol-" + potentialToString(pot)] = uc;
     }
     return cases;
 }
@@ -1246,34 +1375,26 @@ TEST_F(ParameterUpdateTest, RecipeRowsAsProcessorRowsGpu)
     }
 }
 
-// Test: The processor and the GPU give the same objective function for the
-// same sequence of parameters, as the MCMC steps of a training, within
-// single precision. The sequence is fixed, a random walk in which half of
-// the steps are undone as when they are rejected, since the Metropolis
-// criterion could take other decisions on the processor and the GPU when
-// two values of the objective function are nearly the same.
-TEST_F(ParameterUpdateTest, ProcessorMatchesGpu)
+/*! \brief The processor and the GPU give the same objective function, see ProcessorMatchesGpu
+ * \param[in] fileManager For temporary files
+ * \param[in] label       The name of the case
+ * \param[in] uc          The force field and molecules
+ */
+void processorMatchesGpu(gmx::test::TestFileManager *fileManager, const std::string &label,
+                         const UpdateCase &uc)
 {
-    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
-    {
-        return;
-    }
-    const auto uc  = updateCases()["alc-pol-wbh"];
-    const auto fit = trainableNames(uc.files.forceField);
     // Random values of the parameters to start from, as in checkUpdates
-    auto baseFiles = uc.files;
-    {
-        const GaTestHelper original(1, fit, uc.targets, uc.files);
-        baseFiles.forceField = fileManager_.getTemporaryFilePath("base.xml");
-        writeValues(uc.files.forceField, original.sii->optIndex(), randomValues(original.sii),
-                    baseFiles.forceField);
-    }
-    std::vector<GaTestHelper *> helpers;
+    std::vector<std::string> fit;
+    GaTestFiles              baseFiles;
+    baseForceField(fileManager, uc, false, &fit, &baseFiles);
+    std::vector<ForceComputer *> fcs;
+    std::vector<GaTestHelper *>  helpers;
     for (bool resident : { false, true })
     {
         auto fc = new ForceComputer();
         fc->setKeepShells(false);
         fc->setGpuResident(resident);
+        fcs.push_back(fc);
         helpers.push_back(new GaTestHelper(1, fit, uc.targets, baseFiles, fc));
     }
     auto *sii    = helpers[0]->sii;
@@ -1314,8 +1435,36 @@ TEST_F(ParameterUpdateTest, ProcessorMatchesGpu)
             changed      = { static_cast<int>(k) };
         }
     }
+    printf("%s: %zu steps compared, the objective function changed in %zu, the GPU %s\n",
+           label.c_str(), nsteps + 1, ndiffer,
+           fcs[1]->gpuRecipeRows() ? "computed the force field" : "did not compute the force field");
     // Without changes nothing was compared
     EXPECT_GT(ndiffer, nsteps/4);
+    // The GPU computed the whole force field, all its potentials have kernels
+    EXPECT_TRUE(fcs[1]->gpuRecipeRows()) << "The GPU did not compute the force field";
+    for (auto h : helpers)
+    {
+        delete h;
+    }
+}
+
+// Test: The processor and the GPU give the same objective function for the
+// same sequence of parameters, as the MCMC steps of a training, within
+// single precision. The sequence is fixed, a random walk in which half of
+// the steps are undone as when they are rejected, since the Metropolis
+// criterion could take other decisions on the processor and the GPU when
+// two values of the objective function are nearly the same.
+TEST_F(ParameterUpdateTest, ProcessorMatchesGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    for (const auto &c : gpuPotentialCases())
+    {
+        SCOPED_TRACE(c.first);
+        processorMatchesGpu(&fileManager_, c.first, c.second);
+    }
 }
 
 } // namespace

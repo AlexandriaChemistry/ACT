@@ -295,6 +295,68 @@ inline float pairInteraction(PairKernel kernel, const float *p, float rsq, float
         e[1]  = ttDispersion(p[2], p+3, r, rinv, &fscal);
         return fscal;
     }
+    case PairKernel::SlaterISA:
+    case PairKernel::SlaterISATT:
+    {
+        // As slaterISA in forces_explicit_simd.cpp, with Tang-Toennies
+        // dispersion as TT2b for SlaterISATT
+        float rinv  = sycl::rsqrt(rsq);
+        float r     = rsq*rinv;
+        float br    = p[1]*r;
+        float aterm = p[0]*sycl::exp(-br);
+        float eexp  = aterm*(br*br*(1.0f/3.0f) + br + 1);
+        e[0]  = eexp;
+        fscal = (p[1]*eexp - p[1]*aterm*((2.0f/3.0f)*br + 1))*rinv;
+        if (kernel == PairKernel::SlaterISATT)
+        {
+            e[1] = ttDispersion(p[2], p+3, r, rinv, &fscal);
+        }
+        return fscal;
+    }
+    case PairKernel::Buckingham:
+    {
+        // Prefactor and exponent of the repulsion, C6
+        float rinv  = sycl::rsqrt(rsq);
+        float rinv2 = rinv*rinv;
+        float erep  = p[0]*sycl::exp(-p[1]*rsq*rinv);
+        float edisp = -p[2]*rinv2*rinv2*rinv2;
+        e[0] = erep;
+        e[1] = edisp;
+        return (p[1]*erep + 6*edisp*rinv)*rinv;
+    }
+    case PairKernel::LJ8_6:
+    {
+        // 4 epsilon sigma^6 and 3 epsilon sigma^8
+        float rinv2 = 1.0f/rsq;
+        float rinv6 = rinv2*rinv2*rinv2;
+        float disp  = -p[0]*rinv6;
+        float rep   = p[1]*rinv6*rinv2;
+        e[0] = rep;
+        e[1] = disp;
+        return (8*rep + 6*disp)*rinv2;
+    }
+    case PairKernel::LJ12_6_4:
+    {
+        // 4 epsilon sigma^6, 4 epsilon sigma^12 and gamma
+        float rinv2 = 1.0f/rsq;
+        float rinv4 = rinv2*rinv2;
+        float rinv6 = rinv4*rinv2;
+        float mid   = -p[2]*rinv4;
+        float disp  = -p[0]*rinv6;
+        float rep   = p[1]*rinv6*rinv6;
+        e[0] = rep;
+        e[1] = disp;
+        e[2] = mid;
+        return (12*rep + 6*disp + 4*mid)*rinv2;
+    }
+    case PairKernel::QuarticBond:
+    {
+        // Length and the coefficients of the powers of the deviation
+        float rinv = sycl::rsqrt(rsq);
+        float dr   = rsq*rinv - p[0];
+        e[0] = p[1] + dr*(p[2] + dr*(p[3] + dr*(p[4] + dr*p[5])));
+        return -(p[2] + dr*(2*p[3] + dr*(3*p[4] + dr*(4*p[5]))))*rinv;
+    }
     case PairKernel::HarmonicBond:
     {
         float rinv = sycl::rsqrt(rsq);
