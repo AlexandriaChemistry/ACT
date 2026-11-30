@@ -55,7 +55,6 @@
 #include "act/molprop/experiment.h"
 #include "act/molprop/molprop.h"
 #include "act/molprop/molprop_json.h"
-#include "act/molprop/molprop_sqlite3.h"
 #include "act/molprop/molprop_util.h"
 #include "act/molprop/molprop_xml.h"
 #include "act/molprop/molpropobservable.h"
@@ -493,11 +492,6 @@ void EditMPOptions::check() const
     {
         GMX_THROW(gmx::InvalidInputError("There is no molprop file to read (-mp)"));
     }
-    if (!std::isfinite(temperature) || temperature <= 0)
-    {
-        GMX_THROW(gmx::InvalidInputError(gmx::formatString("The value %g of -temperature should be more than zero",
-                                                           temperature)));
-    }
     if (!std::isfinite(energyWarnLow))
     {
         GMX_THROW(gmx::InvalidInputError("The value of -ewarnLow is not a number"));
@@ -517,9 +511,6 @@ void runEditMP(MsgHandler *msghandler, const EditMPOptions &options, gmx_output_
     int mptsize = mpt.size();
     if (msghandler->ok())
     {
-        ReadSqlite3(msghandler, options.databaseFile.empty() ? nullptr : options.databaseFile.c_str(),
-                    &mpt, options.temperature);
-
         printf("Read %d molecules\n", mptsize);
     }
     else
@@ -599,8 +590,7 @@ int edit_mp(int argc, char *argv[])
     {
         "edit_mp manipulates molprop files. It can read multiple molprop files and merges",
         "the molecule descriptions into a single new file, which is written with [TT]-o[tt].",
-        "Without [TT]-o[tt] the compounds are only checked and described. By specifying the [TT]-db[TT]",
-        "option additional experimental information will be read from a SQLite3 database.[PAR]",
+        "Without [TT]-o[tt] the compounds are only checked and described.[PAR]",
         "The program can run in paralllel to read a file on one processer, then send it over",
         "an MPI connection to one or more other processors to write. In this manner the MPI transfer",
         "software in ACT can be tested.[PAR]",
@@ -625,11 +615,9 @@ int edit_mp(int argc, char *argv[])
         { efXML, "-mp",  "data",    ffOPTRDMULT },
         { efXML, "-o",   "allmols", ffOPTWR     },
         { efXML, "-ff",  "aff",     ffOPTRD     },
-        { efDAT, "-db",  "sqlite",  ffOPTRD     },
         { efJSON, "-json", "edit_mp", ffOPTWR    }
     };
     bool     compress    = false;
-    real     temperature = 298.15;
     bool     energyHisto = false;
     bool     molinfo     = true;
     real     ewarnLow    = -20;
@@ -639,8 +627,6 @@ int edit_mp(int argc, char *argv[])
     {
         { "-compress", FALSE, etBOOL, {&compress},
           "Compress output XML files" },
-        { "-temperature", FALSE, etREAL, {&temperature},
-          "Temperature for properties to extract from the SQLite database" },
         { "-molinfo", FALSE, etBOOL, {&molinfo},
           "Update iupac, cas etc. using the Alexandria Molecule Database" },
         { "-ehisto", FALSE, etBOOL, {&energyHisto},
@@ -683,10 +669,8 @@ int edit_mp(int argc, char *argv[])
         };
         options.outputFile      = optional("-o");
         options.forceFieldFile  = optional("-ff");
-        options.databaseFile    = optional("-db");
         options.jsonFile        = optional("-json");
         options.compress        = compress;
-        options.temperature     = temperature;
         options.molinfo         = molinfo;
         options.energyHistogram = energyHisto;
         options.energyWarnLow   = ewarnLow;

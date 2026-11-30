@@ -32,9 +32,9 @@ the output of which is given in :numref:`tab-act-commands` .
    |             | minimum not above maximum, non-negative parameters not     |
    |             | negative, and each parameter defined once.                 |
    +-------------+------------------------------------------------------------+
-   | edit_mp     | Utility to merge a number of molecular property files and  |
-   |             | a SQLite database. Can also test reading and writing the   |
-   |             | molecular property file. It can also check the molecular   |
+   | edit_mp     | Utility to merge a number of molecular property files. Can |
+   |             | also test reading and writing the molecular property file. |
+   |             | It can also check the molecular                            |
    |             | property file for missing hydrogens and for whether it is  |
    |             | possible to generate topologies for all compounds.         |
    |             | Finally it can generate charges for all compounds. With    |

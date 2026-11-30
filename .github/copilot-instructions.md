@@ -16,7 +16,7 @@ ACT/
 │   ├── act/                  # All ACT-specific C++ source code
 │   │   ├── basics/           # Core types: MsgHandler, Identifier, ActParticle, InteractionType, …
 │   │   ├── forcefield/       # ForceField, ForceFieldParameter, ParticleType, XML I/O
-│   │   ├── molprop/          # MolProp (molecular properties), Experiment, Fragment, SQLite/XML I/O
+│   │   ├── molprop/          # MolProp (molecular properties), Experiment, Fragment, XML I/O
 │   │   ├── qgen/             # Charge generation: ACM (QgenAcm) and RESP (QgenResp)
 │   │   ├── forces/           # ForceComputer, ForceComputerImpl, VsiteHandler
 │   │   ├── alexandria/       # High-level classes: ACTMol, Topology, FragmentHandler,
@@ -170,7 +170,7 @@ Central enum for all interaction types: `BONDS`, `ANGLES`, `PROPER_DIHEDRALS`, `
 Particle types: `Atom`, `Vsite`, `Shell`, `SigmaHole`.
 
 ### `MolProp` (`src/act/molprop/molprop.h`)
-Stores molecular properties from experiment or QM. Serialised to/from XML (`molprop_xml.h`) and SQLite (`molprop_sqlite3.h`).
+Stores molecular properties from experiment or QM. Serialised to/from XML (`molprop_xml.h`).
 
 ### `ACTMol` (`src/act/alexandria/actmol.h`)
 High-level molecule class. Combines `MolProp` with a `Topology`, `FragmentHandler` (for charge generation), and force computation capabilities.

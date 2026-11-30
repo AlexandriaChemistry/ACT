@@ -95,10 +95,9 @@ The following software packages are required for the ACT to work:
 * The Python modules and scripts of `ACT-utilities`_, which *cmake* checks for, see :ref:`installing-act-utilities` below.
 
 
-The following libraries are optional only, but may be useful for developing the ACT:
+The following library is optional only, but may be useful for developing the ACT:
 
 * The Class Library for Numbers is used in an optional part of the code (Slater-distributed charges :cite:p:`Ghahremanpour2018a`) and can be omitted.
-* The SQLite database engine is needed to process experimental data as well as quantum chemistry data from the Alexandria Library :cite:p:`Ghahremanpour2018a`, available from `Zenodo`_.
 
 For developers, the following additional packages are needed:
 
@@ -109,7 +108,6 @@ For developers, the following additional packages are needed:
 * sphinxcontrib-bibtex, for the references and
 * nbsphinx for including `Jupyter`_ Notebooks.
 
-.. _Zenodo: https://doi.org/10.5281/zenodo.1004710
 .. _Jupyter: https://jupyter.org/
 
 -----------------

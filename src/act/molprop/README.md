@@ -1,6 +1,6 @@
 # molprop
 
-This directory defines the molecular property data model: the structures used to store experimental and computed molecular data, together with serialisation to XML and SQLite, and related CLI utilities.
+This directory defines the molecular property data model: the structures used to store experimental and computed molecular data, together with serialisation to XML, and related CLI utilities.
 
 ## Contents
 
@@ -17,7 +17,6 @@ This directory defines the molecular property data model: the structures used to
 
 ### Serialisation and I/O
 - **molprop_xml.h / molprop_xml.cpp** — Reads and writes `MolProp` collections in the ACT XML format.
-- **molprop_sqlite3.h / molprop_sqlite3.cpp** — Reads and writes `MolProp` collections from/to an SQLite3 database.
 - **molprop_util.h / molprop_util.cpp** — Higher-level helpers: merging property files, filtering by category or phase, computing statistics across a dataset.
 
 ### CLI command

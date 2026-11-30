@@ -167,9 +167,6 @@
 /* Define to 1 if you have the CLN library (-lcln). */
 #cmakedefine01 HAVE_LIBCLN
 
-/* Define to 1 if you have the SQLITE3 library (-lsqlite3). */
-#cmakedefine01 HAVE_LIBSQLITE3
-
 
 /* Have io.h (windows)*/
 #cmakedefine01 HAVE_IO_H
