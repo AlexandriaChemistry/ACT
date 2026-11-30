@@ -229,6 +229,19 @@ inline bool pairRow(PairKernel kernel, const double *params, double qshell, doub
         p[4] = static_cast<float>(params[qbC3]);
         p[5] = static_cast<float>(params[qbC4]);
         return true;
+    case PairKernel::GeneralizedBuckingham:
+    {
+        double rmin    = params[gbhRMIN];
+        double epsilon = params[gbhEPSILON];
+        double gamma   = params[gbhGAMMA];
+        double delta   = params[gbhDELTA];
+        p[0] = static_cast<float>(rmin);
+        p[1] = static_cast<float>(epsilon);
+        p[2] = static_cast<float>(gamma);
+        p[3] = static_cast<float>(delta);
+        // As generalizedBhamOne in forces_simd.cpp
+        return epsilon > 0 && gamma > 0 && rmin > 0 && delta > 0;
+    }
     }
     return false;
 }
@@ -281,6 +294,19 @@ inline void bondedRow(BondedKernel kernel, const double *params, size_t nparams,
         p[1] = static_cast<float>(params[ubANGLE]);
         p[2] = static_cast<float>(params[ubR13]);
         p[3] = static_cast<float>(params[ubKUB]);
+        break;
+    case BondedKernel::CrossBondAngle:
+        p[0] = static_cast<float>(params[cbaR1E]);
+        p[1] = static_cast<float>(params[cbaR2E]);
+        p[2] = static_cast<float>(params[cbaR3E]);
+        p[3] = static_cast<float>(params[cbaKRT]);
+        p[4] = static_cast<float>(params[cbaKRR]);
+        p[5] = static_cast<float>(params[cbaKUB]);
+        break;
+    case BondedKernel::ProperDihedral:
+        p[0] = static_cast<float>(params[pdihANGLE]);
+        p[1] = static_cast<float>(params[pdihKP]);
+        p[2] = static_cast<float>(params[pdihMULT]);
         break;
     }
 }

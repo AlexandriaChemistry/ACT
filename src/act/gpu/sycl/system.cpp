@@ -964,7 +964,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
                     const auto &be  = il.bonds[e];
                     uint64_t    idx = bonds.size();
                     int         na  = (il.kernel == static_cast<uint32_t>(BondedKernel::FourierDihedral) ||
-                                       il.kernel == static_cast<uint32_t>(BondedKernel::HarmonicDihedral)) ? 4 : 3;
+                                       il.kernel == static_cast<uint32_t>(BondedKernel::HarmonicDihedral) ||
+                                       il.kernel == static_cast<uint32_t>(BondedKernel::ProperDihedral)) ? 4 : 3;
                     for (int k = 0; k < na; k++)
                     {
                         perAtom[be.a[k]].push_back((idx << indexShift) | bondedFlag | k);
@@ -3564,7 +3565,9 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
             dDS[2*(k*ntarget + j) + 1] = sl;
         });
     }
-    if (!dimerSums)
+    // Only the chain passes neither, the vector of the sums of the dimers
+    // is empty, so that its data may be a null pointer, without dimers
+    if (!dimerSums && !epotTerms)
     {
         // They stay on the GPU, see chainComputeChi2
         return;

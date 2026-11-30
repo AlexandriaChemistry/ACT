@@ -108,6 +108,8 @@ struct UpdateCase
     std::vector<eRMS>                targets;
     //! If not empty, changes the force field before it is used
     std::function<void(ForceField *)> modify;
+    //! If not empty, ProcessorMatchesGpu only changes the parameters whose kind starts with it, see kindOf
+    std::string                      onlyKind;
 };
 
 //! The result of an evaluation
@@ -518,11 +520,42 @@ std::vector<NewParameter> ureyBradleyAngle(const std::map<std::string, double> &
              { "kub", "kJ/mol/nm2", 20000, 10000, 40000 } };
 }
 
-//! A Morse bond as a quartic bond, its expansion around the length
+/*! \brief A harmonic angle as the cross terms of its bonds and the angle
+ * The two bonds get different lengths, such that the order of the
+ * parameters matters, and the distance of the outer atoms is that at the
+ * angle. The force constants are those that allbondeds starts from.
+ */
+std::vector<NewParameter> crossBondAngle(const std::map<std::string, double> &old)
+{
+    const double theta = old.at("angle")*M_PI/180;
+    const double r1 = 100, r2 = 140;
+    const double r3 = std::sqrt(r1*r1 + r2*r2 - 2*r1*r2*std::cos(theta));
+    return { { "r1e", "pm", r1, 0.95*r1, 1.05*r1 },
+             { "r2e", "pm", r2, 0.95*r2, 1.05*r2 },
+             { "r3e", "pm", r3, 0.95*r3, 1.05*r3 },
+             { "krt", "kJ/mol/nm2", -10000, -20000, -5000 },
+             { "krr", "kJ/mol/nm2", 50000, 25000, 100000 },
+             { "kub", "kJ/mol/nm2", 30000, 15000, 60000 } };
+}
+
+//! A Fourier dihedral as a proper dihedral with multiplicity 3
+std::vector<NewParameter> properDihedral(const std::map<std::string, double> &)
+{
+    return { { "phi0", "degree", 180, 0, 360 },
+             { "kp", "kJ/mol", 5, 2.5, 10 },
+             { "mult", "", 3, 3, 3, true } };
+}
+
+/*! \brief A Morse or harmonic bond as a quartic bond
+ * The expansion of the Morse potential around the length, for a harmonic
+ * bond that of a Morse potential with its force constant and the steepness
+ * that allbondeds starts from.
+ */
 std::vector<NewParameter> quarticBond(const std::map<std::string, double> &old)
 {
-    const double length = old.at("bondlength"), beta = old.at("beta");
-    const double c2     = old.at("De")*beta*beta;
+    const bool   morse  = old.count("De") > 0;
+    const double length = old.at("bondlength"), beta = morse ? old.at("beta") : 20;
+    const double c2     = morse ? old.at("De")*beta*beta : old.at("kb")/2;
     const double c3     = -beta*c2, c4 = 7*beta*beta*c2/12;
     return { { "bondlength", "pm", length, 0.95*length, 1.05*length },
              { "cb0", "kJ/mol", 0, 0, 0, true },
@@ -818,8 +851,10 @@ std::map<std::string, UpdateCase> updateCases()
 
 /*! \brief Polarizable force fields with each of the potentials the GPU computes, see ProcessorMatchesGpu
  * The GPU trains only polarizable force fields with all their potentials
- * on the GPU, so the potentials are put into the polarizable force field
- * of the alcohols, replacing those of the same kind.
+ * on the GPU, so the van der Waals potentials are put into the polarizable
+ * force field of alcohol dimers, and the bonded potentials into a
+ * polarizable force field for alcohol monomers, replacing those of the
+ * same kind.
  */
 std::map<std::string, UpdateCase> gpuPotentialCases()
 {
@@ -827,7 +862,8 @@ std::map<std::string, UpdateCase> gpuPotentialCases()
     std::map<std::string, UpdateCase> cases;
     cases["alc-pol-wbh"] = base;
     for (auto pot : { Potential::BUCKINGHAM, Potential::LJ8_6, Potential::LJ12_6_4,
-                      Potential::SLATER_ISA, Potential::SLATER_ISA_TT, Potential::TT2b })
+                      Potential::SLATER_ISA, Potential::SLATER_ISA_TT, Potential::TT2b,
+                      Potential::GENERALIZED_BUCKINGHAM })
     {
         UpdateCase uc = base;
         uc.modify     = [pot](ForceField *pd) { replaceVdw(pd, pot); };
@@ -836,16 +872,36 @@ std::map<std::string, UpdateCase> gpuPotentialCases()
     const std::vector<std::tuple<InteractionType, Potential, std::vector<NewParameter>(*)(const std::map<std::string, double> &)>> bonded = {
         { InteractionType::BONDS, Potential::QUARTIC_BONDS, quarticBond },
         { InteractionType::ANGLES, Potential::QUARTIC_ANGLES, quarticAngle },
-        { InteractionType::ANGLES, Potential::UREY_BRADLEY_ANGLES, ureyBradleyAngle }
+        { InteractionType::ANGLES, Potential::UREY_BRADLEY_ANGLES, ureyBradleyAngle },
+        { InteractionType::ANGLES, Potential::CROSS_BOND_ANGLES, crossBondAngle },
+        { InteractionType::PROPER_DIHEDRALS, Potential::PROPER_DIHEDRALS, properDihedral }
     };
+    // The bonded potentials do not change the interaction energies of rigid
+    // dimers, so the monomers of the same alcohols, with the energies of
+    // several conformations as target, of which only the parameters of the
+    // bonded potential change
+    UpdateCase monomers       = base;
+    monomers.files.molprop    = "molprop/booze-mono.xml";
+    monomers.files.selection  = "molprop/booze-mono.dat";
+    monomers.targets          = { eRMS::EPOT };
     for (const auto &b : bonded)
     {
-        UpdateCase uc    = base;
+        UpdateCase uc    = monomers;
         const auto itype = std::get<0>(b);
         const auto pot   = std::get<1>(b);
         const auto make  = std::get<2>(b);
         uc.modify        = [itype, pot, make](ForceField *pd) { replaceBonded(pd, itype, pot, make); };
-        cases["alc-pol-" + potentialToString(pot)] = uc;
+        uc.onlyKind      = interactionTypeToString(itype) + ":";
+        cases["alc-mono-" + potentialToString(pot)] = uc;
+    }
+    {
+        // Monomers with the energies of their conformations as target,
+        // without dimers, of which the GPU computes the deviations too
+        UpdateCase uc       = base;
+        uc.files.molprop    = "molprop/booze-mono.xml";
+        uc.files.selection  = "molprop/booze-mono.dat";
+        uc.targets          = { eRMS::EPOT };
+        cases["alc-mono-EPOT"] = uc;
     }
     return cases;
 }
@@ -1400,6 +1456,17 @@ void processorMatchesGpu(gmx::test::TestFileManager *fileManager, const std::str
     auto *sii    = helpers[0]->sii;
     auto  values = parameterValues(sii);
     ASSERT_EQ(values, parameterValues(helpers[1]->sii));
+    // The parameters that the steps change
+    std::vector<size_t> candidates;
+    const auto         &optIndex = sii->optIndex();
+    for (size_t k = 0; k < values.size(); k++)
+    {
+        if (uc.onlyKind.empty() || kindOf(optIndex[k]).rfind(uc.onlyKind, 0) == 0)
+        {
+            candidates.push_back(k);
+        }
+    }
+    ASSERT_FALSE(candidates.empty()) << "No parameters of kind " << uc.onlyKind;
     std::mt19937        gen(2027);
     std::set<int>       changed;
     std::vector<double> beforeChange = values;
@@ -1426,8 +1493,8 @@ void processorMatchesGpu(gmx::test::TestFileManager *fileManager, const std::str
         }
         else
         {
-            std::uniform_int_distribution<size_t> pick(0, values.size() - 1);
-            size_t k     = pick(gen);
+            std::uniform_int_distribution<size_t> pick(0, candidates.size() - 1);
+            size_t k     = candidates[pick(gen)];
             auto   p     = parameter(sii, k);
             std::uniform_real_distribution<double> value(p->minimum(), p->maximum());
             beforeChange = values;
@@ -1435,8 +1502,9 @@ void processorMatchesGpu(gmx::test::TestFileManager *fileManager, const std::str
             changed      = { static_cast<int>(k) };
         }
     }
-    printf("%s: %zu steps compared, the objective function changed in %zu, the GPU %s\n",
-           label.c_str(), nsteps + 1, ndiffer,
+    printf("%s: %zu steps compared, changing %zu%s%s parameters, the objective function changed in %zu, the GPU %s\n",
+           label.c_str(), nsteps + 1, candidates.size(), uc.onlyKind.empty() ? "" : " ",
+           uc.onlyKind.c_str(), ndiffer,
            fcs[1]->gpuRecipeRows() ? "computed the force field" : "did not compute the force field");
     // Without changes nothing was compared
     EXPECT_GT(ndiffer, nsteps/4);
