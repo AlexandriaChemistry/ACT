@@ -56,14 +56,10 @@ struct EditMPOptions
     std::string              outputFile;
     //! A force field to check the compounds with, which leaves out those that fail (-ff), none if empty
     std::string              forceFieldFile;
-    //! A database with experimental data to add (-db), none if empty
-    std::string              databaseFile;
     //! The description of the compounds that are written in JSON (-json), none if empty
     std::string              jsonFile;
     //! Whether the molprop file is compressed (-compress)
     bool                     compress        = false;
-    //! The temperature in K of the properties to take from the database (-temperature)
-    double                   temperature     = 298.15;
     //! Whether the names of the compounds come from the compound table of ACT (-molinfo)
     bool                     molinfo         = true;
     //! Whether to write a histogram of the energies of each compound (-ehisto)

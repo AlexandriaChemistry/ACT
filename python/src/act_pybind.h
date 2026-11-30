@@ -60,7 +60,6 @@
 #undef HAVE_FSYNC
 #undef HAVE_IO_H
 #undef HAVE_LIBCLN
-#undef HAVE_LIBSQLITE3
 #undef HAVE_MALLOC_H
 #undef HAVE_MEMALIGN
 #undef HAVE_MM_MALLOC_H

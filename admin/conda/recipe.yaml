@@ -62,7 +62,6 @@ outputs:
         - libboost-devel
         - librdkit-dev
         - librdkit
-        - libsqlite
         # Not older than the AdaptiveCpp that the packages are tested with:
         # without the lower bound the solver takes an old build if a newer
         # one cannot be combined with the newest builds of the packages
@@ -149,7 +148,6 @@ outputs:
         - libboost-devel
         - librdkit-dev
         - librdkit
-        - libsqlite
       run:
         - python
         - numpy

@@ -165,9 +165,8 @@ csb and dardel. The cluster workflow in the manual (`srun --mpi=pmi2`,
    and the deprecation warnings in `nlohmann/json.hpp` stop the build. The
    recipe configures with `cmake --compile-no-warning-as-error`, so that new
    warnings of new compilers or libraries do not break the package.
-7. **Optional dependencies.** SQLite3 is found automatically if present.
-   Either depend on `libsqlite` or turn it off, so the build does not depend
-   on what happens to be installed. CLN stays off.
+7. **Optional dependencies.** CLN stays off. (SQLite3 support was retired,
+   issue 1681.)
 8. **Tests without a GPU.** The GPU tests must skip, not fail, when no GPU is
    found (GitHub runners have none). With the `cuda` variant of AdaptiveCpp
    on a machine without a driver, the programs must fall back to the CPU
@@ -235,7 +234,6 @@ outputs:
         - nlohmann_json
         - libboost-headers
         - librdkit-dev
-        - libsqlite
         - ${{ mpi }}
         - if: gpu == "sycl_cuda"
           then: [ "adaptivecpp * cuda*" ]

@@ -375,7 +375,7 @@ find_package(Eigen3 5 REQUIRED NO_MODULE)
 list(APPEND GMX_EXTRA_LIBRARIES Eigen3::Eigen)
 
 # When compiling alexandria some extra libraries become optional
-# CLN, sqlite3
+# CLN
 option(ACT_CLN "Use CLN library to compute Slater integrals" OFF)
 if(ACT_CLN)
     find_package(cln REQUIRED)
@@ -388,12 +388,6 @@ if(ACT_CLN)
     endif(CLN_FOUND)
 else()
     set(HAVE_LIBCLN 0)
-endif()
-
-find_package(SQLite3)
-if(SQLite3_FOUND)
-    set(HAVE_LIBSQLITE3 1)
-    list(APPEND GMX_EXTRA_LIBRARIES SQLite::SQLite3)
 endif()
 
 # nlohmann/json for JSON reading/writing (header-only library)

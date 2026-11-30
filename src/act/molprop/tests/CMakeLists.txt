@@ -44,12 +44,8 @@ gmx_add_unit_test(
     fileErrorsTest.cpp
     molpropTest.cpp
     molpropComponentsTest.cpp
-    sqliteTest.cpp
     )
 target_link_libraries(${exename} actLib ${GMX_EXE_LINKER_FLAGS})
-if(HAVE_LIBSQLITE3)
-    target_link_libraries(${exename} SQLite::SQLite3)
-endif()
 gmx_add_mpi_unit_test(
     MolpropMpiTests
     molprop-mpi-test 2

@@ -84,7 +84,7 @@ void registerAlexandriaModules(gmx::CommandLineModuleManager *manager)
     registerModule(manager, &alexandria::gen_ff, "gen_ff",
                    "Generate a force field file from a user specification.");
     registerModule(manager, &alexandria::edit_mp, "edit_mp",
-                   "Utility to merge a number of molecular property files and a SQLite database. Can also test reading and writing the molecular property file. It can also check the molecular property file for missing hydrogens and for whether it is possible to generate topologies for all compounds. Finally it can generate charges for all compounds.");
+                   "Utility to merge a number of molecular property files. Can also test reading and writing the molecular property file. It can also check the molecular property file for missing hydrogens and for whether it is possible to generate topologies for all compounds. Finally it can generate charges for all compounds.");
 
     registerModule(manager, &alexandria::merge_ff, "merge_ff",
                    "Utility to merge a number of force field files and write a new file with average parameters. Can also write a LaTeX table.");

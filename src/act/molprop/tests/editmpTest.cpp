@@ -163,9 +163,9 @@ TEST_F(EditMPTest, ResultsMerge)
 
 TEST_F(EditMPTest, ResultsHistogram)
 {
-    // Other limits for the warnings and another temperature
+    // Other limits for the warnings
     run({ fileManager().getInputFilePath("molprop/hf-hf.xml") },
-        { { "-ehisto", "" }, { "-ewarnLow", "-15" }, { "-ewarnHi", "5" }, { "-temperature", "300" } });
+        { { "-ehisto", "" }, { "-ewarnLow", "-15" }, { "-ewarnHi", "5" } });
     const auto histo = std::filesystem::path(fileManager().getTemporaryFilePath("out.xml")).parent_path() /
         "hydrogen-fluoride#hydrogen-fluoride-InteractionEnergy.xvg";
     gmx::test::TestReferenceChecker checker(this->rootChecker());
@@ -219,11 +219,6 @@ TEST_F(EditMPTest, WithoutCommandLineWrongOptions)
         auto o = valid();
         o.inputFiles.clear();
         wrong.emplace_back(o, "-mp");
-    }
-    {
-        auto o = valid();
-        o.temperature = 0;
-        wrong.emplace_back(o, "-temperature");
     }
     {
         auto o = valid();
