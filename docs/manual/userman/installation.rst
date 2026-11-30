@@ -463,6 +463,17 @@ With a population larger than the number of processes, each process can take sev
 
 The GPU gives the same results as the processor, within single precision. The option *-nogpu*, which all programs have, turns the GPU off, for instance to compare the run time with and without the GPU. The programs set *ACPP_DEBUG_LEVEL* to 1, unless it is set already, such that AdaptiveCpp does not warn about the GPU backends it cannot load. Set it to 2 to see the messages of AdaptiveCpp.
 
+.. index::
+   single: ACT_GPU_RESIDENT_CHECK (environment variable)
+   single: ACT_NO_GPU_DEVIATIONS (environment variable)
+
+Two environment variables help developers to find out where the GPU and the processor differ in training with *-gpu_resident*. With *ACT_GPU_RESIDENT_CHECK* set, the first five evaluations are computed on the GPU and again on the processor, and for each energy term the largest relative difference of all conformations, :math:`|E_{processor} - E_{GPU}|/(1 + |E_{processor}|)`, is written to the standard error, together with the energy of the processor for that conformation, and the largest difference of the charges if the GPU generates them::
+
+  ACT_GPU_RESIDENT_CHECK=1 alexandria train_ff ...
+  GPU resident check: COULOMB                largest relative difference 1.08e-07 (of 9018.74)
+
+With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the molecules, but no longer their deviations from the reference data: the energies come back and the processor computes the deviations, as without the GPU. If training differs only without this variable, the difference is in the deviations computed on the GPU, not in the energies. Both make training slower and are not meant for production runs.
+
 ----------------------------
 Troubleshooting Installation
 ----------------------------
