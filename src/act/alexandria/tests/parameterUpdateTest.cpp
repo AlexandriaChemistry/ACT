@@ -69,11 +69,13 @@
 #include "act/alexandria/staticindividualinfo.h"
 #include "act/basics/chargemodel.h"
 #include "act/basics/dataset.h"
+#include "act/basics/identifier.h"
 #include "act/basics/interactiontype.h"
 #include "act/basics/msg_handler.h"
 #include "act/basics/mutability.h"
 #include "act/forcefield/forcefield.h"
 #include "act/forcefield/forcefield_parameterlist.h"
+#include "act/forcefield/forcefield_parametername.h"
 #include "act/forcefield/forcefield_xml.h"
 #include "act/forcefield/parameterrecipes.h"
 #include "act/forcefield/potential.h"
@@ -893,6 +895,38 @@ std::map<std::string, UpdateCase> gpuPotentialCases()
         uc.modify        = [itype, pot, make](ForceField *pd) { replaceBonded(pd, itype, pot, make); };
         uc.onlyKind      = interactionTypeToString(itype) + ":";
         cases["alc-mono-" + potentialToString(pot)] = uc;
+    }
+    {
+        // A polarizable force field with virtual sites with a fixed angle
+        // and distance on the hydrogens of water, instead of the symmetric
+        // site in the plane of water, in dimers of water and an ion, of
+        // which only the parameters of the sites change
+        UpdateCase uc;
+        uc.files.forceField = "forcefields/PG-pol-ions.xml";
+        uc.files.molprop    = "molprop/ion-water.xml";
+        uc.files.selection  = "molprop/ion-water.dat";
+        uc.files.oneH       = false;
+        uc.targets          = base.targets;
+        uc.modify           = [](ForceField *pd)
+        {
+            auto      *forces = pd->forces();
+            const auto old    = forces->find(InteractionType::VSITE3S);
+            ASSERT_TRUE(forces->end() != old);
+            ForceFieldParameterList fad(potentialToString(Potential::VSITE3FAD), CanSwap::No);
+            const auto names = potentialToParameterName(Potential::VSITE3FAD);
+            for (const auto &entry : old->second.parametersConst())
+            {
+                const Identifier id(InteractionType::VSITE3FAD, entry.first.id(), CanSwap::No);
+                fad.addParameter(id, names[vsite3fadA],
+                                 ForceFieldParameter("degree", 110, 0, 1, 90, 130, Mutability::Bounded, false, false));
+                fad.addParameter(id, names[vsite3fadB],
+                                 ForceFieldParameter("", 0.03, 0, 1, 0.01, 0.05, Mutability::Bounded, false, true));
+            }
+            forces->erase(old);
+            (*forces)[InteractionType::VSITE3FAD] = fad;
+        };
+        uc.onlyKind         = interactionTypeToString(InteractionType::VSITE3FAD) + ":";
+        cases["water-pg-VSITE3FAD"] = uc;
     }
     {
         // Monomers with the energies of their conformations as target,
