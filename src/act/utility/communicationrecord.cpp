@@ -26,6 +26,7 @@
  * Boston, MA  02110-1301, USA.
  */
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <limits>
@@ -76,20 +77,27 @@ std::map<NodeType, const std::string> ntToString = {
     { NodeType::Helper,    "Helper"    }  
 };
 
-//! \brief Evaluate return value and crash if needed.
+/*! \brief Throw if an MPI call failed
+ * Any error is reported, such as a message that does not fit in the
+ * receive buffer, with the description of the MPI library.
+ * \param[in] msg         The call
+ * \param[in] returnvalue What it returned
+ * \throws gmx::InternalError if it is not MPI_SUCCESS
+ */
 static void check_return(const std::string &msg, int returnvalue)
 {
-    switch (returnvalue)
+    if (MPI_SUCCESS == returnvalue)
     {
-    case MPI_SUCCESS:
         return;
-    case MPI_ERR_COMM:
-        GMX_THROW(gmx::InternalError(gmx::formatString("Invalid communicator. %s.", msg.c_str()).c_str()));
-        break;
-    case MPI_ERR_ARG:
-        GMX_THROW(gmx::InternalError(gmx::formatString("Invalid argument. %s.", msg.c_str()).c_str()));
-        break;
     }
+    std::array<char, MPI_MAX_ERROR_STRING> description{};
+    int                                    length = 0;
+    if (MPI_SUCCESS != MPI_Error_string(returnvalue, description.data(), &length))
+    {
+        length = 0;
+    }
+    GMX_THROW(gmx::InternalError(gmx::formatString("%s: MPI error %d %s", msg.c_str(), returnvalue,
+                                                   std::string(description.data(), length).c_str()).c_str()));
 }
 
 CommunicationRecord::CommunicationRecord(MsgHandler *msghandler)
@@ -417,9 +425,28 @@ void CommunicationRecord::send_low(int dest, const void *buf, int bufsize) const
     MPI_Request req;
 
     check_init_done();
-    check_return("MPI_Isend Failed",
-                 MPI_Isend(buf, bufsize, MPI_BYTE, RANK(cr, dest), tag,
-                           mpi_act_world_, &req));
+    // A small message is sent at once, so a sender can be far ahead of its
+    // receiver, such as with the hundreds of thousands of messages of a
+    // force field. Each message that arrives before its receive is posted
+    // takes resources of the MPI library, Cray MPICH aborts when they run
+    // out. Therefore every syncInterval-th message to a destination is sent
+    // synchronously, it completes when it is received, such that a receiver
+    // is at most that many messages behind.
+    constexpr int syncInterval = 256;
+    int          &nsent        = sendsSinceSync_[dest];
+    if (++nsent >= syncInterval)
+    {
+        nsent = 0;
+        check_return("MPI_Issend Failed",
+                     MPI_Issend(buf, bufsize, MPI_BYTE, RANK(cr, dest), tag,
+                                mpi_act_world_, &req));
+    }
+    else
+    {
+        check_return("MPI_Isend Failed",
+                     MPI_Isend(buf, bufsize, MPI_BYTE, RANK(cr, dest), tag,
+                               mpi_act_world_, &req));
+    }
     check_return("MPI_Wait failed", MPI_Wait(&req, &status));
 }
 

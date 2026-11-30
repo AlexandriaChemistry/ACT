@@ -1500,6 +1500,7 @@ void OpenMMWriter::addTopologyEntries(MsgHandler                                
                 case Potential::VSITE3OUTS:
                 case Potential::VSITE3OUT:
                 case Potential::VSITE3S:
+                case Potential::VSITE3FD:
                 case Potential::VSITE3:
                 case Potential::VSITE2:
                 case Potential::VSITE1:
@@ -1765,7 +1766,7 @@ void OpenMMWriter::addXmlForceField(MsgHandler                *msghandler,
                             { InteractionType::VSITE3OUTS, "outOfPlane" },
                             { InteractionType::VSITE3,     "average3"   },
                             { InteractionType::VSITE3S,    "average3"   },
-                            { InteractionType::VSITE3FAD,  "average3"   }
+                            { InteractionType::VSITE3FD,   "localCoords" }
                         };
                         for(const auto &itp : itypes)
                         {
@@ -1861,6 +1862,37 @@ void OpenMMWriter::addXmlForceField(MsgHandler                *msghandler,
                                             // in the row of atoms. In which order the vsites have +/- does not matter.
                                             int sign = 2*(i % 2)-1;
                                             add_xml_weight(baby, "weightCross", sign*p[2]);
+                                        }
+                                        break;
+                                    case InteractionType::VSITE3FD:
+                                        {
+                                            // ACT puts the site at the distance b from the
+                                            // central atom j, along r_ji + a r_jk, see
+                                            // VsiteHandler. OpenMM normalizes the x axis of a
+                                            // local coordinate site, whose origin is atom j,
+                                            // so the site is at (b, 0, 0). The y axis, from i
+                                            // to k, only completes the frame.
+                                            auto       p  = ee->params();
+                                            const int  ai = indices[0];
+                                            const int  aj = indices[1];
+                                            const int  ak = indices[2];
+                                            std::map<int, std::vector<double>> w = {
+                                                { ai, { 0, 1, -1 } },
+                                                { aj, { 1, -1-p[0], 0 } },
+                                                { ak, { 0, p[0], 1 } }
+                                            };
+                                            int nw = 1;
+                                            for (const auto &parent : cores)
+                                            {
+                                                const auto &wp = w[parent];
+                                                add_xml_weight(baby, gmx::formatString("wo%d", nw).c_str(), wp[0]);
+                                                add_xml_weight(baby, gmx::formatString("wx%d", nw).c_str(), wp[1]);
+                                                add_xml_weight(baby, gmx::formatString("wy%d", nw).c_str(), wp[2]);
+                                                nw += 1;
+                                            }
+                                            add_xml_weight(baby, "p1", p[1]);
+                                            add_xml_weight(baby, "p2", 0);
+                                            add_xml_weight(baby, "p3", 0);
                                         }
                                         break;
                                     case InteractionType::VSITE3OUTS:
