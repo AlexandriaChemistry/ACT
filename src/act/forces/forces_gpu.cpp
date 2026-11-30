@@ -88,6 +88,12 @@ bool gpuPairKernel(Potential mypot, gpu::PairKernel *kernel)
     case Potential::BORN_MAYER:       *kernel = gpu::PairKernel::BornMayer; return true;
     case Potential::TANG_TOENNIES:    *kernel = gpu::PairKernel::TangToennies; return true;
     case Potential::TT2b:             *kernel = gpu::PairKernel::TT2b; return true;
+    case Potential::BUCKINGHAM:       *kernel = gpu::PairKernel::Buckingham; return true;
+    case Potential::LJ8_6:            *kernel = gpu::PairKernel::LJ8_6; return true;
+    case Potential::LJ12_6_4:         *kernel = gpu::PairKernel::LJ12_6_4; return true;
+    case Potential::SLATER_ISA:       *kernel = gpu::PairKernel::SlaterISA; return true;
+    case Potential::SLATER_ISA_TT:    *kernel = gpu::PairKernel::SlaterISATT; return true;
+    case Potential::QUARTIC_BONDS:    *kernel = gpu::PairKernel::QuarticBond; return true;
     case Potential::HARMONIC_BONDS:   *kernel = gpu::PairKernel::HarmonicBond; return true;
     case Potential::CUBIC_BONDS:      *kernel = gpu::PairKernel::CubicBond; return true;
     case Potential::MORSE_BONDS:      *kernel = gpu::PairKernel::MorseBond; return true;
@@ -166,6 +172,8 @@ bool gpuBondedKernel(Potential mypot, gpu::BondedKernel *kernel)
     case Potential::LINEAR_ANGLES:      *kernel = gpu::BondedKernel::LinearAngle; return true;
     case Potential::FOURIER_DIHEDRALS:  *kernel = gpu::BondedKernel::FourierDihedral; return true;
     case Potential::HARMONIC_DIHEDRALS: *kernel = gpu::BondedKernel::HarmonicDihedral; return true;
+    case Potential::QUARTIC_ANGLES:     *kernel = gpu::BondedKernel::QuarticAngle; return true;
+    case Potential::UREY_BRADLEY_ANGLES: *kernel = gpu::BondedKernel::UreyBradley; return true;
     default:                            return false;
     }
 }

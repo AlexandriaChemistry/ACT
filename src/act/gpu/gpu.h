@@ -296,7 +296,19 @@ enum class PairKernel : uint32_t
     TangToennies,
     //! Tang-Toennies with separate exponents: prefactor p[0] and exponent p[1]
     //! of the repulsion, exponent of the damping p[2], C6 p[3], C8 p[4], C10 p[5]
-    TT2b
+    TT2b,
+    //! Buckingham: prefactor p[0] and exponent p[1] of the repulsion, C6 p[2]
+    Buckingham,
+    //! Lennard-Jones 8-6: 4 epsilon sigma^6 p[0] and 3 epsilon sigma^8 p[1]
+    LJ8_6,
+    //! Lennard-Jones 12-6-4: 4 epsilon sigma^6 p[0], 4 epsilon sigma^12 p[1], gamma p[2]
+    LJ12_6_4,
+    //! Slater-ISA: prefactor p[0], exponent p[1]
+    SlaterISA,
+    //! Slater-ISA with Tang-Toennies dispersion, the parameters as TT2b
+    SlaterISATT,
+    //! Quartic bond: length p[0], coefficients p[1..5] of the powers 0 to 4 of r minus the length
+    QuarticBond
 };
 
 //! Number of energy terms of the pair potentials, at most
@@ -518,7 +530,13 @@ enum class BondedKernel : uint32_t
     //! Fourier dihedral i-j-k-l: coefficients p[0..5], their number p[6]
     FourierDihedral,
     //! Harmonic improper dihedral i-j-k-l: force constant p[0]
-    HarmonicDihedral
+    HarmonicDihedral,
+    //! Quartic angle i-j-k: angle p[0] in radians, coefficients p[1..5] of
+    //! the powers 0 to 4 of the angle minus p[0]
+    QuarticAngle,
+    //! Urey-Bradley angle i-j-k: force constant p[0], angle p[1] in radians,
+    //! distance of i and k p[2], force constant of that distance p[3]
+    UreyBradley
 };
 
 //! A bonded interaction with prepared parameters, see BondedKernel

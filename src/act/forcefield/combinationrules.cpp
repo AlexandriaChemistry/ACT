@@ -138,6 +138,7 @@ combination::PairCombination pairCombination(Potential ftype)
     switch (ftype)
     {
     case Potential::BORN_MAYER:
+    case Potential::SLATER_ISA:
     case Potential::MACDANIEL_SCHMIDT:
     case Potential::BUCKINGHAM:
     case Potential::TANG_TOENNIES:
