@@ -40,6 +40,7 @@
 #include <cstddef>
 #include <map>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "act/alexandria/loss_function.h"
@@ -275,6 +276,17 @@ public:
                  ga::Genome                *genome,
                  iMolSelect                 trgtFit) override;
 
+    /*! \brief The components of the training function of the last evaluation
+     * The table that compute writes to the log file, from the fitting
+     * targets of the dataset after calcDeviation or calcDeviations. A
+     * middleman that computes individuals from the queue sends it with
+     * their fitness, such that the master can write it, see
+     * TrainFFMiddlemanMode::FITNESS.
+     * \param[in] ims The dataset
+     * \return The table, empty if there are no components
+     */
+    std::string components(iMolSelect ims) const;
+
     /*! \brief Distributes the parameters from middlemen to helpers
      * \param[in] msghandler Message Handler
      * \param[in] params   The force field parameters
@@ -463,12 +475,15 @@ public:
      * \param[in] newSets    Whether the sets are new individuals, whose
      *                       relaxation starts from the shells on their parents
      *                       rather than from shells kept before, see forgetKeptShells
+     * \param[out] components If not nullptr, the components of the
+     *                        training function of each set, see components
      * \return the deviation of each set
      */
     std::vector<double> calcDeviations(MsgHandler                               *msghandler,
                                        const std::vector<const std::vector<double> *> &params,
                                        iMolSelect                                ims,
-                                       bool                                      newSets = false);
+                                       bool                                      newSets = false,
+                                       std::vector<std::string>                 *components = nullptr);
 
     /*! \brief Forget the shells that the previous evaluations kept
      * With -shell_keep the relaxation starts from the shells of the previous

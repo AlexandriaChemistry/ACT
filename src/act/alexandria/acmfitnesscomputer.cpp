@@ -127,29 +127,32 @@ void ACMFitnessComputer::compute(MsgHandler                *msghandler,
     genome->setFitness(trgtFit, fitness);
     if (msghandler->tw())
     {
-        const auto &targets = sii_->targets();
-        if (targets.empty())
+        msghandler->tw()->writeString(components(trgtFit));
+    }
+}
+
+std::string ACMFitnessComputer::components(iMolSelect ims) const
+{
+    const auto &targets = sii_->targets();
+    if (targets.empty())
+    {
+        GMX_THROW(gmx::InternalError("No targets whatsoever!"));
+    }
+    std::string out;
+    const auto  ttt = targets.find(ims);
+    if (targets.end() != ttt && !ttt->second.empty())
+    {
+        out = gmx::formatString("Components of training function for %s set\n\n", iMolSelectName(ims).c_str());
+        for (const auto &ft : ttt->second)
         {
-            GMX_THROW(gmx::InternalError("No targets whatsoever!"));
-        }
-        const auto ttt = targets.find(trgtFit);
-        if (targets.end() != ttt)
-        {
-            const auto fts = ttt->second;
-            if (!fts.empty())
+            const auto p = ft.second.info();
+            if (!p.empty())
             {
-                msghandler->tw()->writeLineFormatted("Components of training function for %s set\n", iMolSelectName(trgtFit).c_str());
-                for (const auto &ft : fts)
-                {
-                    const auto p = ft.second.info();
-                    if (!p.empty())
-                    {
-                        msghandler->tw()->writeLine(p);
-                    }
-                }
+                out += p + "\n";
             }
         }
     }
+    return out;
 }
 
 CalcDev ACMFitnessComputer::distributeTasks(CalcDev task)
@@ -254,7 +257,8 @@ void ACMFitnessComputer::forgetKeptShells()
 std::vector<double> ACMFitnessComputer::calcDeviations(MsgHandler                                     *msghandler,
                                                        const std::vector<const std::vector<double> *> &params,
                                                        iMolSelect                                      ims,
-                                                       bool                                            newSets)
+                                                       bool                                            newSets,
+                                                       std::vector<std::string>                       *components)
 {
     std::vector<double> chi2;
     chainsOk_   = false;
@@ -274,14 +278,14 @@ std::vector<double> ACMFitnessComputer::calcDeviations(MsgHandler               
     // More sets than replicas are computed in parts of as many as there
     // are replicas, for instance if fewer fit into the GPU memory than
     // the individuals of a group, see ForceComputer::setGpuMemoryBudget
-    const auto inParts = [this, msghandler, &params, ims, newSets](size_t part)
+    const auto inParts = [this, msghandler, &params, ims, newSets, components](size_t part)
     {
         std::vector<double> all;
         for (size_t start = 0; start < params.size(); start += part)
         {
             const std::vector<const std::vector<double> *> some(params.begin() + start,
                                                                 params.begin() + std::min(params.size(), start + part));
-            const auto chi2 = calcDeviations(msghandler, some, ims, newSets);
+            const auto chi2 = calcDeviations(msghandler, some, ims, newSets, components);
             all.insert(all.end(), chi2.begin(), chi2.end());
         }
         return all;
@@ -361,6 +365,10 @@ std::vector<double> ACMFitnessComputer::calcDeviations(MsgHandler               
                 forceComp_->selectGpuReplica(r);
                 sii_->resetChiSquared(ims);
                 chi2.push_back(finishDeviation(msghandler, &dts[r]));
+                if (components)
+                {
+                    components->push_back(this->components(ims));
+                }
             }
             // The chains of the replicas need a set for each
             bool ok = params.size() == nrep;
@@ -388,6 +396,10 @@ std::vector<double> ACMFitnessComputer::calcDeviations(MsgHandler               
         distributeParameters(msghandler, p, all);
         auto cd = distributeTasks(CalcDev::Compute);
         chi2.push_back(calcDeviation(msghandler, cd, ims));
+        if (components)
+        {
+            components->push_back(this->components(ims));
+        }
     }
     return chi2;
 }

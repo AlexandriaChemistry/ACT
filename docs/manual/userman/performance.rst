@@ -34,7 +34,7 @@ How train_ff uses the processes
 One process, the master, runs the genetic algorithm. How the others work depends on the size of the population (*-pop_size*):
 
 * **Population no larger than the number of processes.** The processes are divided into one group per individual, a middleman and its helpers, and the molecules of the training set are divided over the processes of a group, see :numref:`fig-trainff-helpers`. The master is the middleman of the first group. Each individual needs the same number of processes, so use a multiple of the population size; otherwise the processes left over are idle, which *train_ff* warns about. Splitting the molecules over helpers stays efficient down to 4-5 molecules per process :cite:p:`Spoel2025b`.
-* **Population larger than the number of processes.** This is possible with the GA and HYBRID optimizers. Each process except the master is then a middleman that computes one individual at a time, and gets the next one from a queue at the master when it is done, see :numref:`fig-trainff-queue`. The master itself computes no individuals. A middleman holds all molecules of the training set.
+* **Population larger than the number of processes.** This is possible with the GA and HYBRID optimizers. Each process except the master is then a middleman that computes one individual at a time, and gets the next one from a queue at the master when it is done, see :numref:`fig-trainff-queue`. The master itself computes no individuals; the middlemen send it the components of the training function with the fitness of each individual, and it writes those of the best one to the log file in each generation. A middleman holds all molecules of the training set.
 
 .. figure:: ../images/trainff-helpers.pdf
    :name: fig-trainff-helpers

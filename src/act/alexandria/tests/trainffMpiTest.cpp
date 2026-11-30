@@ -403,6 +403,53 @@ TEST_F(TrainFFMpiTest, GenePoolInterval)
     trainfftest::barrier();
 }
 
+//! \return the number of tables of the components of the training function for the training set in a log file
+static int countComponents(const std::vector<std::string> &log)
+{
+    return std::count_if(log.begin(), log.end(), [](const std::string &line)
+    {
+        return line.find("Components of training function for Train set") != std::string::npos;
+    });
+}
+
+// Test: With more individuals than processes the middlemen compute them
+// from the queue, also the one of the master, and send the components of
+// the training function with their fitness. The master writes them to the
+// log file in each generation, as often as when it computes an individual
+// itself with one individual per process.
+TEST_F(TrainFFMpiTest, QueueComponents)
+{
+    if (gmx_node_num() != popSize)
+    {
+        // Only with as many processes as the other tests have individuals
+        return;
+    }
+    auto options = combine(gaOptions("HYBRID", 3), mcmcOptions(2));
+    options.emplace_back("-fit", "sigma epsilon");
+    options.emplace_back("-fc_allelec", "1");
+    options.emplace_back("-fc_exch", "1");
+    options.emplace_back("-fc_disp", "1");
+    auto queue = options;
+    for (auto &o : queue)
+    {
+        if (o.first == "-pop_size")
+        {
+            o.second = std::to_string(2*popSize);
+        }
+    }
+    const auto direct = trainfftest::runTrainFF(&fileManager(), "direct", "lj-pc.xml", "booze-inter", options);
+    const auto queued = trainfftest::runTrainFF(&fileManager(), "queued", "lj-pc.xml", "booze-inter", queue);
+    EXPECT_EQ(0, direct.status);
+    EXPECT_EQ(0, queued.status);
+    if (gmx_node_rank() == 0)
+    {
+        // At the start, in each generation and at the end
+        EXPECT_EQ(3 + 2, countComponents(direct.log));
+        EXPECT_EQ(countComponents(direct.log), countComponents(queued.log));
+    }
+    trainfftest::barrier();
+}
+
 // Test: MCMC training of bonded parameters of alcohols on four cores
 TEST_F(TrainFFMpiTest, MCMCIntraBooze)
 {

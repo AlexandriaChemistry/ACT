@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -219,10 +220,14 @@ void ACTMiddleMan::computeQueueWork(MsgHandler *msghandler)
         break;
     case TrainFFMiddlemanMode::FITNESS:
         {
-            auto chi2 = fitComp_.calcDeviations(msghandler, params, train, true);
+            // With the components of the training function, which the
+            // master writes to the log file, see HybridGAMC::runQueue
+            std::vector<std::string> components;
+            auto chi2 = fitComp_.calcDeviations(msghandler, params, train, true, &components);
             for (int i = 0; i < n; i++)
             {
                 cr->send(master, chi2[i]);
+                cr->send(master, components[i]);
             }
         }
         break;
