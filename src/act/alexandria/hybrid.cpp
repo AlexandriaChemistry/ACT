@@ -138,7 +138,8 @@ void HybridGAMC::doCrossOver(alexandria::MsgHandler                 *msghandler,
 void HybridGAMC::runQueue(GenePool                     *pool,
                           const std::vector<QueueTask> &tasks,
                           int                           generation,
-                          std::mt19937                 &gen)
+                          std::mt19937                 &gen,
+                          std::vector<std::string>     *components)
 {
     auto cr = sii_->commRec();
     // A seed for each individual, also those without a task, such that the
@@ -193,6 +194,13 @@ void HybridGAMC::runQueue(GenePool                     *pool,
                 double fitness;
                 cr->recv(src, &fitness);
                 genome->setFitness(iMolSelect::Train, fitness);
+                std::string text;
+                cr->recv(src, &text);
+                if (components)
+                {
+                    components->resize(pool->popSize());
+                    (*components)[task.individual] = text;
+                }
             }
             else
             {
@@ -444,10 +452,27 @@ bool HybridGAMC::evolve(alexandria::MsgHandler       *msghandler,
             {
                 tasks.push_back({ i, alexandria::TrainFFMiddlemanMode::FITNESS });
             }
-            runQueue(pool[pold], tasks, generation, gen);
+            std::vector<std::string> components;
+            runQueue(pool[pold], tasks, generation, gen, &components);
+            // The components of the training function of the first
+            // individual after sorting, which the master writes when it
+            // computes that one itself, see below
+            size_t first = 0;
             if (gach_->sort())
             {
+                for (size_t i = 1; i < pool[pold]->popSize(); i++)
+                {
+                    if (pool[pold]->genome(i).fitness(iMolSelect::Train) <
+                        pool[pold]->genome(first).fitness(iMolSelect::Train))
+                    {
+                        first = i;
+                    }
+                }
                 pool[pold]->sort(iMolSelect::Train);
+            }
+            if (msghandler->tw() && first < components.size())
+            {
+                msghandler->tw()->writeString(components[first]);
             }
         }
         else if (haveToSendGenomes)

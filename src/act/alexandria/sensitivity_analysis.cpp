@@ -173,6 +173,13 @@ void evaluate(MsgHandler              *msghandler,
         for (size_t w = 0; w < nsent; w++)
         {
             cr->recv(workers[w], &(*points)[first + 1 + w].chi2);
+            if (cr->queue())
+            {
+                // From the queue the components of the training function
+                // come with it, see HybridGAMC::runQueue, not needed here
+                std::string components;
+                cr->recv(workers[w], &components);
+            }
         }
     }
 }

@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <map>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "act/basics/dataset.h"
@@ -110,11 +111,17 @@ private:
      * \param[in]    tasks      The tasks
      * \param[in]    generation The generation, from zero
      * \param[inout] gen        The random number generator
+     * \param[out]   components If not nullptr, the components of the
+     *                          training function of each individual with
+     *                          TrainFFMiddlemanMode::FITNESS, which the
+     *                          middlemen send with the fitness, see
+     *                          ACMFitnessComputer::components
      */
     void runQueue(GenePool                     *pool,
                   const std::vector<QueueTask> &tasks,
                   int                           generation,
-                  std::mt19937                 &gen);
+                  std::mt19937                 &gen,
+                  std::vector<std::string>     *components = nullptr);
 
     /*! \brief Routine to manage crossovers
      * \param[in]  msghandler For debugging
