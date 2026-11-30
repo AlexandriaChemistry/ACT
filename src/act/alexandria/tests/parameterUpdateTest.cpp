@@ -847,6 +847,15 @@ std::map<std::string, UpdateCase> gpuPotentialCases()
         uc.modify        = [itype, pot, make](ForceField *pd) { replaceBonded(pd, itype, pot, make); };
         cases["alc-pol-" + potentialToString(pot)] = uc;
     }
+    {
+        // Monomers with the energies of their conformations as target,
+        // without dimers, of which the GPU computes the deviations too
+        UpdateCase uc       = base;
+        uc.files.molprop    = "molprop/booze-mono.xml";
+        uc.files.selection  = "molprop/booze-mono.dat";
+        uc.targets          = { eRMS::EPOT };
+        cases["alc-mono-EPOT"] = uc;
+    }
     return cases;
 }
 

@@ -3564,7 +3564,9 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
             dDS[2*(k*ntarget + j) + 1] = sl;
         });
     }
-    if (!dimerSums)
+    // Only the chain passes neither, the vector of the sums of the dimers
+    // is empty, so that its data may be a null pointer, without dimers
+    if (!dimerSums && !epotTerms)
     {
         // They stay on the GPU, see chainComputeChi2
         return;
