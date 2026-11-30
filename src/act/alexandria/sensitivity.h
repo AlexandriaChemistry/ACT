@@ -83,6 +83,8 @@ enum class CalcDev {
     Parameters = 17,
     //! Ready to stop
     Stop = 23,
+    //! Forget the shells kept by the previous evaluations, see ACMFitnessComputer::forgetKeptShells
+    ForgetShells = 29,
 };
 
 const char *calcDevName(CalcDev cd);

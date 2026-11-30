@@ -489,8 +489,17 @@ public:
      * With -shell_keep the relaxation starts from the shells of the previous
      * evaluation, so the next one starts from the shells on their parents,
      * for instance for another individual, see ForceComputer::forgetKeptShells.
+     * The master and the middlemen also tell their helpers, which compute
+     * part of the molecules, with CalcDev::ForgetShells, such that all of
+     * them start alike. It is called by the master or a middleman while its
+     * helpers wait for a task.
      */
     void forgetKeptShells();
+
+    /*! \brief Forget the shells kept in the molecules of this process only
+     * What a helper does for CalcDev::ForgetShells, see forgetKeptShells.
+     */
+    void forgetLocalKeptShells();
 
     /*! \brief The first step of calcDeviation, before computing energies
      * Receives or sends the dataset, resets the chi squared, updates the

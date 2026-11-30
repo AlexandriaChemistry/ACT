@@ -1084,19 +1084,25 @@ bool OptACM::runMaster(bool               optimize,
                 tw->writeString(it->second.print("Final best genome"));
                 tw->writeStringFormatted("\nChi2 components of the best parameter vector found (for %s):\n", iMolSelectName(it->first).c_str());
                 auto chi2before = it->second.fitness(it->first);
+                // The relaxation of the shells starts from the shells on their
+                // parents, in all processes, as in an evaluation of the
+                // force field that is written, with train_ff -nooptimize,
+                // such that the chi2 does not depend on what was computed
+                // before, see ForceComputer::setKeepShells.
+                fitComp_->forgetKeptShells();
                 // Print components
                 fitComp_->compute(&msghandler_, &(it->second), it->first);
                 // Check for consistency (read: bugs)
                 double chi2 = it->second.fitness(it->first);
-                // Shells relaxed from those of the previous evaluation, see
-                // ForceComputer::setKeepShells, depend on where they started,
-                // in particular with poor parameters: whether they converge,
-                // which adds BoundsDevComputer::shellFailurePenalty to the
-                // bounds for each conformation that does not, and the energies
-                // of those that do not. The recomputation starts from other
-                // shells than the training did, so with -shell_keep the chi2
-                // may differ, and only a warning says so, while the force
-                // field is written. Without, a difference is a bug.
+                // Shells relaxed from those of the previous evaluation
+                // depend on where they started, in particular with poor
+                // parameters: whether they converge, which adds
+                // BoundsDevComputer::shellFailurePenalty to the bounds for
+                // each conformation that does not, and the energies of those
+                // that do not. With -shell_keep the training started from
+                // other shells than this recomputation, so the chi2 may
+                // differ, and only a warning says so, while the force field
+                // is written. Without, a difference is a bug.
                 double toler = bch_.shellKeep() ? 1e-3*std::max(1.0, std::abs(chi2before)) : 1e-3;
                 if (std::abs(chi2before - chi2) > toler)
                 {
@@ -1119,7 +1125,7 @@ bool OptACM::runMaster(bool               optimize,
                                                       (chi2 - chi2before)/unit, unit);
                         }
                         msghandler_.msg(ACTStatus::Warning,
-                                        text + units + " With -shell_keep, the relaxation of the shells starts from where they were the previous time, so their convergence and energies depend on what was computed before, and the recomputation started from other shells than the training. Use -noshell_keep to get the same chi2 each time.");
+                                        text + units + " The recomputation started with the shells on their parents, as an evaluation of the force field that is written, with train_ff -nooptimize, does. With -shell_keep, the training relaxed the shells from where they were the previous time, so their convergence and energies depended on what was computed before. Use -noshell_keep to train with the shells starting on their parents each time.");
                     }
                     else
                     {
