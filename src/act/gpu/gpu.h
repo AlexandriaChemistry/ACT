@@ -308,7 +308,9 @@ enum class PairKernel : uint32_t
     //! Slater-ISA with Tang-Toennies dispersion, the parameters as TT2b
     SlaterISATT,
     //! Quartic bond: length p[0], coefficients p[1..5] of the powers 0 to 4 of r minus the length
-    QuarticBond
+    QuarticBond,
+    //! Generalized Buckingham: rmin p[0], epsilon p[1], gamma p[2], delta p[3]
+    GeneralizedBuckingham
 };
 
 //! Number of energy terms of the pair potentials, at most
@@ -536,7 +538,16 @@ enum class BondedKernel : uint32_t
     QuarticAngle,
     //! Urey-Bradley angle i-j-k: force constant p[0], angle p[1] in radians,
     //! distance of i and k p[2], force constant of that distance p[3]
-    UreyBradley
+    UreyBradley,
+    //! Cross terms of the bonds and the angle i-j-k: lengths of the bonds i-j
+    //! p[0] and k-j p[1] and of the distance i-k p[2], force constants of the
+    //! bond-angle term p[3], the bond-bond term p[4] and the distance p[5].
+    //! An interaction whose parameters are in the reverse order of its atoms
+    //! gets the atoms in reverse order, see gpuBondedEntry.
+    CrossBondAngle,
+    //! Proper dihedral i-j-k-l: angle p[0] in radians, force constant p[1],
+    //! multiplicity p[2]
+    ProperDihedral
 };
 
 //! A bonded interaction with prepared parameters, see BondedKernel

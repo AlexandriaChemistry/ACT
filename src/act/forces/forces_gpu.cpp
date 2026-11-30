@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "act/basics/coordinate.h"
@@ -94,6 +95,7 @@ bool gpuPairKernel(Potential mypot, gpu::PairKernel *kernel)
     case Potential::SLATER_ISA:       *kernel = gpu::PairKernel::SlaterISA; return true;
     case Potential::SLATER_ISA_TT:    *kernel = gpu::PairKernel::SlaterISATT; return true;
     case Potential::QUARTIC_BONDS:    *kernel = gpu::PairKernel::QuarticBond; return true;
+    case Potential::GENERALIZED_BUCKINGHAM: *kernel = gpu::PairKernel::GeneralizedBuckingham; return true;
     case Potential::HARMONIC_BONDS:   *kernel = gpu::PairKernel::HarmonicBond; return true;
     case Potential::CUBIC_BONDS:      *kernel = gpu::PairKernel::CubicBond; return true;
     case Potential::MORSE_BONDS:      *kernel = gpu::PairKernel::MorseBond; return true;
@@ -174,6 +176,8 @@ bool gpuBondedKernel(Potential mypot, gpu::BondedKernel *kernel)
     case Potential::HARMONIC_DIHEDRALS: *kernel = gpu::BondedKernel::HarmonicDihedral; return true;
     case Potential::QUARTIC_ANGLES:     *kernel = gpu::BondedKernel::QuarticAngle; return true;
     case Potential::UREY_BRADLEY_ANGLES: *kernel = gpu::BondedKernel::UreyBradley; return true;
+    case Potential::CROSS_BOND_ANGLES:  *kernel = gpu::BondedKernel::CrossBondAngle; return true;
+    case Potential::PROPER_DIHEDRALS:   *kernel = gpu::BondedKernel::ProperDihedral; return true;
     default:                            return false;
     }
 }
@@ -185,6 +189,14 @@ void gpuBondedEntry(gpu::BondedKernel kernel, const TopologyEntry &b, gpu::Bonde
     for (int k = 0; k < 4; k++)
     {
         be->a[k] = static_cast<uint32_t>(k < static_cast<int>(ind.size()) ? ind[k] : ind[0]);
+    }
+    // The bond lengths of the cross terms are in the order of the identifier,
+    // see crossBondAngleOne. With the parameters in the reverse order of the
+    // atoms, the atoms are reversed, which gives the same energy, such that
+    // the row is that of the parameters, as the GPU makes it from the recipes.
+    if (gpu::BondedKernel::CrossBondAngle == kernel && b.swapped())
+    {
+        std::swap(be->a[0], be->a[2]);
     }
     gpu::rows::bondedRow(kernel, params.data(), params.size(), be->p);
 }

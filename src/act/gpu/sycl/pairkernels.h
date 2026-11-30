@@ -349,6 +349,26 @@ inline float pairInteraction(PairKernel kernel, const float *p, float rsq, float
         e[2] = mid;
         return (12*rep + 6*disp + 4*mid)*rinv2;
     }
+    case PairKernel::GeneralizedBuckingham:
+    {
+        // rmin, epsilon, gamma and delta, as generalizedBhamOne in forces_simd.cpp
+        float rinv       = sycl::rsqrt(rsq);
+        float delta6     = 6 + p[3];
+        float delta6gam2 = delta6 + 2*p[2];
+        float rstar      = rsq*rinv/p[0];
+        float rstar2     = rstar*rstar;
+        float rstar5     = rstar2*rstar2*rstar;
+        float rstardelta = sycl::pow(rstar, p[3]);
+        float sixterm    = 1 + rstar5*rstar;
+        float delterm    = 1 + rstardelta;
+        float expterm    = sycl::exp(p[2]*(1 - rstar));
+        float sixdenom   = 1/(2*p[2]*sixterm);
+        e[0] = p[1]*delta6*expterm*sixdenom;
+        e[1] = -p[1]*(delta6gam2*sixdenom + 1/delterm);
+        float fgbham = (p[1]*((-6*(delta6*(1 - expterm) + 2*p[2])*rstar5)/(p[2]*sixterm*sixterm) +
+                              (delta6*expterm)/sixterm - (2*p[3]*rstardelta)/(rstar*delterm*delterm)))/(2*p[0]);
+        return fgbham*rinv;
+    }
     case PairKernel::QuarticBond:
     {
         // Length and the coefficients of the powers of the deviation

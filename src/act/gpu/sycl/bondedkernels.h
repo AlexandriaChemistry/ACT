@@ -233,8 +233,41 @@ inline float bondedInteraction(BondedKernel kernel, const float *p, const float 
         }
         return 0.5f*klin*dr2;
     }
+    case BondedKernel::CrossBondAngle:
+    {
+        // As crossBondAngleOne in forces_simd.cpp, with j the central atom
+        float rij[3], rkj[3], rik[3];
+        for (int d = 0; d < 3; d++)
+        {
+            rij[d] = -r[0][d];
+            rkj[d] = r[1][d] - r[0][d];
+            rik[d] = -r[1][d];
+        }
+        float nrij_1 = sycl::rsqrt(dot(rij, rij));
+        float nrkj_1 = sycl::rsqrt(dot(rkj, rkj));
+        float nrik_1 = sycl::rsqrt(dot(rik, rik));
+        // Deviations of the two bond lengths and of the distance of the outer atoms
+        float d1     = dot(rij, rij)*nrij_1 - p[0];
+        float d2     = dot(rkj, rkj)*nrkj_1 - p[1];
+        float d3     = dot(rik, rik)*nrik_1 - p[2];
+        float dbonds = d1 + d2;
+        // Minus the derivatives of the energy to the three distances, divided by them
+        float fbi = -(p[3]*d3 + p[4]*d2)*nrij_1;
+        float fbk = -(p[3]*d3 + p[4]*d1)*nrkj_1;
+        float f13 = -(p[3]*dbonds + p[5]*d3)*nrik_1;
+        for (int d = 0; d < 3; d++)
+        {
+            float f_i = fbi*rij[d] + f13*rik[d];
+            float f_k = fbk*rkj[d] - f13*rik[d];
+            f[0][d] = f_i;
+            f[1][d] = -(f_i + f_k);
+            f[2][d] = f_k;
+        }
+        return p[3]*d3*dbonds + p[4]*d1*d2 + 0.5f*p[5]*d3*d3;
+    }
     case BondedKernel::FourierDihedral:
     case BondedKernel::HarmonicDihedral:
+    case BondedKernel::ProperDihedral:
     {
         // Atoms i j k l, as dihedralVectors
         float r_ij[3], r_kj[3], r_kl[3], m[3], n[3];
@@ -259,6 +292,16 @@ inline float bondedInteraction(BondedKernel kernel, const float *p, const float 
             float phi = sycl::atan2(nrkj*ipr, mn);
             dihedralForces(r_ij, r_kj, r_kl, m, n, iprm, iprn, nrkj2, nrkj, s, p[0]*phi, f);
             return 0.5f*p[0]*phi*phi;
+        }
+        if (kernel == BondedKernel::ProperDihedral)
+        {
+            // As properOne in forces_simd.cpp: the angle, the force constant
+            // and the multiplicity, with the signed angle of dih_angle
+            float phi   = sycl::atan2(nrkj*ipr, mn);
+            float mdphi = p[2]*phi - p[0];
+            float ddphi = -p[1]*p[2]*sycl::sin(mdphi);
+            dihedralForces(r_ij, r_kj, r_kl, m, n, iprm, iprn, nrkj2, nrkj, s, ddphi, f);
+            return p[1]*(1 + sycl::cos(mdphi));
         }
         // Fourier: c0..c5 in p[0..5], the number of them in p[6]
         int   nparam  = static_cast<int>(p[6]);
