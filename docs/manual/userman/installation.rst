@@ -472,7 +472,85 @@ Two environment variables help developers to find out where the GPU and the proc
   ACT_GPU_RESIDENT_CHECK=1 alexandria train_ff ...
   GPU resident check: COULOMB                largest relative difference 1.08e-07 (of 9018.74)
 
-With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the molecules, but no longer their deviations from the reference data: the energies come back and the processor computes the deviations, as without the GPU. If training differs only without this variable, the difference is in the deviations computed on the GPU, not in the energies. Both make training slower and are not meant for production runs.
+With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the molecules, but no longer their deviations from the reference data: the energies come back and the processor computes the deviations, as without the GPU. If training differs only without this variable, the difference is in the deviations computed on the GPU, not in the energies. Both make training slower and are not meant for production runs. :numref:`tab-envvars` lists the environment variables of this kind.
+
+.. table:: Environment variables for developers, which change how the programs compute or report what they compute.
+   :name: tab-envvars
+
+   +-------------------------+----------------------------------------------------------------+
+   | **Variable**            | **Effect**                                                     |
+   +=========================+================================================================+
+   | ACT_GPU_CHAIN_CHECK     | Compares the chi-squared of the Monte Carlo steps that the GPU |
+   |                         | runs by itself (the chain) with that of the same steps         |
+   |                         | computed as separate evaluations, and reports at the end how   |
+   |                         | many differ. The chain is then not used for training.          |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_CHAIN_NOPOLL    | In the chain, submits all iterations of the relaxation of the  |
+   |                         | shells without asking the GPU whether they are done.           |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_CHAIN_WHY       | Reports once for each reason why the chain does not run.       |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_DEVIATION_CHECK | Computes the deviations from the reference data both on the    |
+   |                         | processor and on the GPU, compares them, and reports at the    |
+   |                         | end how many evaluations differ.                               |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_MEMORY_BUDGET   | The GPU memory a process may use, in MB, instead of the share  |
+   |                         | of the memory of the GPU that train_ff computes.               |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_MIN_WORK        | The least work (interactions times structures) for which the   |
+   |                         | GPU is used outside -gpu_resident, 100000 by default, see      |
+   |                         | above.                                                         |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_MULTIPOLE_CHECK | Compares the dipoles and quadrupoles computed on the GPU with  |
+   |                         | those of the processor, and reports at the end how many differ |
+   |                         | by more than 0.001.                                            |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_PROFILE         | Measures the time of the parts of the relaxation of the shells |
+   |                         | on the GPU (uploads, updates, forces, convergence checks,      |
+   |                         | energies, downloads).                                          |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_RECIPE_ROWS     | With the value 0, the processor makes the rows of parameters   |
+   |                         | for the GPU, instead of the GPU making them from the recipes   |
+   |                         | of the combination rules.                                      |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_RELAX_NOPOLL    | As ACT_GPU_CHAIN_NOPOLL, for the relaxation of the shells in   |
+   |                         | an evaluation.                                                 |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_REPLICAS_FIT    | At most this many sets of parameters (replicas) on the GPU at  |
+   |                         | once, fewer than fit into its memory, for instance to test     |
+   |                         | training in parts.                                             |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_RESIDENT_CHECK  | Compares the energies of the first five evaluations with       |
+   |                         | -gpu_resident with those of the processor, see above.          |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_SKIP_STATS      | Reports at the end how many molecules were computed and how    |
+   |                         | many skipped, since their parameters did not change.           |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_SYSTEM_CHECK    | Compares the first three calculations of the energies on the   |
+   |                         | processor with those of the GPU, outside -gpu_resident.        |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_SYSTEM_INFO     | Reports the amount of work of the kernels when the molecules   |
+   |                         | are put on the GPU.                                            |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_EXPLICIT_SIMD    | Turns off the explicit SIMD routines, see above.               |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_CHAIN        | Does not run the Monte Carlo chain on the GPU: the steps are   |
+   |                         | evaluations.                                                   |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_DEVIATIONS   | The deviations from the reference data are computed on the     |
+   |                         | processor, see above.                                          |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_MULTIPOLES   | The dipoles and quadrupoles are computed on the processor.     |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |
+   |                         | parameters did not change, see the chapter on performance.     |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_PEAK_GFLOPS         | The peak performance of a core in GFlop/s in double precision, |
+   |                         | for a processor that ACT does not recognize, see above.        |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_TEST_ALL_PARAMETERS | In the tests of ParameterUpdateTest, compares all parameters   |
+   |                         | with evaluating from scratch, instead of one of each kind.     |
+   +-------------------------+----------------------------------------------------------------+
 
 ----------------------------
 Troubleshooting Installation
