@@ -54,6 +54,7 @@
 #include "act/basics/coordinate.h"
 #include "act/forcefield/potential.h"
 #include "act/forces/simd_math.h"
+#include "act/forces/ttdamping.h"
 #include "act/molprop/topologyentry.h"
 #include "act/topology/actatom.h"
 #include "act/topology/nonbondedpairs.h"

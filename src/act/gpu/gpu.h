@@ -289,7 +289,14 @@ enum class PairKernel : uint32_t
     //! Morse bond: length p[0], beta p[1], De p[2], D0 p[3]
     MorseBond,
     //! Hua bond: length p[0], b p[1], De p[2], c p[3]
-    HuaBond
+    HuaBond,
+    //! Born-Mayer, as DoubleExponential: prefactor p[0], exponent p[1]
+    BornMayer,
+    //! Tang-Toennies, as TT2b with the same exponent in p[1] and p[2]
+    TangToennies,
+    //! Tang-Toennies with separate exponents: prefactor p[0] and exponent p[1]
+    //! of the repulsion, exponent of the damping p[2], C6 p[3], C8 p[4], C10 p[5]
+    TT2b
 };
 
 //! Number of energy terms of the pair potentials, at most

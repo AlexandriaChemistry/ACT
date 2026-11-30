@@ -159,6 +159,28 @@ inline bool pairRow(PairKernel kernel, const double *params, double qshell, doub
         p[2] = static_cast<float>(params[huaDE]);
         p[3] = static_cast<float>(params[huaC]);
         return true;
+    case PairKernel::BornMayer:
+        // As BornMayer in forces_explicit_simd.cpp, a correction for charge
+        // transfer, Eqn. 20 of Walker et al., https://doi.org/10.1002/jcc.26954
+        p[0] = static_cast<float>(-params[expA]);
+        p[1] = static_cast<float>(params[expB]);
+        return true;
+    case PairKernel::TangToennies:
+        p[0] = static_cast<float>(params[ttA]);
+        p[1] = static_cast<float>(params[ttB]);
+        p[2] = static_cast<float>(params[ttB]);
+        p[3] = static_cast<float>(params[ttC6]);
+        p[4] = static_cast<float>(params[ttC8]);
+        p[5] = static_cast<float>(params[ttC10]);
+        return true;
+    case PairKernel::TT2b:
+        p[0] = static_cast<float>(params[tt2bA]);
+        p[1] = static_cast<float>(params[tt2bBexch]);
+        p[2] = static_cast<float>(params[tt2bBdisp]);
+        p[3] = static_cast<float>(params[tt2bC6]);
+        p[4] = static_cast<float>(params[tt2bC8]);
+        p[5] = static_cast<float>(params[tt2bC10]);
+        return true;
     }
     return false;
 }

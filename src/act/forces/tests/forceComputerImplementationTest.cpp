@@ -54,6 +54,7 @@
 #include "act/forcefield/forcefield_parametername.h"
 #include "act/forcefield/potential.h"
 #include "act/forces/conformationdata.h"
+#include "act/forces/ttdamping.h"
 #include "act/molprop/topologyentry.h"
 #include "act/testutils/forcefield_utils.h"
 #include "act/topology/actatom.h"
