@@ -826,6 +826,101 @@ TEST_F(TrainFFMpiTest, SkippedMoleculesGpu)
     compareGpuTrainings(&fileManager(), "skipped", options, options, "ACT_NO_GPU_SKIP");
 }
 
+/*! \brief The number of evaluations that failed, as the log reports them
+ * See ACMFitnessComputer::reportFailures.
+ * \param[in] log The lines of the log file
+ * \return the number, 0 if none were reported
+ */
+long failedEvaluations(const std::vector<std::string> &log)
+{
+    const std::string what = " evaluations of the parameters failed and were rejected";
+    for (const auto &line : log)
+    {
+        auto pos = line.find(what);
+        if (pos != std::string::npos)
+        {
+            auto start = line.find_last_not_of("0123456789", pos - 1);
+            return std::stol(line.substr(start + 1, pos - start - 1));
+        }
+    }
+    return 0;
+}
+
+/*! \brief Train with an evaluation of each process failing, see ACT_FAIL_RELAXATION
+ * The evaluations that fail are rejected and counted, and the training
+ * finishes (issue 1701).
+ * \param[in] fileManager The test files
+ * \param[in] label       Prefix of the output files
+ * \param[in] options     The options
+ * \param[in] which       Which evaluation of each process in training fails
+ * \return The output
+ */
+trainfftest::TrainOutput trainWithFailures(gmx::test::TestFileManager *fileManager,
+                                           const std::string          &label,
+                                           const Options              &options,
+                                           const char                 *which)
+{
+    setenv("ACT_FAIL_RELAXATION", which, 1);
+    auto output = trainfftest::runTrainFF(fileManager, label, "alc-pol-wbh.xml", "booze-inter", options);
+    unsetenv("ACT_FAIL_RELAXATION");
+    EXPECT_EQ(0, output.status);
+    if (gmx_node_rank() == 0)
+    {
+        EXPECT_GT(failedEvaluations(output.log), 0) << "No evaluation failed";
+        std::string chi2Lines;
+        for (const auto &line : output.log)
+        {
+            if (line.find("chi2") != std::string::npos || line.find("failed") != std::string::npos)
+            {
+                chi2Lines += line + "\n";
+            }
+        }
+        EXPECT_TRUE(std::isfinite(output.finalChi2)) << chi2Lines;
+        EXPECT_GT(output.finalChi2, 0);
+    }
+    return output;
+}
+
+// Test: Evaluations in which a displacement of a shell is not a number fail
+// without ending the training, see ACMFitnessComputer::calcDeviation. Two
+// individuals on four cores, such that each has a helper. Only the helper of
+// the master, rank 1, fails, and the master rejects the step.
+TEST_F(TrainFFMpiTest, FailedEvaluationsRejected)
+{
+    auto options = polarizableOptions(2, 2, "alpha");
+    options.emplace_back("-nogpu_resident", "");
+    const auto output = trainWithFailures(&fileManager(), "failures", options, "3:1");
+    if (gmx_node_rank() == 0 && gmx_node_num() == 4)
+    {
+        EXPECT_EQ(1, failedEvaluations(output.log));
+        EXPECT_TRUE(std::any_of(output.log.begin(), output.log.end(), [](const std::string &line)
+                                { return line.find("in a helper process") != std::string::npos; }))
+            << "The master did not report the failure of its helper";
+    }
+    trainfftest::barrier();
+}
+
+// Test: The same on the GPU, where a step of the Monte Carlo chain on the
+// GPU that fails is rejected, see ACMFitnessComputer::runChains
+TEST_F(TrainFFMpiTest, FailedEvaluationsRejectedGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto options = polarizableOptions(4, 4, "charge alpha");
+    // After the evaluations before the chain starts
+    const auto output = trainWithFailures(&fileManager(), "failures-gpu", options, "6");
+    if (gmx_node_rank() == 0)
+    {
+        EXPECT_GT(gpuChainCalls(output.log), 0) << "The GPU chain did not run";
+        EXPECT_TRUE(std::any_of(output.log.begin(), output.log.end(), [](const std::string &line)
+                                { return line.find("of the chain on the GPU") != std::string::npos; }))
+            << "No step of the chain on the GPU failed";
+    }
+    trainfftest::barrier();
+}
+
 } // namespace
 
 } // namespace alexandria

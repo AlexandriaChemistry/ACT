@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -255,13 +256,18 @@ void StaticIndividualInfo::saveState(bool updateCheckSum, const std::string &fna
 * BEGIN: FittingTarget stuff               *
 * * * * * * * * * * * * * * * * * * * * * */
 
-void StaticIndividualInfo::sumChiSquared(MsgHandler       *msghandler,
+bool StaticIndividualInfo::sumChiSquared(MsgHandler       *msghandler,
                                          bool             parallel,
-                                         iMolSelect       ims)
+                                         iMolSelect       ims,
+                                         bool             failed)
 {
     // Now sum over processors, except the master/middleman!
     if (cr_->isParallelCalc() && parallel)
     {
+        // Each process takes part, also the ones that failed
+        double nfailed = failed ? 1 : 0;
+        cr_->sumd_helpers(1, &nfailed);
+        failed = nfailed > 0;
         for (auto &ft : targets_[ims])
         {
             double chi2 = ft.second.chiSquared();
@@ -303,12 +309,19 @@ void StaticIndividualInfo::sumChiSquared(MsgHandler       *msghandler,
         }
         // Weighting is already included.
         etot->second.setTotalWeight(1);
+        // A failed evaluation, or one that is not a number, is rejected
+        if (failed || std::isnan(etot->second.chiSquared()))
+        {
+            failed = true;
+            etot->second.setChiSquared(std::numeric_limits<double>::infinity());
+        }
         if (msghandler->debug())
         {
             msghandler->writeDebug(gmx::formatString("node %d %s after sum chi2 %g tw %g\n", cr_->rank(), rmsName(eRMS::TOT),
                                                      etot->second.chiSquared(), etot->second.totalWeight()));
         }
     }
+    return failed;
 }
 
 void StaticIndividualInfo::resetChiSquared(iMolSelect ims)

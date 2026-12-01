@@ -1569,6 +1569,71 @@ TEST_F(ParameterUpdateTest, ProcessorMatchesGpu)
     }
 }
 
+// Test: An evaluation in which a displacement of a shell is not a number
+// fails without ending the program: its chi squared is infinite, which
+// rejects the step (issue 1701). The parameters from before then give the
+// result from before. On the processor, and on the GPU if there is one.
+// The force field cannot have a parameter that is not a number, so the
+// relaxation is told to fail, see ForceComputer::failNextRelaxation.
+TEST_F(ParameterUpdateTest, NonFiniteEvaluationFails)
+{
+    const auto               uc = updateCases()["alc-pol-wbh"];
+    std::vector<std::string> fit;
+    GaTestFiles              baseFiles;
+    baseForceField(&fileManager_, uc, false, &fit, &baseFiles);
+    std::vector<bool> resident = { false };
+    if (gpu::useGpu() && !GMX_DOUBLE)
+    {
+        resident.push_back(true);
+    }
+    for (bool onGpu : resident)
+    {
+        SCOPED_TRACE(onGpu ? "GPU" : "processor");
+        ForceComputer fc;
+        fc.setKeepShells(false);
+        fc.setGpuResident(onGpu);
+        GaTestHelper helper(1, fit, uc.targets, baseFiles, &fc);
+        auto        *sii    = helper.sii;
+        const auto   values = parameterValues(sii);
+        size_t       k      = values.size();
+        for (size_t i = 0; i < values.size() && k == values.size(); i++)
+        {
+            if (kindOf(sii->optIndex()[i]) == "POLARIZATION:alpha")
+            {
+                k = i;
+            }
+        }
+        ASSERT_LT(k, values.size()) << "No polarizability to train";
+        const std::set<int> changed = { static_cast<int>(k) };
+        const auto before = evaluate(&helper, values, {}, false);
+        ASSERT_TRUE(std::isfinite(before.chi2));
+        EXPECT_EQ(0u, helper.fitnessComputer->numFailed());
+        // A step that changes a polarizability
+        auto step = values;
+        step[k]   = otherValue(*parameter(sii, k));
+        fc.failNextRelaxation();
+        Evaluation failed;
+        try
+        {
+            failed = evaluate(&helper, step, changed, false);
+        }
+        catch (const std::exception &ex)
+        {
+            FAIL() << "The evaluation threw: " << ex.what();
+        }
+        EXPECT_TRUE(std::isinf(failed.chi2) && failed.chi2 > 0) << failed.chi2;
+        EXPECT_EQ(1u, helper.fitnessComputer->numFailed());
+        // The parameters from before, as after a rejected step
+        const auto after = evaluate(&helper, values, changed, false);
+        compare(after, before, GMX_DOUBLE ? 1e-10 : 1e-5);
+        EXPECT_EQ(1u, helper.fitnessComputer->numFailed());
+        if (onGpu)
+        {
+            EXPECT_TRUE(fc.gpuRecipeRows()) << "The GPU did not compute the force field";
+        }
+    }
+}
+
 } // namespace
 
 } // namespace alexandria

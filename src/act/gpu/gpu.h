@@ -1598,8 +1598,12 @@ void chainStepBefore(System *system, size_t step);
 /*! \brief After the evaluation of a step: the chi squared and the sets kept, as chainComputeChi2, and the Metropolis criterion, as MCMCMutator::finishStep, which undoes a rejected change, in three kernels
  * \param[in] system The system
  * \param[in] step   The step
+ * \param[in] failed Whether the evaluation failed, since a displacement of a
+ *                   shell was not a number: the chi squared of all replicas
+ *                   is then infinite, which rejects the step, and no
+ *                   deviations are kept, as ACMFitnessComputer::finishDeviation
  */
-void chainStepAfter(System *system, size_t step);
+void chainStepAfter(System *system, size_t step, bool failed);
 
 //! The results of the steps of the chain, see chainResults
 struct ChainResults

@@ -1160,6 +1160,8 @@ bool OptACM::runMaster(bool               optimize,
             tw->writeString("Did not find a better parameter set\n");
         }
     }
+    // The evaluations that failed and were rejected, if any
+    fitComp_->reportFailures(&msghandler_);
 
     // Stop MASTER's helpers
     fitComp_->distributeTasks(CalcDev::Stop);

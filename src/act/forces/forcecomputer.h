@@ -233,6 +233,14 @@ private:
     mutable size_t nShellIter_ = 0;
     //! Total number of failed shell-minimizations across all compute() calls
     mutable size_t nShellConvergeFailed_ = 0;
+    //! For tests, whether the next relaxation fails, see failNextRelaxation
+    mutable bool   failNextRelaxation_ = false;
+
+    /*! \brief Fail the relaxation if failNextRelaxation asked for it
+     * \param[in] what What is relaxed, for the message
+     * \throws NonFiniteError if it did
+     */
+    void checkFailRelaxation(const char *what) const;
     //! The molecules on the GPU, see computeRelaxedEnergiesGpu, shared by copies
     mutable std::shared_ptr<GpuTrainingSystem> gpuSystem_;
     //! Whether the GPU computes the dipoles and quadrupoles, see setGpuMultipoles
@@ -883,6 +891,14 @@ private:
      * \param[in] keep Whether to keep the shells
      */
     void setKeepShells(bool keep) { keepShells_ = keep; }
+
+    /*! \brief For tests, let the next relaxation of shells fail
+     * As if a displacement of a shell were not a number, where that throws,
+     * on the processor and on the GPU, see NonFiniteError. See also
+     * ACT_FAIL_RELAXATION in ACMFitnessComputer.
+     * \param[in] fail Whether it fails, false takes back a request
+     */
+    void failNextRelaxation(bool fail = true) const { failNextRelaxation_ = fail; }
 
     //! \return whether the relaxation starts from the shells of the previous one
     bool keepShells() const { return keepShells_; }

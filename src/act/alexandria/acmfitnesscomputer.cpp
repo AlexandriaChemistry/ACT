@@ -49,6 +49,7 @@
 #include "act/alexandria/devcomputer.h"
 #include "act/alexandria/molgen.h"
 #include "act/alexandria/sensitivity.h"
+#include "act/basics/coordinate.h"
 #include "act/basics/dataset.h"
 #include "act/basics/interactiontype.h"
 #include "act/basics/msg_handler.h"
@@ -232,12 +233,91 @@ double ACMFitnessComputer::calcDeviation(MsgHandler   *msghandler,
                                          iMolSelect    ims)
 {
     DeviationTask dt;
-    if (!prepareDeviation(msghandler, task, ims, &dt))
+    try
     {
-        return 0;
+        if (!prepareDeviation(msghandler, task, ims, &dt))
+        {
+            return 0;
+        }
+        armFailure(dt.task == CalcDev::Compute);
+        computeEnergies(msghandler, &dt);
     }
-    computeEnergies(msghandler, &dt);
+    catch (const NonFiniteError &ex)
+    {
+        // Nothing of the evaluation is used, see finishDeviation, which
+        // all processes still do together. The shells are only kept after a
+        // relaxation that finished, see ForceComputer::setKeepShells.
+        dt.failed  = true;
+        dt.failure = ex.what();
+    }
+    armFailure(false);
     return finishDeviation(msghandler, &dt);
+}
+
+void ACMFitnessComputer::armFailure(bool arm)
+{
+    if (!arm)
+    {
+        forceComp_->failNextRelaxation(false);
+        return;
+    }
+    if (const char *which = std::getenv("ACT_FAIL_RELAXATION"))
+    {
+        // n, or n:rank for the process of that rank only
+        char      *end  = nullptr;
+        const long n    = std::strtol(which, &end, 10);
+        const bool here = (*end != ':' || std::strtol(end + 1, nullptr, 10) == sii_->commRec()->rank());
+        nEvaluationsArmed_ += 1;
+        if (n > 0 && here && nEvaluationsArmed_ == static_cast<size_t>(n))
+        {
+            forceComp_->failNextRelaxation();
+        }
+    }
+}
+
+void ACMFitnessComputer::evaluationDone(MsgHandler *msghandler, bool failed, const std::string &why)
+{
+    if (!failed)
+    {
+        nFailedInRow_ = 0;
+        return;
+    }
+    nFailed_      += 1;
+    nFailedInRow_ += 1;
+    if (sii_->commRec()->isHelper())
+    {
+        // Its superior reports it, but only this process knows the molecule
+        if (!why.empty() && nFailed_ <= maxFailureWarnings_)
+        {
+            msghandler->msg(ACTStatus::Warning, gmx::formatString("Evaluation failed in this process: %s", why.c_str()));
+        }
+        return;
+    }
+    if (nFailed_ <= maxFailureWarnings_)
+    {
+        std::string msg = "An evaluation of the parameters failed, its chi squared is infinite, such that the step is rejected: ";
+        msg += why.empty() ? "the chi squared was not a number, or a displacement of a shell was not in a helper process" : why;
+        if (nFailed_ == maxFailureWarnings_)
+        {
+            msg += ". Further failures are only counted.";
+        }
+        msghandler->msg(ACTStatus::Warning, msg);
+    }
+    if (nFailedInRow_ >= maxFailedInRow_)
+    {
+        msghandler->fatal(gmx::formatString("The last %zu evaluations of the parameters failed, see the warnings before. Check the parameters and their bounds.",
+                                            nFailedInRow_));
+    }
+}
+
+void ACMFitnessComputer::reportFailures(MsgHandler *msghandler) const
+{
+    if (nFailed_ > 0)
+    {
+        msghandler->msg(ACTStatus::Warning,
+                        gmx::formatString("%zu evaluations of the parameters failed and were rejected, since a displacement of a shell or the chi squared was not a number.",
+                                          nFailed_));
+    }
 }
 
 void ACMFitnessComputer::forgetKeptShells()
@@ -315,89 +395,109 @@ std::vector<double> ACMFitnessComputer::calcDeviations(MsgHandler               
     {
         forgetKeptShells();
     }
-    if (batch)
+    // If the evaluation of the sets at once fails, which set failed is not
+    // known, then each is computed alone below, see calcDeviation
+    const size_t ncomponents = components ? components->size() : 0;
+    try
     {
-        useParameters(params[0]);
-        batch = (prepareDeviation(msghandler, CalcDev::Compute, ims, &first) &&
-                 first.gpuCharges && !first.selected.empty());
-    }
-    // The first evaluation on the GPU puts as many replicas there as fit,
-    // see ForceComputer::fitGpuReplicas
-    const size_t nrep = forceComp_->gpuReplicas();
-    if (batch && params.size() > nrep)
-    {
-        return inParts(nrep);
-    }
-    if (batch)
-    {
-        // Each replica its own set, the ones without a set compute the last
-        // set again. The force field has the first set already.
-        std::vector<DeviationTask> dts(nrep);
-        dts[0] = first;
-        std::function<void(size_t)> stage = [&](size_t r)
+        if (batch)
         {
-            if (r >= params.size())
-            {
-                // A replica without a set of parameters computes nothing
-                forceComp_->setGpuActiveMolecules(r, std::vector<char>(first.selected.size(), 0));
-            }
-            else if (r > 0)
-            {
-                useParameters(params[std::min(r, params.size() - 1)]);
-                dts[r].replica = r;
-                (void) prepareDeviation(msghandler, CalcDev::Compute, ims, &dts[r]);
-                if (dts[r].skipping)
-                {
-                    forceComp_->setGpuActiveMolecules(r, dts[r].active);
-                }
-            }
-        };
-        const auto et = energyTask(first);
-        setupGpuDeviations(first);
-        // Only the deviations if the GPU can compute them
-        bool onlyDeviations = useGpuDeviations(first);
-        if (first.skipping)
-        {
-            forceComp_->setGpuActiveMolecules(0, first.active);
+            useParameters(params[0]);
+            batch = (prepareDeviation(msghandler, CalcDev::Compute, ims, &first) &&
+                     first.gpuCharges && !first.selected.empty());
         }
-        if (forceComp_->computeRelaxedEnergiesReplicas(msghandler, sii_->forcefield(), first.selected,
-                                                       stage, et.separateInductionCorrection, onlyDeviations))
+        // The first evaluation on the GPU puts as many replicas there as fit,
+        // see ForceComputer::fitGpuReplicas
+        const size_t nrep = forceComp_->gpuReplicas();
+        if (batch && params.size() > nrep)
         {
-            for (auto &dt : dts)
-            {
-                dt.gpuDeviations = onlyDeviations;
-                if (dt.skipping && !onlyDeviations)
-                {
-                    msghandler->fatal("Molecules were skipped, but the GPU could not compute the deviations of the others");
-                }
-            }
-            for (size_t r = 0; r < params.size(); r++)
-            {
-                // The deviations from the energies and charges of each set,
-                // and the parameters of each, for instance for the bounds
-                useParameters(params[r]);
-                forceComp_->selectGpuReplica(r);
-                sii_->resetChiSquared(ims);
-                chi2.push_back(finishDeviation(msghandler, &dts[r]));
-                if (components)
-                {
-                    components->push_back(this->components(ims));
-                }
-            }
-            // The chains of the replicas need a set for each
-            bool ok = params.size() == nrep;
-            for (size_t r = 0; r < dts.size() && ok; r++)
-            {
-                ok = chainAllowed(dts[r], nrep);
-            }
-            chainsOk_   = ok;
-            chainsSets_ = ok ? params.size() : 0;
-            if (ok)
-            {
-                chainMols_ = first.selected;
-            }
-            return chi2;
+            return inParts(nrep);
         }
+        if (batch)
+        {
+            // Each replica its own set, the ones without a set compute the last
+            // set again. The force field has the first set already.
+            std::vector<DeviationTask> dts(nrep);
+            dts[0] = first;
+            std::function<void(size_t)> stage = [&](size_t r)
+            {
+                if (r >= params.size())
+                {
+                    // A replica without a set of parameters computes nothing
+                    forceComp_->setGpuActiveMolecules(r, std::vector<char>(first.selected.size(), 0));
+                }
+                else if (r > 0)
+                {
+                    useParameters(params[std::min(r, params.size() - 1)]);
+                    dts[r].replica = r;
+                    (void) prepareDeviation(msghandler, CalcDev::Compute, ims, &dts[r]);
+                    if (dts[r].skipping)
+                    {
+                        forceComp_->setGpuActiveMolecules(r, dts[r].active);
+                    }
+                }
+            };
+            const auto et = energyTask(first);
+            setupGpuDeviations(first);
+            // Only the deviations if the GPU can compute them
+            bool onlyDeviations = useGpuDeviations(first);
+            if (first.skipping)
+            {
+                forceComp_->setGpuActiveMolecules(0, first.active);
+            }
+            armFailure(true);
+            const bool computed = forceComp_->computeRelaxedEnergiesReplicas(msghandler, sii_->forcefield(), first.selected,
+                                                                             stage, et.separateInductionCorrection, onlyDeviations);
+            armFailure(false);
+            if (computed)
+            {
+                for (auto &dt : dts)
+                {
+                    dt.gpuDeviations = onlyDeviations;
+                    if (dt.skipping && !onlyDeviations)
+                    {
+                        msghandler->fatal("Molecules were skipped, but the GPU could not compute the deviations of the others");
+                    }
+                }
+                for (size_t r = 0; r < params.size(); r++)
+                {
+                    // The deviations from the energies and charges of each set,
+                    // and the parameters of each, for instance for the bounds
+                    useParameters(params[r]);
+                    forceComp_->selectGpuReplica(r);
+                    sii_->resetChiSquared(ims);
+                    chi2.push_back(finishDeviation(msghandler, &dts[r]));
+                    if (components)
+                    {
+                        components->push_back(this->components(ims));
+                    }
+                }
+                // The chains of the replicas need a set for each
+                bool ok = params.size() == nrep;
+                for (size_t r = 0; r < dts.size() && ok; r++)
+                {
+                    ok = chainAllowed(dts[r], nrep);
+                }
+                chainsOk_   = ok;
+                chainsSets_ = ok ? params.size() : 0;
+                if (ok)
+                {
+                    chainMols_ = first.selected;
+                }
+                return chi2;
+            }
+        }
+    }
+    catch (const NonFiniteError &)
+    {
+        armFailure(false);
+        chi2.clear();
+        if (components)
+        {
+            components->resize(ncomponents);
+        }
+        chainsOk_   = false;
+        chainsSets_ = 0;
     }
     // One set at a time
     for (auto p : params)
@@ -738,6 +838,10 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
     }
     // Reset the chi2 in FittingTargets for the given dataset in ims
     sii_->resetChiSquared(ims);
+    // Known from here, also if the evaluation fails, see calcDeviation
+    dt->task    = task;
+    dt->ims     = ims;
+    dt->targets = targets;
 
 
     // Only the parameters that are optimized change, therefore only the
@@ -1215,8 +1319,23 @@ void ACMFitnessComputer::runChains(MsgHandler                                   
             changed[r] = steps[r][s].param;
         }
         gs->chainPropose(s, changed, pd);
-        forceComp_->chainEvaluateGpu(pd, chainMols_);
-        gs->chainFinish(s, changed);
+        // A step whose evaluation fails is rejected for all replicas, since
+        // the GPU does not tell which one failed, see calcDeviation
+        bool        failed = false;
+        std::string why;
+        try
+        {
+            armFailure(true);
+            forceComp_->chainEvaluateGpu(pd, chainMols_);
+        }
+        catch (const NonFiniteError &ex)
+        {
+            failed = true;
+            why    = gmx::formatString("%s, in step %zu of the chain on the GPU", ex.what(), s);
+        }
+        armFailure(false);
+        gs->chainFinish(s, changed, failed);
+        evaluationDone(msghandler, failed, why);
     }
     gs->chainEnd(results);
     forceComp_->chainStatisticsGpu();
@@ -1592,7 +1711,7 @@ double ACMFitnessComputer::finishDeviation(MsgHandler *msghandler, DeviationTask
     // other set kept, therefore their bounds are those kept with their
     // deviations, see MolCacheEntry.
     std::vector<double> molBound;
-    if (dt->gpuDeviations && targets->find(eRMS::BOUNDS) != targets->end())
+    if (!dt->failed && dt->gpuDeviations && targets->find(eRMS::BOUNDS) != targets->end())
     {
         molBound.resize(selected.size(), 0);
         BoundsDevComputer *bdc = nullptr;
@@ -1622,7 +1741,8 @@ double ACMFitnessComputer::finishDeviation(MsgHandler *msghandler, DeviationTask
             }
         }
     }
-    for (size_t d = 0; d < devComputers_.size(); d++)
+    // Nothing of a failed evaluation is used, nor kept, see calcDeviation
+    for (size_t d = 0; d < devComputers_.size() && !dt->failed; d++)
     {
         DevComputer *mydev = devComputers_[d];
         const ScopedTimer timer(devTimers_[d]);
@@ -1772,10 +1892,14 @@ double ACMFitnessComputer::finishDeviation(MsgHandler *msghandler, DeviationTask
             fe->setComputeEnergies(true);
         }
     }
-    checkMultipoles(msghandler, dt);
+    if (!dt->failed)
+    {
+        checkMultipoles(msghandler, dt);
+    }
     // Sum the terms of the chi-squared once we have done calculations
-    // for all the molecules.
-    sii_->sumChiSquared(msghandler, task == CalcDev::Compute, ims);
+    // for all the molecules, the total is infinite if any process failed
+    const bool failed = sii_->sumChiSquared(msghandler, task == CalcDev::Compute, ims, dt->failed);
+    evaluationDone(msghandler, failed, dt->failure);
     auto erms = eRMS::TOT;
     const auto etot = targets->find(erms);
     if (targets->end() == etot)
@@ -1785,9 +1909,13 @@ double ACMFitnessComputer::finishDeviation(MsgHandler *msghandler, DeviationTask
                                           rmsName(erms)));
     }
     numberCalcDevCalled_ += 1;
-    checkChain(msghandler, dt, etot->second.chiSquared());
+    if (!failed)
+    {
+        checkChain(msghandler, dt, etot->second.chiSquared());
+    }
     chainsOk_ = false;
-    chainOk_  = chainAllowed(*dt);
+    // The chain on the GPU starts from an evaluation that did not fail
+    chainOk_  = !failed && chainAllowed(*dt);
     if (chainOk_)
     {
         chainMols_ = dt->selected;
