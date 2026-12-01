@@ -16,11 +16,22 @@ As examples the following files are provided:
 + your_simulation_settings_file.dat: simulation.dat (a file specifying simulation settings)
 + your_force_field_parameter_file.xml  openmm_ff.xml (an example of an OpenMM compatible force field file that can be generated using alexandria gentop)
 
-The final output line should be similar to
+The file openmm_ff.xml was made from the force field
+Inorganic/AlkaliHalides-Walz2018a-WBHAM.xml of the
+[ForceFields repository](https://github.com/AlexandriaChemistry/ForceFields)
+and a file ions.pdb with one of each alkali and halide ion:
 ```
-potential energy = -389092 kJ/mol
+alexandria gentop -ff AlkaliHalides-Walz2018a-WBHAM.xml -f ions.pdb -openmm openmm_ff.xml
 ```
-(some numerical differences may occur).
+The python interface reads the files that the alexandria of the same
+version writes; a file of an older version has to be made again.
+
+The last potential energy in output.txt should be similar to
+```
+Potential energy = -394933 kJ/mol.
+```
+The simulation starts with random velocities, therefore the numbers differ
+between runs.
 
 Proceed at your own risk and modify the scripts to your needs.
 
