@@ -231,8 +231,9 @@ TEST_F(EditFFResultsTest, Remove)
 
 TEST_F(EditFFResultsTest, CombinationRule)
 {
-    // A small force field, since all pairs of types change
-    checkChanges({ { "-cr", "VANDERWAALS:sigma:Arithmetic" } },
+    // A small force field, since all pairs of types change. It has an
+    // arithmetic sigma.
+    checkChanges({ { "-cr", "VANDERWAALS:sigma:Geometric" } },
                  fileManager().getInputFilePath("forcefields/TIP5P.xml"));
 }
 

@@ -268,8 +268,9 @@ static std::string openMMText(const std::string &forceField,
     return openMMText(getForceField(forceField), fileName);
 }
 
-/*! \brief Read SPC/E water, which has Lennard-Jones, point charges and
- * harmonic bonds, for a test that changes it
+/*! \brief Read SPC/E water, which has Lennard-Jones with the combination
+ * rules of OpenMM, point charges and harmonic bonds, for a test that
+ * changes it
  * \param[out] pd The force field
  */
 static void readSPCE(ForceField *pd)
@@ -374,6 +375,7 @@ TEST(OpenMMNonbondedTest, LennardJonesGeometricSigma)
 {
     ForceField pd;
     readSPCE(&pd);
+    pd.findForces(InteractionType::VDW)->addCombinationRule("sigma", "Geometric");
     const auto text = openMMText(&pd, "water.sdf");
     ASSERT_FALSE(text.empty());
     EXPECT_EQ(1u, count(text, "<CustomNonbondedForce energy=\"4*epsilon*((sigma/r)^12 - (sigma/r)^6)\" bondCutoff=\"0\">"));
