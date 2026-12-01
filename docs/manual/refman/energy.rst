@@ -114,7 +114,7 @@ It is good practice :cite:p:`Spoel2006a` to use the particle-mesh Ewald :cite:p:
 .. math:: V_{coul}(r_{ij}) ~=~ V_{coul} \,{\rm erfc}(\alpha r_{ij}) +  V_{coul}\, {\rm erf}(\alpha r_{ij})
    :label: vcoullr
 
-using the fact that the complementary error function {\rm erfc} equal 1 - {\rm erf}. The first term here is the short-range part, that is computed in real space, and the second term is the long-range part that is computed in Fourier (reciprocal) space by moving charges on a regular grid :cite:p:`Essmann1995a`.
+using the fact that the complementary error function :math:`{\rm erfc}` equals :math:`1 - {\rm erf}`. The first term here is the short-range part, that is computed in real space, and the second term is the long-range part that is computed in Fourier (reciprocal) space by moving charges on a regular grid :cite:p:`Essmann1995a`.
 The constant :math:`\alpha` determines how quickly the short-range potential decays to zero, and it can be computed from a user-specified relative error tolerance related to moving charges on a grid. Given the cut-off distance :math:`rc` and an error tolerance :math:`\epsilon`, typically :math:`10^{-4}`, we have
 
 .. math:: \alpha ~=~ \frac{\sqrt{-{\rm ln}\,2\epsilon}}{rc}
@@ -305,7 +305,7 @@ Van Vleet *et al.* described a more accurate formula for the Pauli repulsion :ci
 .. math:: V_{exch} ~=~ A\left(\frac{1}{3}(br)^2 + br + 1\right){\rm exp}^{-br}
    :label: slater_isa
 
-where it can be noted, that no additional parameters are needed for equation~:eq:`slater_isa` compared to the repulsion part in the Tang-Toennies potential (Eqn. :eq:`TT`). In the ACT the Slater-ISA exchange can be combined with the damped dispersion part of the latter potential.
+where it can be noted, that no additional parameters are needed for equation :eq:`slater_isa` compared to the repulsion part in the Tang-Toennies potential (Eqn. :eq:`TT`). In the ACT the Slater-ISA exchange can be combined with the damped dispersion part of the latter potential.
 
 .. index::
    single: Lennard-Jones potential
@@ -412,8 +412,6 @@ The two simplest expressions that have historically been used as combination rul
 .. math:: X_{12} = \sqrt{x_{1} x_{2}}
    :label: cr_geometric
 
-%was used for all three parameters :math:`\epsilon`, :math:`\gamma`, :math:`\sigma` in "geometric" rules. It is also used for :math:`\epsilon` in "arithmetic" rules and for :math:`\sigma` in "Kong-Mason" rules :cite:p:`Kong1973a`.
-
 .. math:: X_{12} = \frac{x_{1}+ x_{2}}{2}
    :label: cr_arithmetic
 
@@ -423,7 +421,7 @@ where :math:`x_1` and :math:`x_2` are the atomic parameters. Both these rules ca
    single: combination rule; Hogervorst
 
 Hogervorst introduced a set of combination rules for 12-6 Lennard-Jones and exp-6, modified Buckingham, potential (Eqn. :eq:`MBH`) :cite:p:`Hogervorst1971a`. He proposed using Eqn. :eq:`cr_hogervorst_epsilon` for :math:`\epsilon` for both potential forms. For the :math:`\sigma` of 12-6 potential (Eqn. :eq:`12_6`), the
-arithmetic mean (Eqn. :eq:`cr_arithmetic`) was used. In the case of the modified Buckingham potential (eqn. :eq:`MBH`), expression~:eq:`cr_sigma5`, which depends on the combined parameters :math:`\epsilon_{1,2}` and :math:`\gamma_{1,2}` was advocated for the :math:`\sigma`, along with arithmetic mean for :math:`\gamma`. 
+arithmetic mean (Eqn. :eq:`cr_arithmetic`) was used. In the case of the modified Buckingham potential (eqn. :eq:`MBH`), expression :eq:`cr_sigma5`, which depends on the combined parameters :math:`\epsilon_{1,2}` and :math:`\gamma_{1,2}` was advocated for the :math:`\sigma`, along with arithmetic mean for :math:`\gamma`. 
 
 .. math:: X_{12} = \frac{2 x_{1} x_{2}}{x_{1} + x_{2}}
    :label: cr_hogervorst_epsilon
@@ -446,7 +444,6 @@ Yang *et al.* :cite:p:`Yang2018_combination` introduced an expression  for the M
    single: combination rule; Mason
 
 The expression for :math:`\gamma`  proposed by Mason :cite:p:`Mason1955a` for the exp-6 potential has the form
-%\red{while used other rels for epsilon, sigma in alexandria}
 
 .. math:: \gamma_{12} = \sqrt{\sigma_1 \sigma_2} \left(\frac{\gamma_1}{2\sigma_1}+  \frac{\gamma_2}{2\sigma_2}\right)
    :label: f10
@@ -780,5 +777,4 @@ The number of exclusions can be selected separately for Coulomb and Van der Waal
 
 In total there are up to seven "atom" parameter types (:math:`\epsilon`, :math:`\sigma`, :math:`\gamma`, :math:`\delta`, :math:`\zeta`, :math:`q_s`,  and :math:`\alpha`) and 7-14 "bond" parameter types (:math:`k^b`, :math:`D^e`, :math:`r^0`, :math:`r^{max}`, :math:`k^{\theta}`, :math:`\theta^0`, :math:`k^{lin}` and :math:`c_{n}`) where :math:`n` is the dihedral term index running from 0 to 6 to determine. 
 All the atomic parameters are taken to be hybridization state dependent (corresponding to, for instance, sp :sup:`1`, sp :sup:`2` and sp :sup:`3` carbon atoms).
-%It is straightforward to add support for other potentials, such as proper dihedrals.
 
