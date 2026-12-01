@@ -77,7 +77,8 @@ std::map<Potential, PotentialProperties> potprops = {
         "select(epsilon*sigma,(((2*epsilon)/(1-(3/(gamma+3)))) * (1.0/(1.0+(r/sigma)^6)) * ((3/(gamma+3))*exp(gamma*(1-(r/sigma)))-1)),0)", "" } },
     { Potential::BUCKINGHAM,
       { "BUCKINGHAM", -1, { "Abh", "bbh", "c6bh" },
-        "Abh*exp(-bbh*r) - c6bh/(r^6)", "" } },
+        // Zero if a parameter is zero, as the function of ACT
+        "select(Abh*bbh*c6bh,Abh*exp(-bbh*r) - c6bh/(r^6),0)", "" } },
     { Potential::TANG_TOENNIES,
       { "TANG_TOENNIES", -1, { "Att", "btt", "c6tt", "c8tt", "c10tt" },
         "0", "" } },
@@ -97,9 +98,11 @@ std::map<Potential, PotentialProperties> potprops = {
     { Potential::COULOMB_POINT, { "COULOMB_POINT", F_COUL_SR, {}, "0", "" } },
     { Potential::COULOMB_SLATER, { "COULOMB_SLATER", -1, {}, "0", "" } },
     { Potential::HARMONIC_BONDS, { "HARMONIC_BONDS", F_BONDS, { "kb", "bondlength", "bondenergy" }, "0", "" } },
+    // Constant beyond its maximum at (2*rmax+bondlength)/3, as the function
+    // of ACT, such that the potential does not go to minus infinity
     { Potential::CUBIC_BONDS,
       { "CUBIC_BONDS", F_CUBICBONDS, { "bondlength", "rmax", "kb", "De" },
-        "(kb*(r-bondlength)^2 * (rmax-r) - D_e)*step(2*rmax+bondlength-3*r) + step(3*r-2*rmax-bondlength)*(-D_e - (4*kb/27)*(bondlength-rmax)^2)", ""} },
+        "(kb*(rc-bondlength)^2*(rmax-rc)-De);rc=min(r,(2*rmax+bondlength)/3)", ""} },
     { Potential::HARMONIC_ANGLES, { "HARMONIC_ANGLES", F_ANGLES, { "kt", "angle" }, "0", "" } },
     { Potential::MORSE_BONDS,
       { "MORSE_BONDS", F_MORSE, { "beta", "De", "D0", "bondlength" },
