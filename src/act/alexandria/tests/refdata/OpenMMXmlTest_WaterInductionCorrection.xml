@@ -59,13 +59,12 @@
     <Atom type="ow_1" sigma="0" epsilon="0"/>
     <Atom type="ow_s_1" sigma="0" epsilon="0"/>
   </NonbondedForce>
-  <CustomNonbondedForce bondCutoff="2" energy="(Ab-Aa)*exp(-b*r)">
+  <CustomNonbondedForce bondCutoff="2" energy="(Ab-Aa)*exp(-b*r); b=0.5*(bdexp1+bdexp2); Aa=sqrt(a1dexp1*a1dexp2); Ab=sqrt(a2dexp1*a2dexp2)">
     <GlobalParameter name="pot-MACDANIEL_SCHMIDT" defaultValue="1"/>
     <GlobalParameter name="nexcl" defaultValue="2"/>
     <GlobalParameter name="cr-a1dexp_Geometric" defaultValue="1"/>
     <GlobalParameter name="cr-a2dexp_Geometric" defaultValue="1"/>
     <GlobalParameter name="cr-bdexp_Arithmetic" defaultValue="1"/>
-    <GlobalParameter name="prefactor-b=0.5*(bdexp1+bdexp2); Aa=sqrt(a1dexp1*a1dexp2); Ab=sqrt(a2dexp1*a2dexp2)" defaultValue="1"/>
     <PerParticleParameter name="a1dexp"/>
     <PerParticleParameter name="a2dexp"/>
     <PerParticleParameter name="bdexp"/>

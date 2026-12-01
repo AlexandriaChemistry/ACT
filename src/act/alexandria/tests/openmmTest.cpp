@@ -237,12 +237,15 @@ TEST_F(OpenMMXmlTest, WaterCrossBondAngles)
 }
 
 /*! \brief Write the OpenMM force field file of a compound
- * \param[in] forceField The name of the force field
- * \param[in] fileName   The file with the compound in the test data
+ * \param[in] ff       The force field
+ * \param[in] fileName The file with the compound in the test data
+ * \param[in] ntrain   The number of training data a parameter needs to
+ *                     be written
  * \return the text of the file, empty if it could not be written
  */
 static std::string openMMText(ForceField        *ff,
-                              const std::string &fileName)
+                              const std::string &fileName,
+                              int                ntrain = 1)
 {
     MsgHandler msghandler;
     msghandler.setPrintLevel(ACTStatus::Fatal);
@@ -253,7 +256,7 @@ static std::string openMMText(ForceField        *ff,
     EXPECT_TRUE(msghandler.ok());
     gmx::test::TestFileManager tfm;
     const auto tmpFile = tfm.getTemporaryFilePath("xml");
-    writeOpenMM(&msghandler, tmpFile, ff, mps, 0.1, 1, true);
+    writeOpenMM(&msghandler, tmpFile, ff, mps, 0.1, ntrain, true);
     EXPECT_TRUE(msghandler.ok());
     const std::ifstream xml(tmpFile);
     std::stringstream text;
@@ -261,7 +264,11 @@ static std::string openMMText(ForceField        *ff,
     return text.str();
 }
 
-//! \copydoc openMMText(ForceField *, const std::string &)
+/*! \brief Write the OpenMM force field file of a compound
+ * \param[in] forceField The name of a force field of the test data
+ * \param[in] fileName   The file with the compound in the test data
+ * \return the text of the file, empty if it could not be written
+ */
 static std::string openMMText(const std::string &forceField,
                               const std::string &fileName)
 {
@@ -475,6 +482,36 @@ TEST(OpenMMDihedralTest, NoImproperDihedrals)
 TEST_F(OpenMMXmlTest, WaterInductionCorrection)
 {
     testOpenMM("ACS-pol", "water_dimer.pdb", true);
+}
+
+// Test: The masses do not depend on the precision of ACT: the mass of a
+// shell, 0.1 by default, is exactly that, since OpenMM subtracts the mass
+// that the user gives for the shells from the atom or virtual site of the
+// shell, and a virtual site must have no mass left.
+TEST(OpenMMMassTest, ShellOfVirtualSite)
+{
+    const auto text = openMMText("BK3", "water.sdf");
+    ASSERT_FALSE(text.empty());
+    EXPECT_EQ(1u, count(text, "<Type name=\"v3bw_1\" class=\"v3bw\" mass=\"0\"/>"));
+    EXPECT_EQ(1u, count(text, "<Type name=\"v3bw_s_1\" class=\"v3bw_s\" mass=\"0.1\"/>"));
+    EXPECT_EQ(2u, count(text, "class=\"hw_s\" mass=\"0.1\"/>"));
+    EXPECT_EQ(2u, count(text, "element=\"H\" mass=\"0.907947\"/>"));
+}
+
+// Test: The force of the induction correction has its whole energy
+// expression, with the definitions of the names in it, since OpenMM uses
+// this force as it is in the file. Without them OpenMM stops.
+TEST(OpenMMNonbondedTest, InductionCorrectionExpression)
+{
+    // The parameters of this force field are not trained
+    const auto text = openMMText(getForceField("ACS-pol"), "water_dimer.pdb", 0);
+    ASSERT_FALSE(text.empty());
+    EXPECT_EQ(1u, count(text, " energy=\"(Ab-Aa)*exp(-b*r); b=0.5*(bdexp1+bdexp2); "
+                        "Aa=sqrt(a1dexp1*a1dexp2); Ab=sqrt(a2dexp1*a2dexp2)\""));
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-MACDANIEL_SCHMIDT\" defaultValue=\"1\"/>"));
+    // One prefactor, that of the Van der Waals force, which the python
+    // interface adds to its expression
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"prefactor-"));
 }
 
 // Test: VSITE1 on the polarizable sodium
