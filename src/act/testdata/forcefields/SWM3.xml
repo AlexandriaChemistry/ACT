@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <!DOCTYPE alexandria_chemistry.dtd PUBLIC "alexandria_chemistry.dtd" "alexandria_chemistry.dtd">
 <alexandria_chemistry>
-  <version checksum="3cccdcefea640ce2244eb26380153ec8" timestamp="2025-09-29 15:30:46"/>
+  <version checksum="b5ada3d567f1529b9e5a08f27f9edd62" timestamp="2026-12-01 15:37:04"/>
   <particletypes>
     <particletype identifier="hw" type="Atom" description="hydrogen">
       <option key="acmtype" value="ho_z"/>
@@ -55,7 +55,7 @@
   <interaction type="VANDERWAALS" function="LJ12_6" canswap="true">
     <option key="nexcl" value="2"/>
     <combinationrule parameter="epsilon" rule="Geometric"/>
-    <combinationrule parameter="sigma" rule="Geometric"/>
+    <combinationrule parameter="sigma" rule="Arithmetic"/>
     <parameterlist identifier="ho">
       <parameter type="epsilon" unit="kJ/mol" value="0.0" uncertainty="0" minimum="0" maximum="0" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="sigma" unit="nm" value="0.1" uncertainty="0" minimum="0" maximum="0.1" ntrain="0" mutability="Fixed" nonnegative="yes"/>

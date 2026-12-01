@@ -36,6 +36,11 @@
   <HarmonicBondForce>
     <Bond class1="hw_b" class2="ow_b" k="479400.5112057" length="0.09618614386767"/>
   </HarmonicBondForce>
+  <CustomBondForce energy="bondenergy">
+    <GlobalParameter name="pot-HARMONIC_BONDS_ENERGY" defaultValue="1"/>
+    <PerBondParameter name="bondenergy"/>
+    <Bond class1="hw_b" class2="ow_b" bondenergy="-487.3162067128"/>
+  </CustomBondForce>
   <HarmonicAngleForce energy="0">
     <Angle class1="hw_b" class2="ow_b" class3="hw_b" k="417.3907929471" angle="1.820270265578"/>
   </HarmonicAngleForce>

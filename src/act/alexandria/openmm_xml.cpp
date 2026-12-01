@@ -332,6 +332,11 @@ private:
     std::map<std::string, std::string> residueNames_;
     //! Mapping from InteractionType to xml branch
     std::map<InteractionType, xmlNodePtr> xmlMap_;
+    /*! The force with the constants of the harmonic bonds (bondenergy),
+     * which the HarmonicBondForce of OpenMM does not have. Only made if a
+     * bond has such a constant.
+     */
+    xmlNodePtr                            bondEnergyPtr_ = nullptr;
     //! The OpenMM class of each OpenMM atom type
     std::map<std::string, std::string>    typeClass_;
     /*! The classes of the angles with an energy expression that are not
@@ -766,6 +771,21 @@ void OpenMMWriter::removeEmptyImpropers(const ForceField *pd)
     }
 }
 
+/*! \brief Whether the parameters of Lennard-Jones are combined as the
+ * NonbondedForce of OpenMM does, which has no other rules
+ * \param[in] fs The Van der Waals interactions
+ * \return true for an arithmetic sigma and a geometric epsilon
+ */
+static bool openMMCombinationRules(const ForceFieldParameterList &fs)
+{
+    const auto  pnames  = potentialToParameterName(Potential::LJ12_6);
+    const auto &rules   = fs.combinationRules();
+    const auto  sigma   = rules.find(pnames[lj12_6SIGMA]);
+    const auto  epsilon = rules.find(pnames[lj12_6EPSILON]);
+    return (rules.end() != sigma   && CombRule::Arithmetic == sigma->second.rule() &&
+            rules.end() != epsilon && CombRule::Geometric  == epsilon->second.rule());
+}
+
 //! \brief Add global parameter
 static void add_global(xmlNodePtr ptr,
                        const std::string &name,
@@ -930,28 +950,15 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
     auto coulombPotential = pd->potential(InteractionType::ELECTROSTATICS);
 
     xmlNodePtr customNBPtr = nullptr;
-    // Custom non-bonded force is needed if we do not use LJ and Point charges.
-    if (fs.potential() == Potential::LJ12_6 && coulombPotential == Potential::COULOMB_POINT)
+    // The NonbondedForce of OpenMM alone will do for Lennard-Jones and point
+    // charges with its own combination rules. For all else a custom
+    // non-bonded force is needed, also for Lennard-Jones with other
+    // combination rules, see
+    // https://github.com/AlexandriaChemistry/ACT/issues/714
+    if (fs.potential() == Potential::LJ12_6 && coulombPotential == Potential::COULOMB_POINT &&
+        openMMCombinationRules(fs))
     {
-        // Need to check the combination rules somewhere
-        auto cr = fs.combinationRules();
-        std::map<std::string, std::string> cr_expect = {
-            { "epsilon", "Geometric" }, { "sigma", "Arithmetic" }
-        };
-        for(const auto &cr_e : cr_expect)
-        {
-            const auto ccrr = cr.find(cr_e.first);
-            if (ccrr == cr.end())
-            {
-                msghandler->msg(ACTStatus::Warning,
-                                gmx::formatString("No combination rule for %s", cr_e.first.c_str()));
-            }
-            else if (combinationRuleName(ccrr->second.rule()) != cr_e.second)
-            {
-                msghandler->msg(ACTStatus::Warning,
-                                gmx::formatString("Combination rule %s is not supported by OpenMM for %s (use %s)", combinationRuleName(ccrr->second.rule()).c_str(), cr_e.first.c_str(), cr_e.second.c_str()));
-            }
-        }
+        msghandler->msg(ACTStatus::Debug, "Lennard-Jones and point charges with the combination rules of OpenMM: using its NonbondedForce.");
     }
     else
     {
@@ -1085,6 +1092,19 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
                     }
                 }
                 break;		
+            case Potential::LJ8_6:
+                // The sigma of this potential is the position of its
+                // minimum, which scaleSigma converts
+                sigma   = param[pnames[lj8_6SIGMA]].internalValue();
+                epsilon = param[pnames[lj8_6EPSILON]].internalValue();
+                for(size_t j = 0; j < param.size(); j++)
+                {
+                    if (Mutability::Dependent != param[pnames[j]].mutability())
+                    {
+                        add_xml_double(nbParamPtr, pnames[j], param[pnames[j]].internalValue());
+                    }
+                }
+                break;
             case Potential::LJ12_6:
                 sigma   = param[pnames[lj12_6SIGMA]].internalValue();
                 epsilon = param[pnames[lj12_6EPSILON]].internalValue();
@@ -1124,15 +1144,13 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
                 }
                 break;
             default:
-                gmx_fatal(FARGS, "Unknown non-bonded force type %s\n", 
+                gmx_fatal(FARGS, "The Van der Waals potential %s is not supported for OpenMM\n",
                           potentialToString(fs.potential()).c_str());
             }
             if (nullptr != customNBPtr)
             {
-                if (aType->hasParameter(zetaName))
-                {
-                    add_xml_double(nbParamPtr, "zeta", aType->zeta());
-                }
+                // Each particle needs a value, zero is a point charge
+                add_xml_double(nbParamPtr, "zeta", aType->hasParameter(zetaName) ? aType->zeta() : 0.0);
                 // Normal Lennard Jones is always needed
                 {
                     auto ljchild = add_xml_child(ljPtr, exml_names(xmlEntryOpenMM::ATOM_RES));
@@ -1404,6 +1422,24 @@ void OpenMMWriter::addTopologyEntries(MsgHandler                                
                         const std::vector<const char *> omm_bonds = { "k", "length", nullptr };
                         addXmlBond(xmlMap_[fs.first], xmlEntryOpenMM::BOND_RES,
                                    atoms, omm_bonds, entry->params());
+                        if (entry->params()[bondENERGY] != 0)
+                        {
+                            // The HarmonicBondForce of OpenMM, which is
+                            // needed for constraints, has no constant,
+                            // hence a second force for the constants.
+                            if (nullptr == bondEnergyPtr_)
+                            {
+                                bondEnergyPtr_ = xmlNewNode(nullptr, BAD_CAST exml_names(xmlEntryOpenMM::CUSTOMBONDFORCE));
+                                xmlAddNextSibling(xmlMap_[fs.first], bondEnergyPtr_);
+                                add_xml_char(bondEnergyPtr_, "energy", pname[bondENERGY]);
+                                add_global(bondEnergyPtr_, "pot-HARMONIC_BONDS_ENERGY", 1);
+                                auto perBond = add_xml_child(bondEnergyPtr_, exml_names(xmlEntryOpenMM::PERBONDPARAMETER));
+                                add_xml_char(perBond, exml_names(xmlEntryOpenMM::NAME), pname[bondENERGY]);
+                            }
+                            const std::vector<const char *> omm_energy = { nullptr, nullptr, pname[bondENERGY] };
+                            addXmlBond(bondEnergyPtr_, xmlEntryOpenMM::BOND_RES,
+                                       atoms, omm_energy, entry->params());
+                        }
                     }
                     break;
                 case Potential::CUBIC_BONDS:

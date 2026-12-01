@@ -241,12 +241,11 @@ TEST_F(OpenMMXmlTest, WaterCrossBondAngles)
  * \param[in] fileName   The file with the compound in the test data
  * \return the text of the file, empty if it could not be written
  */
-static std::string openMMText(const std::string &forceField,
+static std::string openMMText(ForceField        *ff,
                               const std::string &fileName)
 {
     MsgHandler msghandler;
     msghandler.setPrintLevel(ACTStatus::Fatal);
-    auto          ff = getForceField(forceField);
     ForceComputer fcomp(1e-7, 25, 1.0);
     std::vector<ACTMol> mps;
     const auto dataName = gmx::test::TestFileManager::getInputFilePath("molecules/" + fileName);
@@ -260,6 +259,23 @@ static std::string openMMText(const std::string &forceField,
     std::stringstream text;
     text << xml.rdbuf();
     return text.str();
+}
+
+//! \copydoc openMMText(ForceField *, const std::string &)
+static std::string openMMText(const std::string &forceField,
+                              const std::string &fileName)
+{
+    return openMMText(getForceField(forceField), fileName);
+}
+
+/*! \brief Read SPC/E water, which has Lennard-Jones with the combination
+ * rules of OpenMM, point charges and harmonic bonds, for a test that
+ * changes it
+ * \param[out] pd The force field
+ */
+static void readSPCE(ForceField *pd)
+{
+    readForceField(gmx::test::TestFileManager::getInputFilePath("forcefields/SPCE.xml"), pd);
 }
 
 //! \return how often a text is found in another text
@@ -350,6 +366,68 @@ TEST(OpenMMAngleForceTest, NoAngles)
     EXPECT_EQ(1u, count(text, "<HarmonicAngleForce"));
     EXPECT_EQ(0u, count(text, "CustomAngleForce"));
     EXPECT_EQ(0u, count(text, "<Script>"));
+}
+
+// Test: Lennard-Jones and point charges with a geometric sigma need a
+// custom force, since the NonbondedForce of OpenMM has an arithmetic one,
+// see https://github.com/AlexandriaChemistry/ACT/issues/714
+TEST(OpenMMNonbondedTest, LennardJonesGeometricSigma)
+{
+    ForceField pd;
+    readSPCE(&pd);
+    pd.findForces(InteractionType::VDW)->addCombinationRule("sigma", "Geometric");
+    const auto text = openMMText(&pd, "water.sdf");
+    ASSERT_FALSE(text.empty());
+    EXPECT_EQ(1u, count(text, "<CustomNonbondedForce energy=\"4*epsilon*((sigma/r)^12 - (sigma/r)^6)\" bondCutoff=\"0\">"));
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-LJ12_6\" defaultValue=\"1\"/>"));
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-COULOMB_POINT\" defaultValue=\"1\"/>"));
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"cr-sigma_Geometric\" defaultValue=\"1\"/>"));
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"cr-epsilon_Geometric\" defaultValue=\"1\"/>"));
+    // The oxygen and both hydrogens have all the parameters of the custom force
+    EXPECT_EQ(3u, count(text, "\" zeta=\"0\"/>"));
+    // For the reciprocal space part of PME
+    EXPECT_EQ(1u, count(text, "<NonbondedForce "));
+}
+
+// Test: With an arithmetic sigma and a geometric epsilon the
+// NonbondedForce of OpenMM computes Lennard-Jones and point charges
+TEST(OpenMMNonbondedTest, LennardJonesOpenMMRules)
+{
+    ForceField pd;
+    readSPCE(&pd);
+    pd.findForces(InteractionType::VDW)->addCombinationRule("sigma", "Arithmetic");
+    const auto text = openMMText(&pd, "water.sdf");
+    ASSERT_FALSE(text.empty());
+    EXPECT_EQ(0u, count(text, "CustomNonbondedForce"));
+    EXPECT_EQ(1u, count(text, "<NonbondedForce "));
+    // Not with another rule for epsilon
+    pd.findForces(InteractionType::VDW)->addCombinationRule("epsilon", "HogervorstEpsilon");
+    EXPECT_EQ(1u, count(openMMText(&pd, "water.sdf"), "<CustomNonbondedForce "));
+}
+
+// Test: The constant of a harmonic bond, which the HarmonicBondForce of
+// OpenMM does not have, is in a force of its own
+TEST(OpenMMBondTest, HarmonicBondEnergy)
+{
+    ForceField pd;
+    readSPCE(&pd);
+    const std::string constant("<CustomBondForce energy=\"bondenergy\">");
+    // No such force without constants
+    auto text = openMMText(&pd, "water.sdf");
+    ASSERT_FALSE(text.empty());
+    EXPECT_EQ(0u, count(text, "CustomBondForce"));
+    EXPECT_EQ(1u, count(text, "<HarmonicBondForce>"));
+
+    pd.findForces(InteractionType::BONDS)->findParameterType(Identifier(InteractionType::BONDS, "h_b~o3_b", CanSwap::Yes), "bondenergy")->forceSetValue(-350);
+    text = openMMText(&pd, "water.sdf");
+    ASSERT_FALSE(text.empty());
+    EXPECT_EQ(1u, count(text, constant));
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-HARMONIC_BONDS_ENERGY\" defaultValue=\"1\"/>"));
+    EXPECT_EQ(1u, count(text, "<PerBondParameter name=\"bondenergy\"/>"));
+    EXPECT_EQ(1u, count(text, " bondenergy=\"-350\"/>"));
+    // The harmonic bond itself is as before
+    EXPECT_EQ(1u, count(text, "<HarmonicBondForce>"));
+    EXPECT_EQ(1u, count(text, " k=\"450000\" length=\"0.1\"/>"));
 }
 
 // Test: A proper dihedral has the periodicity, the phase and the force
