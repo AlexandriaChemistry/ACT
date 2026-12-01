@@ -26,6 +26,22 @@
     <Angle class1="h_b" class2="o3_b" class3="h_b" k="400" angle="1.910611932158"/>
   </HarmonicAngleForce>
   <RBTorsionForce energy="0"/>
+  <CustomNonbondedForce energy="4*epsilon*((sigma/r)^12 - (sigma/r)^6)" bondCutoff="0">
+    <GlobalParameter name="pot-LJ12_6" defaultValue="1"/>
+    <GlobalParameter name="pot-COULOMB_POINT" defaultValue="1"/>
+    <GlobalParameter name="cr-epsilon_Geometric" defaultValue="1"/>
+    <GlobalParameter name="cr-sigma_Geometric" defaultValue="1"/>
+    <GlobalParameter name="nexcl" defaultValue="2"/>
+    <GlobalParameter name="prefactor-" defaultValue="1"/>
+    <UseAttributeFromResidue name="charge"/>
+    <PerParticleParameter name="sigma"/>
+    <PerParticleParameter name="epsilon"/>
+    <PerParticleParameter name="charge"/>
+    <PerParticleParameter name="zeta"/>
+    <Atom type="hw_1" sigma="0.225" epsilon="0" zeta="0"/>
+    <Atom type="hw_2" sigma="0.225" epsilon="0" zeta="0"/>
+    <Atom type="ow_1" sigma="0.3165558" epsilon="0.65017032" zeta="0"/>
+  </CustomNonbondedForce>
   <NonbondedForce coulomb14scale="1" lj14scale="1">
     <UseAttributeFromResidue name="charge"/>
     <Atom type="hw_1" sigma="0.225" epsilon="0"/>
