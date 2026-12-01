@@ -278,8 +278,11 @@ struct LJ14_7
         S invgr7    = 1.0/(p[2] + rstar6*rstar);
         e[0]  += repfac*gamma1*invgr7;
         e[1]  += -2.0*repfac;
-        // Since epsilon*delta1^7/deltars^8 = repfac/deltars
-        S f147      = 7.0*repfac*(gamma1*rstar6*deltars*invgr7*invgr7 + gamma1*invgr7 - 2.0)*p[0]*invdrs;
+        // Since epsilon*delta1^7/deltars^8 = repfac/deltars. The factor
+        // rstar6*invgr7 is written as 1/(rstar + gamma/rstar6), which does
+        // not overflow for a tiny sigma, see lj14_7One in forces_simd.cpp.
+        S rstar6gr7 = 1.0/(rstar + p[2]*(1.0/rstar6));
+        S f147      = 7.0*repfac*(gamma1*rstar6gr7*deltars*invgr7 + gamma1*invgr7 - 2.0)*p[0]*invdrs;
         *fscal = f147*rinv;
     }
 };
