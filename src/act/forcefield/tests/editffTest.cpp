@@ -470,6 +470,54 @@ TEST_F(EditFFTest, ParticleChargeBounds)
     expectRange(particleCharge(pd, "Be2+"), 1, particleCharge(ref, "Be2+").value(), 3);
 }
 
+// Test: A fixed parameter of an interaction becomes Bounded again without
+// -force, its value does not change (issue 1713)
+TEST_F(EditFFTest, FixedToBoundedWithoutForce)
+{
+    const auto ref   = read(input_);
+    const auto fixed = run(input_, { { "-p", "chi" }, { "-a", "h_z" }, { "-mut", "Fixed" } }, "fixed.xml");
+    EXPECT_EQ(Mutability::Fixed, chiMutability(read(fixed), "h_z"));
+    const auto pd = read(run(fixed, { { "-p", "chi" }, { "-a", "h_z" }, { "-mut", "Bounded" } }, "bounded.xml"));
+    EXPECT_EQ(Mutability::Bounded, chiMutability(pd, "h_z"));
+    EXPECT_DOUBLE_EQ(acm(ref, "h_z", "chi").value(), acm(pd, "h_z", "chi").value());
+}
+
+// Test: The same for the fixed charge of a particle type
+TEST_F(EditFFTest, ParticleFixedToBoundedWithoutForce)
+{
+    const auto ref = read(input_);
+    ASSERT_EQ(Mutability::Fixed, particleCharge(ref, "Be2+").mutability());
+    const auto pd = read(run(input_, { { "-p", "charge" }, { "-a", "Be2+" }, { "-mut", "Bounded" } }));
+    EXPECT_EQ(Mutability::Bounded, particleCharge(pd, "Be2+").mutability());
+    EXPECT_DOUBLE_EQ(particleCharge(ref, "Be2+").value(), particleCharge(pd, "Be2+").value());
+    EXPECT_EQ(Mutability::Fixed, particleCharge(pd, "Mg2+").mutability());
+}
+
+// Test: The value of a fixed parameter is not changed without -force, then
+// nothing changes and no file is written
+TEST_F(EditFFTest, FixedValueNeedsForce)
+{
+    const auto fixed  = run(input_, { { "-p", "chi" }, { "-a", "h_z" }, { "-mut", "Fixed" } }, "fixed.xml");
+    const auto output = run(fixed, { { "-p", "chi" }, { "-a", "h_z" }, { "-val", "3.9" } }, "unchanged.xml");
+    EXPECT_FALSE(std::filesystem::exists(output));
+    // The same for scaling the fixed charge of a particle type
+    const auto scaled = run(input_, { { "-p", "charge" }, { "-a", "Be2+" }, { "-scale", "0.5" } }, "scaled.xml");
+    EXPECT_FALSE(std::filesystem::exists(scaled));
+}
+
+// Test: A fixed parameter that becomes Bounded in the same run gets the new
+// value without -force
+TEST_F(EditFFTest, FixedToBoundedWithValue)
+{
+    const auto fixed = run(input_, { { "-p", "chi" }, { "-a", "h_z" }, { "-mut", "Fixed" } }, "fixed.xml");
+    auto pd = read(run(fixed, { { "-p", "chi" }, { "-a", "h_z" }, { "-mut", "Bounded" }, { "-val", "3.9" } }, "bounded.xml"));
+    EXPECT_EQ(Mutability::Bounded, chiMutability(pd, "h_z"));
+    expectRange(acm(pd, "h_z", "chi"), 2.8, 3.9, 4.375);
+    pd = read(run(input_, { { "-p", "charge" }, { "-a", "Be2+" }, { "-mut", "Bounded" }, { "-val", "1.5" } }));
+    EXPECT_EQ(Mutability::Bounded, particleCharge(pd, "Be2+").mutability());
+    expectRealEq(1.5, particleCharge(pd, "Be2+").value());
+}
+
 // Test: A new value of one parameter of one identifier, the others do not change
 TEST_F(EditFFTest, Value)
 {
