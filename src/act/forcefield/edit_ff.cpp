@@ -75,6 +75,51 @@
 namespace alexandria
 {
 
+/*! \brief The mutability that -mut asks for
+ * \param[in] mutability The name of the mutability
+ * \return The mutability
+ * \throws gmx::InvalidInputError if the name is not known
+ */
+static Mutability requestedMutability(const std::string &mutability)
+{
+    Mutability mut = Mutability::Fixed;
+    if (!nameToMutability(mutability, &mut))
+    {
+        GMX_THROW(gmx::InvalidInputError(gmx::formatString("Unknown mutability '%s'", mutability.c_str()).c_str()));
+    }
+    return mut;
+}
+
+/*! \brief Whether a parameter may be changed as asked without -force
+ *
+ * The limits and the mutability of a parameter can always be changed, they
+ * do not change its value. A new value, given or scaled, needs a parameter
+ * that is mutable, after the change of the mutability that is asked for in
+ * the same run, or -force.
+ * \param[in] pp         The parameter
+ * \param[in] bSetVal    Whether a value is given
+ * \param[in] bScale     Whether the value is scaled
+ * \param[in] bSetMut    Whether a mutability is given
+ * \param[in] mutability The mutability that is given
+ * \return Whether the parameter may be changed
+ */
+static bool mayChange(const ForceFieldParameter &pp,
+                      bool bSetVal, bool bScale,
+                      bool bSetMut, const std::string &mutability)
+{
+    if (!(bSetVal || bScale))
+    {
+        return true;
+    }
+    if (!bSetMut)
+    {
+        return pp.isMutable();
+    }
+    ForceFieldParameter changed(pp);
+    changed.setMutability(requestedMutability(mutability));
+    return changed.isMutable();
+}
+
 //! \brief Set parameter limits
 static void setMinMaxMut(FILE *fp,
                          ForceFieldParameter *pp,
@@ -87,6 +132,16 @@ static void setMinMaxMut(FILE *fp,
                          const std::string &particleId,
                          bool bLimits, double factor)
 {
+    // The mutability first, such that a parameter that becomes mutable
+    // gets the new value as well
+    if (bSetMut)
+    {
+        pp->setMutability(requestedMutability(mutability));
+        if (fp)
+        {
+            fprintf(fp, "Mutability set to %s for %s\n", mutability.c_str(), particleId.c_str());
+        }
+    }
     if (bSetVal && bSetMin)
     {
         GMX_RELEASE_ASSERT(pmin <= pval, "Please choose value to be at least the minimum");
@@ -169,15 +224,6 @@ static void setMinMaxMut(FILE *fp,
             fprintf(fp, "Value set to %g %s\n", pval, particleId.c_str());
         }
     }
-    if (bSetMut)
-    {
-        Mutability mut;
-        if (!nameToMutability(mutability, &mut))
-        {
-            GMX_THROW(gmx::InvalidInputError(gmx::formatString("Unknown mutability '%s'", mutability.c_str()).c_str()));
-        }
-        pp->setMutability(mut);
-    }
     if (stretch)
     {
         double range = std::fabs(pp->maximum()-pp->minimum());
@@ -222,7 +268,10 @@ static void setMinMaxMut(FILE *fp,
     }
 }
 
-//! \brief Change parameters for one particle
+/*! \brief Change parameters for one particle
+ * \param[out] skipped Incremented if the parameter is not changed, since
+ *                     its value cannot be changed without -force, see mayChange
+ */
 static void modifyParticle(const std::string &paramType,
                            ParticleType      *particle,
                            bool bSetMin, double pmin,
@@ -231,18 +280,18 @@ static void modifyParticle(const std::string &paramType,
                            bool bSetMut, const std::string &mutability,
                            bool bScale,  double scale,
                            bool force,   bool stretch,
-                           bool bLimit,  double factor)
+                           bool bLimit,  double factor,
+                           int *skipped)
 {
     // Check particletypes instead
     if (particle->hasParameter(paramType))
     {
         auto ff = particle->parameter(paramType);
-        // Allow min/max/stretch/limits changes even for Fixed parameters when
-        // no value or scale change is requested, since setMinimum/setMaximum
-        // are independent of mutability.
-        bool hasValueOrScaleChange = bSetVal || bScale;
-        bool hasLimitChange        = bSetMin || bSetMax || stretch || bLimit;
-        if (force || ff->isMutable() || (hasLimitChange && !hasValueOrScaleChange))
+        if (!force && !mayChange(*ff, bSetVal, bScale, bSetMut, mutability))
+        {
+            *skipped += 1;
+        }
+        else
         {
             const std::string particleId = 
                       gmx::formatString("%s - %s",
@@ -263,7 +312,10 @@ static void modifyParticle(const std::string &paramType,
     }
 }
 
-//! \brief Modify parameters for one interaction
+/*! \brief Modify parameters for one interaction
+ * \param[out] skipped Incremented for each parameter that is not changed,
+ *                     since its value cannot be changed without -force, see mayChange
+ */
 static void modifyInteraction(ForceField *pd,
                               InteractionType itype,
                               const std::string &paramType,
@@ -274,7 +326,8 @@ static void modifyInteraction(ForceField *pd,
                               bool bSetMut, const std::string &mutability,
                               bool bScale,  double scale,
                               bool force,   bool stretch,
-                              bool bLimit,  double factor)
+                              bool bLimit,  double factor,
+                              int *skipped)
 {
     auto fs = pd->findForces(itype)->parameters();
     for(auto &ffs : *fs)
@@ -285,9 +338,13 @@ static void modifyInteraction(ForceField *pd,
             {
                 if (pp.first == paramType)
                 {
-                    if (force || pp.second.isMutable())
+                    if (!force && !mayChange(pp.second, bSetVal, bScale, bSetMut, mutability))
                     {
-                        const std::string myId = 
+                        *skipped += 1;
+                    }
+                    else
+                    {
+                        const std::string myId =
                                   gmx::formatString("%s - %s - %s",
                                                     pId.id().c_str(),
                                                     paramType.c_str(),
@@ -444,6 +501,13 @@ static void modifyForceField(ForceField *pd,
         printf("Empty parameter type. Nothing to modify.\n");
         return;
     }
+    if (bSetMut)
+    {
+        // An unknown name is an error also if no parameter matches
+        requestedMutability(mutability);
+    }
+    // Parameters of which the value cannot be changed without -force
+    int skipped = 0;
     InteractionType itype;
     if (pd->typeToInteractionType(paramType, &itype))
     {
@@ -464,7 +528,7 @@ static void modifyForceField(ForceField *pd,
                                       bSetMut, mutability,
                                       bScale,  scale,
                                       force,   stretch,
-                                      bLimit,  factor);
+                                      bLimit,  factor, &skipped);
                 }
             }
         }
@@ -498,9 +562,14 @@ static void modifyForceField(ForceField *pd,
                                bSetMut, mutability,
                                bScale,  scale,
                                force,   stretch,
-                               bLimit,  factor);
+                               bLimit,  factor, &skipped);
             }
         }
+    }
+    if (skipped > 0)
+    {
+        printf("Skipped %d parameter(s) of type %s that are not mutable: changing their value needs -force, or -mut Bounded.\n",
+               skipped, paramType.c_str());
     }
 }
 
@@ -1229,7 +1298,7 @@ int runEditFF(MsgHandler *msghandler, const EditFFOptions &options)
     {
         if (!changed && !forceWrite && !options.sign)
         {
-            printf("No changes to forcefield structure, not writing a new file.");
+            printf("No changes to forcefield structure, not writing a new file.\n");
         }
         else
         {
@@ -1363,11 +1432,11 @@ int edit_ff(int argc, char*argv[])
         { "-nonneg", FALSE, etENUM, {nonneg},
           "Set (yes) or clear (no) the attribute nonnegative of the parameters given with -p and -a, which prevents setting a negative minimum. Parameters of particle types other than the charge are always non-negative." },
         { "-mut",    FALSE, etSTR,  {&mutability},
-          "Set the mutability for the given parameters to the value. The following values are supported: Fixed, Bounded" },
+          "Set the mutability for the given parameters to the value, also of parameters that are not mutable. The following values are supported: Fixed, Bounded. A parameter that becomes Bounded can get a new value (-val, -scale) in the same run." },
         { "-del",    FALSE, etBOOL,  {&remove},
           "Together with the -a flag, will remove all interactions containing this particle" },
         { "-force",  FALSE, etBOOL, {&force},
-          "Will change also non-mutable parameters. Use with care!" },
+          "Will change also the values (-val, -scale) of parameters that are not mutable, which are skipped otherwise. Their bounds and mutability can be changed without it. Use with care!" },
         { "-stretch", FALSE, etBOOL, {&stretch},
           "Will automatically stretch boundaries for individual parameters" },
         { "-limits",  FALSE, etREAL, {&limits},
