@@ -121,4 +121,5 @@ jobs:
         run: |
           source ${{ github.workspace }}/../tools/bin/ACTRC
           cd ${{ github.workspace }}/ACT-utilities/src/tests
-          ACT_REQUIRE_OPENMM=1 ACT_TESTDATA=${{ github.workspace }}/src/act/testdata ACT_ALEXANDRIA=${{ github.workspace }}/build/bin/alexandria_d python -m unittest -v test_act_openmm
+          # All tests of the interface that ACT-utilities has
+          ACT_REQUIRE_OPENMM=1 ACT_TESTDATA=${{ github.workspace }}/src/act/testdata ACT_ALEXANDRIA=${{ github.workspace }}/build/bin/alexandria_d python -m unittest discover -v -p "test_*openmm*.py"
