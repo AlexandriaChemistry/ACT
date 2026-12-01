@@ -4430,6 +4430,8 @@ void GpuTrainingSystem::keepShells() {}
 bool GpuTrainingSystem::restoreShells(int) { return false; }
 void GpuTrainingSystem::forgetShells() {}
 void GpuTrainingSystem::constructVsites() {}
+void GpuTrainingSystem::spreadVsiteForces(int) {}
+void GpuTrainingSystem::downloadForces(size_t) {}
 void GpuTrainingSystem::setKeepEnergies(bool) {}
 bool GpuTrainingSystem::typeEnergies(const ACTMol *, int, std::vector<GpuTypeEnergies> *) const { return false; }
 bool GpuTrainingSystem::setDeviations(const GpuDeviationSetup &) { return false; }
@@ -6713,6 +6715,52 @@ void GpuTrainingSystem::computeForces(int what)
     auto &im = *impl_;
     im.countFlops(what, 0);
     gpu::computeBlocks(im.system, im.mask(what), nullptr, true);
+}
+
+void GpuTrainingSystem::spreadVsiteForces(int what)
+{
+    auto &im = *impl_;
+    gpu::spreadVsiteForces(im.system, im.mask(what));
+}
+
+void GpuTrainingSystem::downloadForces(size_t replica)
+{
+    auto      &im = *impl_;
+    const auto u  = im.use(-1);
+    std::vector<std::vector<float>> forces(im.blocks.size());
+    std::vector<float *>            where(im.blocks.size(), nullptr);
+    for (size_t b = 0; b < im.blocks.size(); b++)
+    {
+        const auto &bl = im.blocks[b];
+        // Not the structures of the multipoles, which have no forces to use
+        if (u[b] && bl.replica == replica && bl.what < 3)
+        {
+            const auto &ca = im.mols[bl.mol]->conformationData(bl.what)->arrays;
+            forces[b].resize(DIM*ca.natom*ca.stride);
+            where[b] = forces[b].data();
+        }
+    }
+    gpu::downloadForces(im.system, where.data());
+    for (size_t b = 0; b < im.blocks.size(); b++)
+    {
+        if (!where[b])
+        {
+            continue;
+        }
+        const auto &bl = im.blocks[b];
+        auto       &ca = im.mols[bl.mol]->conformationData(bl.what)->arrays;
+        // The slot of a conformation on the GPU is that of when the
+        // blocks were made, see prepare
+        for (size_t c = 0; c < bl.slotOfConf.size(); c++)
+        {
+            const float *from = forces[b].data() + bl.slotOfConf[c];
+            auto        *to   = ca.f.data() + ca.slot(c);
+            for (size_t row = 0; row < DIM*ca.natom; row++)
+            {
+                to[row*ca.stride] = from[row*ca.stride];
+            }
+        }
+    }
 }
 
 bool GpuTrainingSystem::haveKeptShells() const

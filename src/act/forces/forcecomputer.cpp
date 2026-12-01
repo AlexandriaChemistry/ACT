@@ -1891,6 +1891,12 @@ static bool gpuResidentCheck()
     return check;
 }
 
+bool ForceComputer::gpuForces() const
+{
+    static const bool env = std::getenv("ACT_GPU_FORCES") != nullptr;
+    return gpuForces_ || env;
+}
+
 bool ForceComputer::useGpuResident() const
 {
     return (gpuResident_ || gpuResidentCheck()) && !gpuResidentUnavailable_;
@@ -2015,7 +2021,8 @@ void ForceComputer::computeRelaxedEnergiesGpu(MsgHandler                        
                                               bool                                 separateInductionCorrection,
                                               bool                                 checkCharges,
                                               const std::function<void(size_t)> *stage,
-                                              bool                                 deviationsOnly) const
+                                              bool                                 deviationsOnly,
+                                              bool                                 computeForces) const
 {
     static const size_t timer = Timings::instance().index("GPU resident evaluation");
     const ScopedTimer   scoped(timer);
@@ -2117,8 +2124,9 @@ void ForceComputer::computeRelaxedEnergiesGpu(MsgHandler                        
     const bool all[2] = { true, true };
     checkFailRelaxation("the shells of the monomers on the GPU");
     { const ScopedTimer rt(relaxT); size_t nf = 0; nShellIter_ += gs.relax(-1, all, settings, &nf); nShellConvergeFailed_ += nf; }
-    // Both monomers at once
-    { const ScopedTimer et(energyT); gs.compute(-2, false); }
+    // Both monomers at once, with the forces at the relaxed shells if they
+    // are needed: the relaxation only has those on the shells
+    { const ScopedTimer et(energyT); gs.compute(-2, computeForces); }
     // For each replica and molecule
     std::vector<std::vector<std::vector<double>>> eInduc2(nrep, std::vector<std::vector<double>>(allmols.size()));
     bool doInduc2 = separateInductionCorrection;
@@ -2180,7 +2188,21 @@ void ForceComputer::computeRelaxedEnergiesGpu(MsgHandler                        
         gs.computeForces(2);
     }
     { const ScopedTimer rt(relaxT); size_t nf = 0; nShellIter_ += gs.relax(2, all, settings, &nf); nShellConvergeFailed_ += nf; }
-    { const ScopedTimer et(energyT); gs.compute(2, false); }
+    { const ScopedTimer et(energyT); gs.compute(2, computeForces); }
+    if (computeForces)
+    {
+        // The forces on the virtual sites to their parents, as the
+        // processor does at the end of computeRelaxedEnergies. The
+        // molecules get the forces of one set of parameters only, those of
+        // replicas have no place there.
+        static const size_t forceT = Timings::instance().index("GPU resident forces");
+        const ScopedTimer   ft(forceT);
+        gs.spreadVsiteForces(-1);
+        if (!deviationsOnly && !stage)
+        {
+            gs.downloadForces(0);
+        }
+    }
     if (!settings.poll)
     {
         // Whether to keep the shells depends on them, see keepShells
@@ -2331,20 +2353,24 @@ void ForceComputer::computeRelaxedEnergies(MsgHandler                  *msghandl
     static int        checks   = gpuResidentCheck() ? 5 : 0;
     static thread_local bool onProcessor = false;
     std::vector<ConformationEnergies> gpuEnergies;
-    if (computeForces && useGpuResident() && !GMX_DOUBLE && gpu::useGpu() && pd->polarizable() &&
+    // The forces of the GPU, for each conformation those of its particles
+    std::vector<std::vector<real>>    gpuForceArrays;
+    // The GPU computes the forces only if told to, see setGpuForces
+    const bool forcesOnGpu = !computeForces || gpuForces();
+    if (!forcesOnGpu && useGpuResident() && !GMX_DOUBLE && gpu::useGpu() && pd->polarizable() &&
         gpuResidentWhyNot_.empty())
     {
         // Such that ACMFitnessComputer::finishDeviation says why the GPU is
         // not used (issue 1711)
         gpuResidentWhyNot_ = "the forces of the atoms are a target (-fc_force > 0), which the GPU does not compute yet";
     }
-    if (useGpuResident() && !onProcessor && !computeForces && pd->polarizable())
+    if (useGpuResident() && !onProcessor && forcesOnGpu && pd->polarizable())
     {
         bool chargesOnGpu = gpuChargesOnly(pd);
         if (prepareGpuResident(pd, allmols))
         {
             computeRelaxedEnergiesGpu(msghandler, pd, allmols, resetTheShells, separateInductionCorrection,
-                                      checks > 0 && gpuCharges(pd));
+                                      checks > 0 && gpuCharges(pd), nullptr, false, computeForces);
             if (checks == 0)
             {
                 return;
@@ -2355,6 +2381,20 @@ void ForceComputer::computeRelaxedEnergies(MsgHandler                  *msghandl
                 for (size_t what = 0; what < 3; what++)
                 {
                     gpuEnergies.push_back(molptr->conformationData(what)->energies);
+                    if (computeForces)
+                    {
+                        const auto *cdata = molptr->conformationData(what);
+                        const auto &ca    = cdata->arrays;
+                        std::vector<real> f;
+                        for (size_t c = 0; c < cdata->nconf() && !ca.f.empty(); c++)
+                        {
+                            for (size_t row = 0; row < DIM*ca.natom; row++)
+                            {
+                                f.push_back(ca.f[row*ca.stride + ca.slot(c)]);
+                            }
+                        }
+                        gpuForceArrays.push_back(std::move(f));
+                    }
                 }
             }
         }
@@ -2406,6 +2446,39 @@ void ForceComputer::computeRelaxedEnergies(MsgHandler                  *msghandl
         {
             fprintf(stderr, "GPU resident check: %-22s largest relative difference %.2e (of %.6g)\n",
                     interactionTypeToString(w.first).c_str(), w.second.first, w.second.second);
+        }
+        if (!gpuForceArrays.empty())
+        {
+            // The forces on all particles, those on the virtual sites are zero
+            std::pair<double, double> worstForce = { 0, 0 };
+            g = 0;
+            for (auto molptr : allmols)
+            {
+                for (size_t what = 0; what < 3; what++, g++)
+                {
+                    const auto *cdata = molptr->conformationData(what);
+                    const auto &ca    = cdata->arrays;
+                    const auto &fg    = gpuForceArrays[g];
+                    if (fg.size() != cdata->nconf()*DIM*ca.natom)
+                    {
+                        continue;
+                    }
+                    for (size_t c = 0; c < cdata->nconf(); c++)
+                    {
+                        for (size_t row = 0; row < DIM*ca.natom; row++)
+                        {
+                            double fc  = ca.f[row*ca.stride + ca.slot(c)];
+                            double rel = std::abs(fc - fg[c*DIM*ca.natom + row])/(1 + std::abs(fc));
+                            if (rel > worstForce.first)
+                            {
+                                worstForce = { rel, fc };
+                            }
+                        }
+                    }
+                }
+            }
+            fprintf(stderr, "GPU resident check: %-22s largest relative difference %.2e (of %.6g)\n",
+                    "forces", worstForce.first, worstForce.second);
         }
         return;
     }

@@ -465,7 +465,7 @@ The GPU gives the same results as the processor, within single precision. The op
    single: ACT_GPU_RESIDENT_CHECK (environment variable)
    single: ACT_NO_GPU_DEVIATIONS (environment variable)
 
-Two environment variables help developers to find out where the GPU and the processor differ in training with *-gpu_resident*. With *ACT_GPU_RESIDENT_CHECK* set, the first five evaluations are computed on the GPU and again on the processor, and for each energy term the largest relative difference of all conformations, :math:`|E_{processor} - E_{GPU}|/(1 + |E_{processor}|)`, is written to the standard error, together with the energy of the processor for that conformation, and the largest difference of the charges if the GPU generates them::
+Two environment variables help developers to find out where the GPU and the processor differ in training with *-gpu_resident*. With *ACT_GPU_RESIDENT_CHECK* set, the first five evaluations are computed on the GPU and again on the processor, and for each energy term the largest relative difference of all conformations, :math:`|E_{processor} - E_{GPU}|/(1 + |E_{processor}|)`, is written to the standard error, together with the energy of the processor for that conformation, the largest difference of the charges if the GPU generates them, and that of the forces on the particles if the GPU computes them (*ACT_GPU_FORCES*)::
 
   ACT_GPU_RESIDENT_CHECK=1 alexandria train_ff ...
   GPU resident check: COULOMB                largest relative difference 1.08e-07 (of 9018.74)
@@ -491,6 +491,12 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_GPU_DEVIATION_CHECK | Computes the deviations from the reference data both on the    |
    |                         | processor and on the GPU, compares them, and reports at the    |
    |                         | end how many evaluations differ.                               |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_FORCES          | With forces as a target (-fc_force), the GPU computes the      |
+   |                         | forces on the atoms after relaxing the shells as well, and     |
+   |                         | they are copied to the processor, which computes their         |
+   |                         | deviations. Without it the processor computes the molecules    |
+   |                         | then. The individuals are computed one at a time.              |
    +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_MEMORY_BUDGET   | The GPU memory a process may use, in MB, instead of the share  |
    |                         | of the memory of the GPU that train_ff computes.               |

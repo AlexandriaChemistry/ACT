@@ -355,6 +355,21 @@ public:
      */
     void computeForces(int what);
 
+    /*! \brief Spread the forces on the virtual sites over their parents
+     * After compute with forces, once, as VsiteHandler::distributeForces:
+     * the forces on the sites become zero.
+     * \param[in] what As for compute
+     */
+    void spreadVsiteForces(int what);
+
+    /*! \brief Copy the forces of a replica to the conformation data of the molecules
+     * Those of the monomers and the dimers of the molecules that are
+     * computed, see setActiveMolecules, as they are on the GPU after
+     * compute with forces and spreadVsiteForces. Waits for the GPU.
+     * \param[in] replica The replica
+     */
+    void downloadForces(size_t replica);
+
     //! \return whether keepShells kept shells that restoreShells can put back
     bool haveKeptShells() const;
 

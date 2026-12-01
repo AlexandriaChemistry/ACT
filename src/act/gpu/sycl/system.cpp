@@ -166,6 +166,19 @@ struct DeviceVsite
     VsiteEntry entry;
 };
 
+//! The virtual sites of a block in the device arrays, see spreadVsiteForces
+struct DeviceVsiteBlock
+{
+    //! Start of the slots of the blocks with virtual sites
+    uint64_t workOffset;
+    //! The block
+    uint32_t block;
+    //! The first of its virtual sites in the virtual sites of all blocks
+    uint32_t first;
+    //! The number of its virtual sites
+    uint32_t count;
+};
+
 //! The particles of a pair interaction, its parameters are elsewhere, see entryParams
 struct DevicePair
 {
@@ -544,6 +557,10 @@ public:
     DeviceSystemBlock              *blocks_   = nullptr;
     DeviceList                     *lists_    = nullptr;
     DeviceVsite                    *vsites_   = nullptr;
+    //! The blocks with virtual sites, their number and their slots, see spreadVsiteForces
+    DeviceVsiteBlock               *vsiteBlocks_      = nullptr;
+    uint32_t                        nvsiteBlock_      = 0;
+    uint64_t                        nvsiteBlockWork_  = 0;
     int64_t                        *x_        = nullptr;
     float                          *f_        = nullptr;
     float                          *fFixed_   = nullptr;
@@ -810,6 +827,7 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     std::vector<uint64_t>    atomStart(1, 0);
     std::vector<uint64_t>    atomEntries;
     std::vector<DeviceVsite> vsites;
+    std::vector<DeviceVsiteBlock> vsiteBlocks;
     std::vector<ForceShell>    forceShells;
     std::vector<MovingShell>   movingShells;
     std::vector<ShellFragment> fragments;
@@ -1003,6 +1021,16 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
             shellEntries.insert(shellEntries.end(), perAtomShells[a].begin(), perAtomShells[a].end());
             shellStart.push_back(shellEntries.size());
         }
+        if (sb.nvsite > 0)
+        {
+            DeviceVsiteBlock vb;
+            vb.workOffset = sys->nvsiteBlockWork_;
+            vb.block      = b;
+            vb.first      = vsites.size();
+            vb.count      = sb.nvsite;
+            vsiteBlocks.push_back(vb);
+            sys->nvsiteBlockWork_ += sb.nslot;
+        }
         for (size_t v = 0; v < sb.nvsite; v++)
         {
             DeviceVsite dv;
@@ -1079,6 +1107,9 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->upload(sys->blocks_, sys->blocksHost_.data(), nblock);
     sys->upload(sys->lists_, sys->listsHost_.data(), sys->nlist_);
     sys->upload(sys->vsites_, vsites.data(), vsites.size());
+    sys->nvsiteBlock_ = vsiteBlocks.size();
+    sys->vsiteBlocks_ = sys->allocate<DeviceVsiteBlock>(vsiteBlocks.size());
+    sys->upload(sys->vsiteBlocks_, vsiteBlocks.data(), vsiteBlocks.size());
     sys->upload(sys->x_, x.data(), x.size());
     sys->upload(sys->pairs_, pairs.data(), pairs.size());
     sys->upload(sys->bonds_, bonds.data(), bonds.size());
@@ -2114,6 +2145,67 @@ void constructVsites(System *sys)
     });
 }
 
+void spreadVsiteForces(System *sys, const char *use)
+{
+    if (sys->nvsiteBlockWork_ == 0)
+    {
+        return;
+    }
+    auto     dU  = sys->deviceMask(use, sys->nblock_);
+    auto     dVB = sys->vsiteBlocks_;
+    auto     dV  = sys->vsites_;
+    auto     dB  = sys->blocks_;
+    auto     dX  = sys->x_;
+    auto     dF  = sys->f_;
+    uint32_t nvb = sys->nvsiteBlock_;
+    // Each slot of each block by itself, since sites share parents
+    sys->queue_->parallel_for(sycl::range<1>(sys->nvsiteBlockWork_), [=](sycl::id<1> id)
+    {
+        uint64_t                 w  = id[0];
+        const DeviceVsiteBlock  &vb = dVB[findRange(dVB, nvb, w, &DeviceVsiteBlock::workOffset)];
+        if (!dU[vb.block])
+        {
+            return;
+        }
+        const DeviceSystemBlock &b  = dB[vb.block];
+        uint64_t                 c  = w - vb.workOffset;
+        uint64_t                 st = b.stride;
+        const int64_t           *x  = dX + b.xOffset + c;
+        float                   *f  = dF + b.xOffset + c;
+        // In the reverse order of the construction
+        for (uint32_t n = vb.count; n > 0; n--)
+        {
+            const VsiteEntry &v  = dV[vb.first + n - 1].entry;
+            uint32_t          p0 = v.parent[0];
+            float r[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
+            for (uint32_t k = 1; k < v.nparent; k++)
+            {
+                for (int d = 0; d < 3; d++)
+                {
+                    r[k-1][d] = differenceNm(x[(3*v.parent[k]+d)*st], x[(3*p0+d)*st]);
+                }
+            }
+            float fs[3], fr[3][3];
+            for (int d = 0; d < 3; d++)
+            {
+                fs[d] = f[(3*v.site+d)*st];
+            }
+            vsiteSpread(v.kind, v.p, r, fs, fr);
+            for (int d = 0; d < 3; d++)
+            {
+                float first = fs[d];
+                for (uint32_t k = 1; k < v.nparent; k++)
+                {
+                    f[(3*v.parent[k]+d)*st] += fr[k-1][d];
+                    first                   -= fr[k-1][d];
+                }
+                f[(3*p0+d)*st]     += first;
+                f[(3*v.site+d)*st]  = 0;
+            }
+        }
+    });
+}
+
 void computeAll(System *sys, double *const *energies)
 {
     std::vector<char> use(sys->nblock_, 1);
@@ -3111,6 +3203,24 @@ void downloadBlock(System *sys, size_t block, int64_t *x, float *f)
     sys->queue_->wait_and_throw();
 }
 
+
+void downloadForces(System *sys, float *const *f)
+{
+    bool any = false;
+    for (size_t b = 0; b < sys->blocksHost_.size(); b++)
+    {
+        if (f[b])
+        {
+            const auto &db = sys->blocksHost_[b];
+            sys->queue_->memcpy(f[b], sys->f_ + db.xOffset, 3*db.natom*db.stride*sizeof(float));
+            any = true;
+        }
+    }
+    if (any)
+    {
+        sys->queue_->wait_and_throw();
+    }
+}
 
 //! The largest number of energy types of a block in computeDeviations
 constexpr uint32_t maxDeviationTypes = 32;

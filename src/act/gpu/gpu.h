@@ -1021,6 +1021,15 @@ void downloadAcmCharges(System *sys, double *charges);
  */
 void constructVsites(System *system);
 
+/*! \brief Spread the forces on the virtual sites of some blocks over their parents
+ * As VsiteHandler::distributeForces, after computeBlocks with forces: the
+ * parents get the forces of their sites, and the forces on the sites become
+ * zero. To be called once for each calculation of the forces.
+ * \param[in] system The system
+ * \param[in] use    Whether to do this for each block
+ */
+void spreadVsiteForces(System *system, const char *use);
+
 /*! \brief Compute all interactions of all slots of all blocks
  * The forces stay on the GPU. The energies of each energy array of each
  * block, term t of slot c at (e*pairEnergyTerms + t)*stride + c for energy
@@ -1167,6 +1176,13 @@ void restoreCoordinates(System *system, size_t block);
  * \param[out] f      The forces, if not nullptr
  */
 void downloadBlock(System *system, size_t block, int64_t *x, float *f);
+
+/*! \brief Copy the forces of some blocks to the host, waiting for the GPU once
+ * \param[in]  system The system
+ * \param[out] f      For each block where its forces go, in the layout of
+ *                    SystemBlock::x, or nullptr for the blocks to leave out
+ */
+void downloadForces(System *system, float *const *f);
 
 //! How the energy of a type of a block is made from its energy arrays, see DeviationType
 enum DeviationKind : uint32_t

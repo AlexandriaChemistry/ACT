@@ -2431,6 +2431,199 @@ TEST_F(PropertyDevComputerTest, ShellKeepSameEnergiesGpu)
     EXPECT_TRUE(compareShellKeep(&pd, make, true, 1e-5)) << "The GPU cannot compute these molecules";
 }
 
+/*! \brief Replace the virtual sites of one kind in a force field by another kind
+ * The sites keep their particles, such that molecules get sites of the
+ * new kind where they had those of the old one. For kinds that the
+ * polarizable force fields of the tests do not have.
+ * \param[in] pd     The force field
+ * \param[in] from   The kind to replace
+ * \param[in] to     The new kind
+ * \param[in] pot    Its potential
+ * \param[in] values The unit and the value of each of its parameters, in
+ *                   the order of potentialToParameterName
+ */
+static void replaceVsites(ForceField                                        *pd,
+                          InteractionType                                    from,
+                          InteractionType                                    to,
+                          Potential                                          pot,
+                          const std::vector<std::pair<std::string, double>> &values)
+{
+    ASSERT_TRUE(pd->interactionPresent(from));
+    const auto             *old = pd->findForces(from);
+    ForceFieldParameterList list(potentialToString(pot), old->canSwap());
+    for (const auto &opt : old->option())
+    {
+        list.addOption(opt.first, opt.second);
+    }
+    const auto names = potentialToParameterName(pot);
+    ASSERT_EQ(names.size(), values.size());
+    for (const auto &entry : old->parametersConst())
+    {
+        for (size_t i = 0; i < names.size(); i++)
+        {
+            list.addParameter(entry.first, names[i],
+                              ForceFieldParameter(values[i].first, values[i].second, 0, 1,
+                                                  values[i].second - 1, values[i].second + 1,
+                                                  Mutability::Bounded, true, false));
+        }
+    }
+    pd->forces()->erase(from);
+    (*pd->forces())[to] = list;
+}
+
+// Test: With ForceComputer::setGpuForces the GPU gives the forces on all
+// particles after relaxing the shells, with those on the virtual sites
+// spread over their parents, as the processor leaves them in the
+// conformations, within single precision. For monomers and dimers, with
+// bonded interactions and with all kinds of virtual sites of up to three
+// atoms; no molecule of the polarizable force fields here has one of four.
+TEST_F(PropertyDevComputerTest, ResidentForcesAsProcessorGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    struct ForceCase
+    {
+        //! The force field
+        std::string                     ff;
+        //! The molecules
+        std::string                     mp;
+        //! Whether the virtual sites on top of atoms become second charges, see ForceField::convertVsite1
+        bool                            convertVsite1;
+        //! The kinds of virtual sites that the molecules have
+        std::set<InteractionType>       vsites;
+        //! If not empty, changes the force field
+        std::function<void(ForceField *)> modify;
+    };
+    const std::vector<ForceCase> cases = {
+        // Morse bonds, angles and dihedrals of alcohol monomers
+        { "alc-pol-wbh", "booze-mono", true, {}, nullptr },
+        // Dimers, water with a site in the plane of its atoms, and sites
+        // on top of atoms
+        { "PG-pol-ions", "ion-water", false, { InteractionType::VSITE1, InteractionType::VSITE3S }, nullptr },
+        // That site at a fixed distance from the first atom
+        { "PG-pol-ions", "ion-water", true, { InteractionType::VSITE3FD },
+          [](ForceField *pd) { replaceVsites(pd, InteractionType::VSITE3S, InteractionType::VSITE3FD,
+                                             Potential::VSITE3FD, { { "", 0.4 }, { "", 0.05 } }); } },
+        // and at a fixed angle and distance
+        { "PG-pol-ions", "ion-water", true, { InteractionType::VSITE3FAD },
+          [](ForceField *pd) { replaceVsites(pd, InteractionType::VSITE3S, InteractionType::VSITE3FAD,
+                                             Potential::VSITE3FAD, { { "degree", 110 }, { "", 0.03 } }); } },
+        // Sites on top of an atom and on the line through two atoms, of hydrogen bromide
+        { "ACS-pg-vs2", "hbr-vsite", false, { InteractionType::VSITE1, InteractionType::VSITE2 }, nullptr },
+        // and at a fixed distance on that line
+        { "ACS-pg-vs2", "hbr-vsite", false, { InteractionType::VSITE2FD },
+          [](ForceField *pd) { replaceVsites(pd, InteractionType::VSITE2, InteractionType::VSITE2FD,
+                                             Potential::VSITE2FD, { { "", 0.02 } }); } },
+        // Sites in and out of the plane of the atoms of water
+        { "ACS-pg-vs3", "water-butanol", true, { InteractionType::VSITE3, InteractionType::VSITE3OUT }, nullptr }
+    };
+    auto        &timings = Timings::instance();
+    const size_t forceT  = timings.index("GPU resident forces");
+    for (const auto &fcase : cases)
+    {
+        std::string kinds;
+        for (auto itype : fcase.vsites)
+        {
+            kinds += " " + interactionTypeToString(itype);
+        }
+        SCOPED_TRACE(gmx::formatString("%s %s%s", fcase.ff.c_str(), fcase.mp.c_str(), kinds.c_str()));
+        ForceField pd;
+        readForceField(fileManager().getInputFilePath("forcefields/" + fcase.ff + ".xml"), &pd,
+                       nullptr, fcase.convertVsite1);
+        if (fcase.modify)
+        {
+            fcase.modify(&pd);
+        }
+        ASSERT_TRUE(pd.polarizable());
+        // A tight tolerance, such that the shells end at the same positions
+        ForceComputer processor(1e-10, 100, pd.epsilonr());
+        ForceComputer resident(1e-10, 100, pd.epsilonr());
+        processor.setKeepShells(false);
+        resident.setKeepShells(false);
+        resident.setGpuResident(true);
+        resident.setGpuForces(true);
+        EXPECT_TRUE(resident.gpuForces());
+        MsgHandler msghandler;
+        const auto mpFile  = fileManager().getInputFilePath("molprop/" + fcase.mp + ".xml");
+        auto       molsCpu = prepareMolecules(&msghandler, &pd, &processor, {}, mpFile);
+        auto       molsGpu = prepareMolecules(&msghandler, &pd, &resident, {}, mpFile);
+        ASSERT_EQ(molsCpu.size(), molsGpu.size());
+        ASSERT_TRUE(resident.prepareGpuResident(&pd, pointers(&molsGpu)))
+            << "The GPU cannot compute these molecules: " << resident.gpuResidentWhyNot();
+        processor.computeRelaxedEnergies(&msghandler, &pd, pointers(&molsCpu), true, false, true);
+        const double calls = timings.calls()[forceT];
+        resident.computeRelaxedEnergies(&msghandler, &pd, pointers(&molsGpu), true, false, true);
+        EXPECT_TRUE(msghandler.ok());
+        EXPECT_LT(calls, timings.calls()[forceT]) << "The GPU did not compute the forces";
+        size_t natom = 0, nvsite = 0;
+        double largest = 0;
+        // The kinds of virtual sites in the molecules
+        std::set<InteractionType> found;
+        for (size_t k = 0; k < molsCpu.size(); k++)
+        {
+            for (const auto &entry : molsCpu[k].topology()->entries())
+            {
+                if (isVsite(entry.first) && !entry.second.empty())
+                {
+                    found.insert(entry.first);
+                }
+            }
+            const auto &tops = molsCpu[k].fragmentHandler()->topologies();
+            for (size_t what = 0; what < 3; what++)
+            {
+                if ((what < 2 && what >= tops.size()) || (what == 2 && tops.size() < 2))
+                {
+                    continue;
+                }
+                const auto &atoms = what < 2 ? tops[what].atoms() : molsCpu[k].topology()->atoms();
+                const auto *cpu   = molsCpu[k].conformationData(what);
+                const auto *gpu   = molsGpu[k].conformationData(what);
+                ASSERT_EQ(cpu->nconf(), gpu->nconf());
+                for (size_t c = 0; c < cpu->nconf(); c++)
+                {
+                    const auto fc = cpu->f(c);
+                    const auto fg = gpu->f(c);
+                    ASSERT_EQ(atoms.size(), fc.size());
+                    ASSERT_EQ(atoms.size(), fg.size());
+                    for (size_t i = 0; i < atoms.size(); i++)
+                    {
+                        for (int m = 0; m < DIM; m++)
+                        {
+                            // The forces are sums of terms of thousands
+                            // of kJ/mol nm in single precision, which
+                            // limits them to some thousandths
+                            EXPECT_NEAR(fc[i][m], fg[i][m], 0.02 + 2e-4*std::abs(fc[i][m]))
+                                << molsCpu[k].getMolname() << " topology " << what << " conformation " << c
+                                << " particle " << i << " " << atoms[i].ffType() << " dimension " << m;
+                            largest = std::max<double>(largest, std::abs(fc[i][m]));
+                        }
+                        if (atoms[i].pType() == ActParticle::Vsite)
+                        {
+                            nvsite += 1;
+                            // The force on the site went to its parents
+                            EXPECT_EQ(0, fg[i][XX]*fg[i][XX] + fg[i][YY]*fg[i][YY] + fg[i][ZZ]*fg[i][ZZ]);
+                        }
+                        else if (atoms[i].pType() == ActParticle::Atom)
+                        {
+                            natom += 1;
+                        }
+                    }
+                }
+            }
+        }
+        EXPECT_GT(natom, 0);
+        EXPECT_EQ(!fcase.vsites.empty(), nvsite > 0);
+        for (auto itype : fcase.vsites)
+        {
+            EXPECT_EQ(1, found.count(itype)) << "No molecule has " << interactionTypeToString(itype);
+        }
+        // Not all forces are zero, as they would be without a calculation
+        EXPECT_GT(largest, 1);
+    }
+}
+
 // Test: With -gpu_resident, molecules that the GPU cannot take are computed
 // on the processor, with the same energies as without -gpu_resident, and
 // from then on the processor computes everything. The GPU is turned off to

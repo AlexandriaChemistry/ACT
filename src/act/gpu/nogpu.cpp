@@ -172,6 +172,10 @@ void constructVsites(System *)
 {
 }
 
+void spreadVsiteForces(System *, const char *)
+{
+}
+
 void computeAll(System *, double *const *)
 {
 }
@@ -333,6 +337,10 @@ void restoreCoordinates(System *, size_t)
 }
 
 void downloadBlock(System *, size_t, int64_t *, float *)
+{
+}
+
+void downloadForces(System *, float *const *)
 {
 }
 
