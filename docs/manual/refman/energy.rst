@@ -322,7 +322,7 @@ and, in addition, the 12-6-4 potential
 .. math:: V_{LJ}(r_{ij}) ~=~ 4\varepsilon_{ij}\left(\frac{\sigma_{ij}^{12}}{r_{ij}^{12}}-\frac{\sigma_{ij}^{6}}{r_{ij}^6}\right) - \frac{\gamma}{r^4}
    :label: 12_6_4
 
-which is meant to model ion-dipole interactions is supported too.
+which is meant to model ion-dipole interactions is supported too. The first two terms are part of the exchange and the dispersion, while the :math:`1/r^4` term, the interaction of a charge with the dipole it induces, is part of the induction. With shell particles, the induction from their relaxation (section :ref:`sec-indcorr`) is added to it, and if the second order induction is computed separately, the :math:`1/r^4` term is part of that.
 
 .. index::
    single: sigma hole

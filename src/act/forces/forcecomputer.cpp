@@ -935,7 +935,10 @@ static inline bool isElecTerm(InteractionType itype)
 
 /*! \brief Compute the induction, all electrostatics and exchange plus induction
  * The induction is the change of the electrostatic terms since their backup,
- * and these terms are restored to their backup.
+ * and these terms are restored to their backup. The induction of a
+ * potential, such as the 1/r^4 term of LJ12_6_4, is added to it, see
+ * clearInduction. All electrostatics and exchange plus induction contain
+ * the whole induction, as the QM reference, see qmReference.
  * \param[inout] cener The energies of all conformations
  */
 static void calcInduction(ConformationEnergies *cener)
@@ -981,6 +984,7 @@ static void calcInduction(ConformationEnergies *cener)
         }
         if (induction.have)
         {
+            addTerm(induction, eAllElec.act);
             addTerm(induction, eExchInd.act);
         }
         return;
@@ -1019,11 +1023,14 @@ static void calcInduction(ConformationEnergies *cener)
         {
             // This is the total induction including the induction correction,
             // which may be split off later. The induction and induction
-            // correction are not up to date yet.
+            // correction are not up to date yet. The induction of a
+            // potential is part of it (issue 1032).
+            double ePotential = induction.has(c) ? induction.act[c] : 0.0;
             if (!induction.have)
             {
                 induction = cener->add(InteractionType::INDUCTION);
             }
+            eInduction += ePotential;
             induction.set(c, eInduction);
             allElec += eInduction;
             exchInd += eInduction;
@@ -1031,6 +1038,7 @@ static void calcInduction(ConformationEnergies *cener)
         else if (induction.has(c))
         {
             // Induction from a potential function rather than from shells
+            allElec += induction.act[c];
             exchInd += induction.act[c];
         }
         eAllElec.set(c, allElec);
@@ -1128,6 +1136,54 @@ static std::vector<double> potentialCorrection(ConformationEnergies *cener)
         }
     }
     return correction;
+}
+
+/*! \brief The induction of a potential in all conformations
+ * Such as the 1/r^4 term of LJ12_6_4, before calcInduction adds that of
+ * the shells, see clearInduction.
+ * \param[in] cener The energies of all conformations
+ * \return The induction of each conformation, zero where there is none
+ */
+static std::vector<double> potentialInduction(ConformationEnergies *cener)
+{
+    std::vector<double> induction(cener->nconf(), 0.0);
+    const auto          ind = cener->find(InteractionType::INDUCTION);
+    for(size_t c = 0; c < cener->nconf(); c++)
+    {
+        if (ind.has(c))
+        {
+            induction[c] = ind.act[c];
+        }
+    }
+    return induction;
+}
+
+/*! \brief Remove the induction and the induction correction of all conformations of the molecules
+ * Those that postProcessRelaxedEnergies made would otherwise stay until
+ * the next evaluation, while only those of a potential may be there before
+ * calcInduction, which adds the induction of the shells to the induction,
+ * and potentialCorrection, which takes the induction correction for that
+ * of a potential. The induction correction of the second order induction
+ * was otherwise added again in each evaluation.
+ * \param[inout] allmols The molecules
+ */
+static void clearInduction(const std::vector<ACTMol *> &allmols)
+{
+    for(auto molptr : allmols)
+    {
+        for(size_t what = 0; what < 3; what++)
+        {
+            auto &energies = molptr->conformationData(what)->energies;
+            for(auto itype : { InteractionType::INDUCTION, InteractionType::INDUCTIONCORRECTION })
+            {
+                const auto ind = energies.find(itype);
+                if (ind.have)
+                {
+                    std::fill(ind.have, ind.have + energies.nconf(), 0);
+                }
+            }
+        }
+    }
 }
 
 /*! \brief Sum the ACT energy terms that change upon shell relaxation
@@ -1774,6 +1830,9 @@ static void postProcessRelaxedEnergies(const std::vector<ACTMol *>            &a
             {
                 subtractMonomers(dimer, monomers);
             }
+            // The induction of a potential, which stays in the second
+            // order induction below
+            const auto ePotential = potentialInduction(dimer);
             calcInduction(dimer);
             calcExchDisp(dimer);
             // The induction correction from a potential, before the
@@ -1797,9 +1856,13 @@ static void postProcessRelaxedEnergies(const std::vector<ACTMol *>            &a
                 auto icorrection = dimer->add(InteractionType::INDUCTIONCORRECTION);
                 for(size_t i = 0; i < dimer->nconf() && i < eInduc2[k].size(); i++)
                 {
+                    // The induction of a potential, such as the 1/r^4 term
+                    // of LJ12_6_4 for ions and induced dipoles, is second
+                    // order induction (issue 1032)
                     double ecorr = i < correction.size() ? correction[i] : 0.0;
-                    induction.set(i, eInduc2[k][i]);
-                    icorrection.set(i, ecorr + eInd[i] - eInduc2[k][i]);
+                    double eInd2 = eInduc2[k][i] + ePotential[i];
+                    induction.set(i, eInd2);
+                    icorrection.set(i, ecorr + eInd[i] - eInd2);
                 }
             }
             if (!correction.empty())
@@ -1973,6 +2036,8 @@ void ForceComputer::computeRelaxedEnergiesGpu(MsgHandler                        
             work(r);
         }
     };
+    // Only the induction of a potential before postProcessRelaxedEnergies
+    forEachReplica([&allmols](size_t) { clearInduction(allmols); });
     // Start the relaxation from the shells of the previous evaluation, see
     // setKeepShells. The energies before relaxing are still those with the
     // shells on their parents.
@@ -2354,6 +2419,8 @@ void ForceComputer::computeRelaxedEnergies(MsgHandler                  *msghandl
             molptr->conformationData(what)->shellFailures = 0;
         }
     }
+    // Only the induction of a potential before postProcessRelaxedEnergies
+    clearInduction(allmols);
     // Loop over molecules
     for(auto molptr : allmols)
     {

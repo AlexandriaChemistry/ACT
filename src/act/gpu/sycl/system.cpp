@@ -3423,10 +3423,14 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
                     }
                 }
             }
+            // The induction of a potential, such as the 1/r^4 term of
+            // LJ12_6_4, is part of the induction, as calcInduction in
+            // forcecomputer.cpp (issue 1032)
             double induction      = indEntry >= 0 ? act[indEntry] : 0.0;
             bool   haveInductionC = indEntry >= 0;
             if (haveInduction)
             {
+                eInduction    += induction;
                 induction      = eInduction;
                 haveInductionC = true;
                 eAllElec      += eInduction;
@@ -3434,6 +3438,7 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
             }
             else if (indEntry >= 0)
             {
+                eAllElec += induction;
                 eExchInd += induction;
             }
             // potentialCorrection and addCorrection, to the induction
