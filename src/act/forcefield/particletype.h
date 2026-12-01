@@ -55,6 +55,10 @@ const char chargeVSName[] = "chargeVS";
 const char zetaVSName[]   = "zetaVS";
 //! Name of the parameter for the width of the charge distribution, see ParticleType::zeta
 const char zetaName[]     = "zeta";
+/*! The option of the virtual site of a second charge, with the atom type it
+ * belongs to, see ParticleType::secondChargeSite
+ */
+const char secondChargeOption[] = "secondchargeof";
 //! Name of the option for the row of the second charge
 const char rowVSName[]    = "rowVS";
 
@@ -221,6 +225,13 @@ class ParticleType
 
     //! \return whether the particle has a second charge, see chargeVS
     bool hasChargeVS() const { return hasParameter(chargeVSName); }
+
+    /*! \return whether this is a virtual site that carries the second
+     * charge of an atom type, for programs without second charges, see
+     * ForceField::expandSecondCharges. It has the charge only: its other
+     * interactions are those of the atom without energy.
+     */
+    bool secondChargeSite() const;
 
     /*! \return The second charge of the particle, at the same position
      * but with its own distribution, see zetaVS and rowVS, or 0. It

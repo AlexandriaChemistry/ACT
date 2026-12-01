@@ -7,7 +7,7 @@
 <ForceField>
   <Info>
     <Source>Alexandria Chemistry Toolkit</Source>
-    <ActOpenMMFormat>2</ActOpenMMFormat>
+    <ActOpenMMFormat>3</ActOpenMMFormat>
   </Info>
   <AtomTypes>
     <Type name="o2_1" class="o2_b" element="O" mass="15.8994"/>
@@ -88,12 +88,8 @@
     <PerTorsionParameter name="kimp"/>
     <Improper class1="c2_b" class2="c3_b" class3="c3_b" class4="o2_b" kimp="1"/>
   </CustomTorsionForce>
-  <CustomNonbondedForce energy="select(epsilon*rmin*gamma,( epsilon*((delta + 2*gamma + 6)/(2*gamma)) * (1/(1+((r/rmin)^6))) * (  ((6+delta)/(delta + 2*gamma + 6)) * exp(gamma*(1-(r/rmin))) -1 ) - (epsilon/(1+(r/rmin)^delta)) ),0)" bondCutoff="0">
+  <CustomNonbondedForce energy="select(epsilon*rmin*gamma,( epsilon*((delta + 2*gamma + 6)/(2*gamma)) * (1/(1+((r/rmin)^6))) * (  ((6+delta)/(delta + 2*gamma + 6)) * exp(gamma*(1-(r/rmin))) -1 ) - (epsilon/(1+(r/rmin)^delta)) ),0); rmin=sqrt(rmin1*rmin2); epsilon=sqrt(epsilon1*epsilon2); gamma=sqrt(gamma1*gamma2); delta=sqrt(delta1*delta2)" bondCutoff="0">
     <GlobalParameter name="pot-GENERALIZED_BUCKINGHAM" defaultValue="1"/>
-    <GlobalParameter name="cr-delta_Geometric" defaultValue="1"/>
-    <GlobalParameter name="cr-epsilon_Geometric" defaultValue="1"/>
-    <GlobalParameter name="cr-gamma_Geometric" defaultValue="1"/>
-    <GlobalParameter name="cr-rmin_Geometric" defaultValue="1"/>
     <GlobalParameter name="nexcl" defaultValue="0"/>
     <PerParticleParameter name="rmin"/>
     <PerParticleParameter name="epsilon"/>

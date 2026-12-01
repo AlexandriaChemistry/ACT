@@ -68,7 +68,9 @@ typedef struct {
     std::vector<const char *> param;
     //! \brief Energy expression used to populate OpenMM force field files
     const std::string         energy;
-    //! \brief A prefactor for implementing combination rules in OpenMM force field files
+    /*! \brief Definitions of the names in the energy expression that are
+     * not parameters, for OpenMM force field files, separated by semicolons
+     */
     const std::string         prefactor;
 } PotentialProperties;
 
@@ -97,7 +99,7 @@ const std::string &potentialToString(Potential p);
  */
 const std::string &potentialToEnergy(Potential p);
 
-/*! \brief Convert potential into prefactors for the energy expression
+/*! \brief Convert potential into the definitions for the energy expression
  * \param[in] p The potential type
  * \return A string
  */

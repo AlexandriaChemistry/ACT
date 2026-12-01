@@ -7,7 +7,7 @@
 <ForceField>
   <Info>
     <Source>Alexandria Chemistry Toolkit</Source>
-    <ActOpenMMFormat>2</ActOpenMMFormat>
+    <ActOpenMMFormat>3</ActOpenMMFormat>
   </Info>
   <AtomTypes>
     <Type name="c2" class="c2_b" element="C" mass="11.9107"/>
@@ -79,11 +79,8 @@
     <Improper class1="c2_b" class2="h_b" class3="c2_b" class4="o2_b" kimp="1"/>
     <Improper class1="c2_b" class2="h_b" class3="c2_b" class4="c2_b" kimp="1"/>
   </CustomTorsionForce>
-  <CustomNonbondedForce energy="select(epsilon*sigma,(((2*epsilon)/(1-(3/(gamma+3)))) * (1.0/(1.0+(r/sigma)^6)) * ((3/(gamma+3))*exp(gamma*(1-(r/sigma)))-1)),0)" bondCutoff="0">
+  <CustomNonbondedForce energy="select(epsilon*sigma,(((2*epsilon)/(1-(3/(gamma+3)))) * (1.0/(1.0+(r/sigma)^6)) * ((3/(gamma+3))*exp(gamma*(1-(r/sigma)))-1)),0); sigma=sqrt(sigma1*sigma2); epsilon=sqrt(epsilon1*epsilon2); gamma=sqrt(gamma1*gamma2)" bondCutoff="0">
     <GlobalParameter name="pot-WANG_BUCKINGHAM" defaultValue="1"/>
-    <GlobalParameter name="cr-epsilon_Geometric" defaultValue="1"/>
-    <GlobalParameter name="cr-gamma_Geometric" defaultValue="1"/>
-    <GlobalParameter name="cr-sigma_Geometric" defaultValue="1"/>
     <GlobalParameter name="nexcl" defaultValue="0"/>
     <PerParticleParameter name="sigma"/>
     <PerParticleParameter name="epsilon"/>

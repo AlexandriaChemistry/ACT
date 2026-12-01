@@ -829,31 +829,35 @@ static std::string energyExpression(Potential p)
     return energy;
 }
 
+//! The per particle parameter for the kind of particle, see CombinationNames
+static const char *particleKind = "vsite";
+
+/*! \brief The energy expression of a nonbonded potential of pairs of
+ * particles for OpenMM, with its combination rules
+ *
+ * The expression of the potential is in terms of the parameters of a
+ * pair. A definition in an expression of OpenMM can use the names that
+ * are defined after it, hence the combination rules, which give the
+ * parameters of the pair from those of the two particles, come last.
+ * \param[in] fs The interaction, with its potential and combination rules
+ * \return the expression
+ * \throws gmx::InvalidInputError if a parameter has no combination rule
+ */
+static std::string pairEnergyExpression(const ForceFieldParameterList &fs)
+{
+    const auto pnames  = potentialToParameterName(fs.potential());
+    const bool hasKind = std::any_of(pnames.begin(), pnames.end(),
+                                     [](const char *pname) { return 0 == std::strcmp(pname, particleKind); });
+    return energyExpression(fs.potential()) + "; " +
+        combinationRuleExpressions(fs.potential(), fs.combinationRules(), hasKind ? particleKind : "");
+}
+
 //! \brief Add potential entry
 static void add_potential(xmlNodePtr       parent,
                           const Potential &p)
 {
     // Prepend the name with pot_ to indicate what kind of parameter this is
     add_global(parent, "pot-" + potentialToString(p), 1);
-}
-
-//! Add combination rule
-static void add_combrules(xmlNodePtr                     parent,
-                          const ForceFieldParameterList &fs)
-{
-    const auto &crules = fs.combinationRules();
-    for(const auto &cr : crules)
-    {
-        // \todo Check GeneralizedMean implementation here and in act_openmm.py
-        const std::string name = "cr-" + cr.first + "_" + combinationRuleName(cr.second.rule());
-        add_global(parent, name, 1);
-        if (CombRule::GeneralizedMean == cr.second.rule())
-        {
-            auto gp = add_xml_child(parent, exml_names(xmlEntryOpenMM::GLOBALPARAMETER));
-            add_xml_char(gp, exml_names(xmlEntryOpenMM::NAME), (name + "Exp").c_str());
-            add_xml_double(gp, exml_names(xmlEntryOpenMM::DEFAULTVALUE), cr.second.ffplConst().value());
-        }
-    }
 }
 
 void OpenMMWriter::addXmlSpecial(xmlNodePtr                       parent,
@@ -888,13 +892,12 @@ void OpenMMWriter::addXmlSpecial(xmlNodePtr                       parent,
             setNexcl(std::stoi(fs.optionValue(nnn)));
         }
         add_global(specPtr, "nexcl", nexcl());
-        add_combrules(specPtr, fs);
         // Bondcutoff should be the same for all NonBonded and CustomNobonded forces
         // even though  we determine exclusions ourselves in the Python interface.
         add_xml_int(specPtr, "bondCutoff", nexcl());
-        // The whole expression, since OpenMM uses this force as it is
-        // written here.
-        add_xml_char(specPtr, "energy", energyExpression(fs.potential()).c_str());
+        // The whole expression, with the combination rules of the force
+        // field, since OpenMM uses this force as it is written here.
+        add_xml_char(specPtr, "energy", pairEnergyExpression(fs).c_str());
         auto pname = potentialToParameterName(fs.potential());
         if (itype == itVC || itype == itIC)
         {
@@ -941,17 +944,31 @@ void OpenMMWriter::addXmlSpecial(xmlNodePtr                       parent,
                     auto nbParamPtr = add_xml_child(specPtr, exml_names(xmlEntryOpenMM::ATOM_RES));
                     add_xml_char(nbParamPtr, exml_names(xmlEntryOpenMM::TYPE_RES), type1.c_str());
                     auto pname = potentialToParameterName(fs.potential());
-                    const char *vsite = "vsite";
                     for(size_t j = 0; j < pname.size(); j++)
                     {
-                        if ((Mutability::Dependent != param[pname[j]].mutability()))
+                        if (0 == std::strcmp(particleKind, pname[j]))
+                        {
+                            // The kind of particle, for the combination
+                            // rule that depends on it (Kronecker), see
+                            // CombinationNames
+                            // The site of the second charge of an atom
+                            // is part of that atom in ACT, and has no
+                            // interaction of its own.
+                            int kind = 0;
+                            if (aType->apType() == ActParticle::Shell || aType->secondChargeSite())
+                            {
+                                kind = 2;
+                            }
+                            else if (aType->apType() == ActParticle::Vsite)
+                            {
+                                kind = 1;
+                            }
+                            add_xml_int(nbParamPtr, particleKind, kind);
+                        }
+                        else if (param.count(pname[j]) > 0 &&
+                                 Mutability::Dependent != param[pname[j]].mutability())
                         {
                             add_xml_double(nbParamPtr, pname[j], param[pname[j]].internalValue());
-                        }
-                        if (itype == itVC && std::strncmp(vsite, pname[j], strlen(vsite)) == 0)
-                        {
-                            int val = aType->apType() == ActParticle::Vsite ? 1: 0;
-                            add_xml_int(nbParamPtr, vsite, val);
                         }
                     }
                     count += 1;
@@ -996,16 +1013,15 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
     else
     {
         // Van der Waals: the expression of the potential with the
-        // definitions it needs. The combination rules are added to it by
-        // the python interface, from the names of the global parameters.
+        // definitions it needs and the combination rules of the force
+        // field.
         customNBPtr  = add_xml_child(parent, exml_names(xmlEntryOpenMM::CUSTOMNONBONDEDFORCE));
-        add_xml_char(customNBPtr, "energy", energyExpression(fs.potential()).c_str());
+        add_xml_char(customNBPtr, "energy", pairEnergyExpression(fs).c_str());
         // Bondcutoff should be zero for CustomNobondedForce since we determine exclusions
         // ourselves in the Python interface.
         add_xml_int(customNBPtr, "bondCutoff", 0);
 
         add_potential(customNBPtr, fs.potential());
-        add_combrules(customNBPtr, fs);
         add_global(customNBPtr, "nexcl", nexcl());
 
         // This order is important!
