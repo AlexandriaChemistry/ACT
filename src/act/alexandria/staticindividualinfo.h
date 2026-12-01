@@ -151,13 +151,20 @@ public:
     /*! \brief Add up the \f$ \chi^2 \f$ components
      * Sum over the energies of the cores if desired.
      * Also multiplies the terms by the weighting factors.
+     * An evaluation fails if one of the processes that computed it failed,
+     * or if the total is not a number. Its total is then infinite, such
+     * that the Monte Carlo step is rejected, see MCMCMutator::finishStep.
      * \param[in] msghandler MsgHandler for output and debugging
      * \param[in] parallel  Whether or not to sum in parallel
      * \param[in] ims       The selection dataset to sum
+     * \param[in] failed    Whether the evaluation failed in this process,
+     *                      see ACMFitnessComputer::calcDeviation
+     * \return whether the evaluation failed
      */
-    void sumChiSquared(MsgHandler       *msghandler,
+    bool sumChiSquared(MsgHandler       *msghandler,
                        bool             parallel,
-                       iMolSelect       ims);
+                       iMolSelect       ims,
+                       bool             failed = false);
 
     /* * * * * * * * * * * * * * * * * * * * * *
     * BEGIN: ForceField stuff                     *

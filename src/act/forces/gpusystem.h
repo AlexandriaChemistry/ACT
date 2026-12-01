@@ -522,8 +522,9 @@ public:
     /*! \brief The chi squared of the evaluation of a step and the Metropolis criterion
      * \param[in] step   The step
      * \param[in] params The parameter it changed, of each replica
+     * \param[in] failed Whether the evaluation failed, see gpu::chainStepAfter
      */
-    void chainFinish(size_t step, const std::vector<int> &params);
+    void chainFinish(size_t step, const std::vector<int> &params, bool failed = false);
 
     /*! \brief The results of the steps, waits for the GPU
      * What the processor kept of the charges and the values on the GPU is

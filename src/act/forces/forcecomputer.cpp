@@ -1474,6 +1474,26 @@ static bool shellsStalled(const ConformationData *cdata, size_t c, size_t fragme
     return stallIterations > 0 && i < st.stall.size() && st.stall[i] >= stallIterations;
 }
 
+/*! \brief Report a displacement that is not a number again, with the molecule
+ * \param[in] mol The molecule whose shells were moved
+ * \param[in] ex  The error of moveCoordinate
+ * \throws NonFiniteError always
+ */
+[[noreturn]] static void nonFiniteIn(const ACTMol &mol, const NonFiniteError &ex)
+{
+    GMX_THROW(NonFiniteError(gmx::formatString("%s in molecule %s", ex.what(), mol.getMolname().c_str())));
+}
+
+void ForceComputer::checkFailRelaxation(const char *what) const
+{
+    if (failNextRelaxation_)
+    {
+        failNextRelaxation_ = false;
+        GMX_THROW(NonFiniteError(gmx::formatString("A displacement of %s was not a number, as a test asked for",
+                                                   what)));
+    }
+}
+
 void ForceComputer::relaxMonomer(MsgHandler                  *msghandler,
                                  const ForceField            *pd,
                                  size_t                       im,
@@ -1505,6 +1525,7 @@ void ForceComputer::relaxMonomer(MsgHandler                  *msghandler,
     // On the GPU, if possible, for all molecules at once
     const bool relaxAll[2] = { true, true };
     size_t     nComputed   = 0;
+    checkFailRelaxation("the shells of the monomers");
     if (relaxShellsGpu(pd, allmols, im, relaxAll, maxiter_, msForceToler_, maxShellDistance,
                        minShellStep, maxShellStep, stallIterations_, allForces, &nComputed))
     {
@@ -1530,8 +1551,15 @@ void ForceComputer::relaxMonomer(MsgHandler                  *msghandler,
             auto &mons  = *mol.monomerCoords(im);
             auto &act   = active[k];
             // Relax monomers first.
-            updateShells(&tops[im], 0, pols[im].nShell(), pols[im].isShell(),
-                         0, maxShellDistance, mol.conformationData(im), &act);
+            try
+            {
+                updateShells(&tops[im], 0, pols[im].nShell(), pols[im].isShell(),
+                             0, maxShellDistance, mol.conformationData(im), &act);
+            }
+            catch (const NonFiniteError &ex)
+            {
+                nonFiniteIn(mol, ex);
+            }
             act.erase(std::remove_if(act.begin(), act.end(),
                                      [&mons](size_t c) { return mons[c].done; }),
                       act.end());
@@ -1644,9 +1672,16 @@ void ForceComputer::relaxDimer(MsgHandler                  *msghandler,
                     {
                         dims[c].done = false;
                     }
-                    updateShells(&tops[im], fh->atomStart()[im],
-                                 pols[im].nShell(), pols[im].isShell(),
-                                 im, maxShellDistance, mol.conformationData(2), &act);
+                    try
+                    {
+                        updateShells(&tops[im], fh->atomStart()[im],
+                                     pols[im].nShell(), pols[im].isShell(),
+                                     im, maxShellDistance, mol.conformationData(2), &act);
+                    }
+                    catch (const NonFiniteError &ex)
+                    {
+                        nonFiniteIn(mol, ex);
+                    }
                     for(size_t i = 0; i < act.size(); i++)
                     {
                         done[i] = done[i] && dims[act[i]].done;
@@ -2015,6 +2050,7 @@ void ForceComputer::computeRelaxedEnergiesGpu(MsgHandler                        
         gs.computeForces(-2);
     }
     const bool all[2] = { true, true };
+    checkFailRelaxation("the shells of the monomers on the GPU");
     { const ScopedTimer rt(relaxT); size_t nf = 0; nShellIter_ += gs.relax(-1, all, settings, &nf); nShellConvergeFailed_ += nf; }
     // Both monomers at once
     { const ScopedTimer et(energyT); gs.compute(-2, false); }
@@ -2155,6 +2191,7 @@ void ForceComputer::chainEvaluateGpu(const ForceField *pd, const std::vector<ACT
     }
     const bool all[2] = { true, true };
     size_t nf = 0;
+    checkFailRelaxation("the shells of the monomers in the chain on the GPU");
     nShellIter_ += gs.relax(-1, all, settings, &nf);
     nShellConvergeFailed_ += nf;
     gs.compute(-2, false);

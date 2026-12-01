@@ -45,6 +45,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -4542,7 +4543,7 @@ void chainStepBefore(System *sys, size_t step)
     });
 }
 
-void chainStepAfter(System *sys, size_t step)
+void chainStepAfter(System *sys, size_t step, bool failed)
 {
     auto   v    = chainView(sys);
     auto   dS   = sys->chainSteps_;
@@ -4574,7 +4575,13 @@ void chainStepAfter(System *sys, size_t step)
         size_t           rs    = r*nstep + step;
         double          *state = dSt + 4*r;
         double          *p     = v.params + r*np;
-        double           curr  = v.total(r);
+        // A failed evaluation, or one that is not a number, is infinite and
+        // rejected, as in StaticIndividualInfo::sumChiSquared
+        double           curr  = failed ? std::numeric_limits<double>::infinity() : v.total(r);
+        if (sycl::isnan(curr))
+        {
+            curr = std::numeric_limits<double>::infinity();
+        }
         v.chi2[r]              = curr;
         const ChainStep &st    = dS[rs];
         uint32_t         j     = st.param;
@@ -4615,7 +4622,8 @@ void chainStepAfter(System *sys, size_t step)
             }
         }
     });
-    if (v.nmol > 0)
+    // The deviations of a failed evaluation are not those of its values
+    if (v.nmol > 0 && !failed)
     {
         // The keys are those of the values tried, also if the step was rejected
         sys->queue_->parallel_for(sycl::range<1>(v.nmol), [=](sycl::id<1> id)

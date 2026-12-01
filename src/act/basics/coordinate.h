@@ -65,6 +65,27 @@ constexpr double coordinateUnit  = 1/coordinateScale;
 //! The largest magnitude of a coordinate in nm, 2^7
 constexpr double coordinateMax   = 128.0;
 
+/*! \brief A displacement that is not a number, for instance from a force that is not finite
+ * In training it makes the evaluation of the parameters fail, see
+ * ACMFitnessComputer::calcDeviation, elsewhere it ends the program.
+ */
+class NonFiniteError : public gmx::RangeError
+{
+public:
+    //! \copydoc gmx::RangeError::RangeError
+    explicit NonFiniteError(const gmx::ExceptionInitializer &details)
+        : gmx::RangeError(details) {}
+};
+
+/*! \brief Report a displacement that is not a number, kept out of line
+ * \param[in] d The displacement in nm
+ * \throws NonFiniteError always
+ */
+[[noreturn, gnu::cold, gnu::noinline]] inline void nonFiniteError(double d)
+{
+    GMX_THROW(NonFiniteError(gmx::formatString("A displacement of %g nm is not a number", d)));
+}
+
 /*! \brief Report a coordinate beyond the range, kept out of line
  * \param[in] x The coordinate in nm
  * \throws gmx::RangeError always
@@ -160,12 +181,16 @@ inline Coordinate coordinateSum(Coordinate a, Coordinate b)
  * \param[in] c The coordinate
  * \param[in] d The displacement in nm
  * \return the moved coordinate
- * \throws gmx::RangeError if the displacement is not a number
+ * \throws NonFiniteError if the displacement is not a number
  */
 inline Coordinate moveCoordinate(Coordinate c, double d)
 {
     // Displacements of less than a nm, as when relaxing shells, fit in the
-    // integers without checking the range
+    // integers without checking the range. NaN fails that comparison.
+    if (!(std::abs(d) < 1) && std::isnan(d)) [[unlikely]]
+    {
+        nonFiniteError(d);
+    }
     Coordinate step = (std::abs(d) < 1) ? static_cast<Coordinate>(std::rint(d*coordinateScale)) : toCoordinateClamped(d);
     Coordinate moved;
     if (__builtin_add_overflow(c, step, &moved))

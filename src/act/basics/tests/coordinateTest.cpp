@@ -92,6 +92,20 @@ TEST(CoordinateTest, Range)
     EXPECT_THROW(toCoordinate(HUGE_VAL), gmx::RangeError);
 }
 
+// Test: A move beyond the range ends at the range, a move by a displacement
+// that is not a number is a NonFiniteError, which is a gmx::RangeError
+TEST(CoordinateTest, Move)
+{
+    Coordinate c = toCoordinate(1.0);
+    EXPECT_EQ(toCoordinate(1.25), moveCoordinate(c, 0.25));
+    EXPECT_EQ(toCoordinate(-2.0), moveCoordinate(c, -3.0));
+    EXPECT_EQ(toCoordinate(0.999*coordinateMax), moveCoordinate(c, HUGE_VAL));
+    // The step is clamped to the range, which ends within it from here
+    EXPECT_EQ(c + toCoordinate(-0.999*coordinateMax), moveCoordinate(c, -HUGE_VAL));
+    EXPECT_THROW(moveCoordinate(c, std::nan("")), NonFiniteError);
+    EXPECT_THROW(moveCoordinate(c, -std::nan("")), gmx::RangeError);
+}
+
 // Test: Differences are exact wherever the coordinates are, also across the
 // ends of the range, as long as they are less than the range apart
 TEST(CoordinateTest, Difference)

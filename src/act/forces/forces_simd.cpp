@@ -4473,7 +4473,7 @@ void GpuTrainingSystem::chainBegin(const std::vector<gpu::ChainStep> &, const st
                                    const std::vector<double> &, const std::vector<char> &,
                                    const std::vector<double> &) {}
 void GpuTrainingSystem::chainPropose(size_t, const std::vector<int> &, const ForceField *) {}
-void GpuTrainingSystem::chainFinish(size_t, const std::vector<int> &) {}
+void GpuTrainingSystem::chainFinish(size_t, const std::vector<int> &, bool) {}
 void GpuTrainingSystem::chainEnd(std::vector<gpu::ChainResults> *results) { results->clear(); }
 void GpuTrainingSystem::copyRelaxedMonomerShells() {}
 void GpuTrainingSystem::saveDimers() {}
@@ -7264,10 +7264,16 @@ void GpuTrainingSystem::chainPropose(size_t step, const std::vector<int> &params
     gpu::chainSkip(im.system, true);
 }
 
-void GpuTrainingSystem::chainFinish(size_t step, const std::vector<int> &params)
+void GpuTrainingSystem::chainFinish(size_t step, const std::vector<int> &params, bool failed)
 {
     auto &im = *impl_;
-    gpu::chainStepAfter(im.system, step);
+    gpu::chainStepAfter(im.system, step, failed);
+    if (failed)
+    {
+        // The relaxation stopped at the displacement, see relax, before the
+        // shells of this step could be kept, those of the next step can be
+        im.notFinite = false;
+    }
     // The value of a rejected change is that from before again, which the
     // next step makes the charges for, if they depend on it
     const auto qv = im.chainChanges(params);

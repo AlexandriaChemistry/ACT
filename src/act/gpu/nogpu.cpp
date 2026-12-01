@@ -284,7 +284,7 @@ void chainStepBefore(System *, size_t)
 {
 }
 
-void chainStepAfter(System *, size_t)
+void chainStepAfter(System *, size_t, bool)
 {
 }
 

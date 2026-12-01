@@ -131,6 +131,36 @@ private:
     bool                                           gpuWhyNotReported_ = false;
     //! For each dataset, whether its molecules have data of the targets of the charge properties, see needChargeProperties
     std::map<iMolSelect, std::map<eRMS, bool>>     qPropsData_;
+    //! The evaluations that failed, in all and since the last that did not, see evaluationDone
+    size_t                                         nFailed_ = 0, nFailedInRow_ = 0;
+    //! The failures that are reported each, the others are only counted
+    static constexpr size_t                        maxFailureWarnings_ = 10;
+    //! The failures in a row after which training stops, since the parameters cannot be evaluated
+    static constexpr size_t                        maxFailedInRow_ = 100;
+
+    /*! \brief Count an evaluation, report it if it failed, see sumChiSquared
+     * Stops after maxFailedInRow_ failures in a row, which the master and
+     * the middlemen decide, as their helpers wait for them.
+     * \param[in] msghandler For messages
+     * \param[in] failed     Whether it failed
+     * \param[in] why        Why, if this process knows, see DeviationTask
+     */
+    void evaluationDone(MsgHandler *msghandler, bool failed, const std::string &why);
+
+    //! The evaluations in training, for ACT_FAIL_RELAXATION, see armFailure
+    size_t nEvaluationsArmed_ = 0;
+
+    /*! \brief For developers and tests, let the n-th evaluation in training fail
+     * With ACT_FAIL_RELAXATION=n, the relaxation of the n-th evaluation in
+     * training of this process fails, see ForceComputer::failNextRelaxation,
+     * which is each one of the task CalcDev::Compute, as in a step of the
+     * Monte Carlo chain, or a step of the chain on the GPU. With n:rank only
+     * in the process of that rank. It is read each time, such that a test
+     * can set it.
+     * \param[in] arm Whether to count this evaluation, false after it, which
+     *                takes back a request that no relaxation used
+     */
+    void armFailure(bool arm);
 
 
     /*! \brief Make the charges of a molecule on the processor
@@ -359,7 +389,10 @@ public:
                    std::vector<gpu::ChainResults>                 *results);
 
     /*! \brief Computes deviation from target
-     * As prepareDeviation, computeEnergies and finishDeviation.
+     * As prepareDeviation, computeEnergies and finishDeviation. If a
+     * displacement of a shell is not a number in any of the processes, the
+     * evaluation fails: its deviation is infinite, which rejects the step of
+     * the Monte Carlo chain, and the molecule is reported, see NonFiniteError.
      * \param[in] msghandler   Message Handler
      * \param[in] task         The task at hand
      * \param[in] ims          The dataset to do computations on
@@ -401,6 +434,10 @@ public:
         bool                             haveKeys = false;
         //! Whether the chain on the GPU checks this evaluation, see checkChain
         bool                             chainCheck = false;
+        //! Whether the evaluation failed in this process, since a displacement
+        //! of a shell was not a number, and why, see calcDeviation
+        bool                             failed = false;
+        std::string                      failure;
     };
 
     /*! \brief Make the Monte Carlo chain on the GPU for the molecules of the dependencies
@@ -557,6 +594,14 @@ public:
     
     //! \return the number of devComputers
     size_t numDevComputers() const { return devComputers_.size(); }
+
+    //! \return the number of evaluations, or steps of chains on the GPU, that failed
+    size_t numFailed() const { return nFailed_; }
+
+    /*! \brief Write how many evaluations failed, if any, see evaluationDone
+     * \param[in] msghandler For messages
+     */
+    void reportFailures(MsgHandler *msghandler) const;
 
     //! \return forceComputer
     const ForceComputer *forceComputer() const { return forceComp_; }
