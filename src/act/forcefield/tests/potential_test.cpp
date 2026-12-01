@@ -65,7 +65,10 @@ TEST(PotentialEnergyExpression, KnownNames)
     // particles and the functions that are used
     const std::set<std::string> openMM = {
         "r", "theta", "p1", "p2", "p3", "distance", "angle",
-        "exp", "sqrt", "step", "select", "min", "max", "erf"
+        "exp", "sqrt", "step", "select", "min", "max", "erf",
+        // The charges and their widths, and the global parameters for
+        // long range electrostatics
+        "charge1", "charge2", "zeta1", "zeta2", "act_ewald_alpha", "act_rf_shift"
     };
     const std::regex name("[A-Za-z_][A-Za-z_0-9]*");
     for (const auto &pp : potprops)

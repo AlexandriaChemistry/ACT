@@ -5,6 +5,10 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <!DOCTYPE ForceField.dtd PUBLIC "ForceField.dtd" "ForceField.dtd">
 <ForceField>
+  <Info>
+    <Source>Alexandria Chemistry Toolkit</Source>
+    <ActOpenMMFormat>2</ActOpenMMFormat>
+  </Info>
   <AtomTypes>
     <Type name="f_1" class="f_b" element="F" mass="18.9984"/>
     <Type name="hf_1" class="hf_b" element="H" mass="1.0079"/>
@@ -38,24 +42,32 @@
   <RBTorsionForce energy="0"/>
   <CustomNonbondedForce energy="select(epsilon*sigma,( epsilon*( ( (1+ delta)/((r/sigma)+ delta))^7 ) * ( ( (1+ gamma)/(((r/sigma)^7) +gamma )  ) -2 ) ),0)" bondCutoff="0">
     <GlobalParameter name="pot-LJ14_7" defaultValue="1"/>
-    <GlobalParameter name="pot-COULOMB_GAUSSIAN" defaultValue="1"/>
     <GlobalParameter name="cr-delta_Arithmetic" defaultValue="1"/>
     <GlobalParameter name="cr-epsilon_Geometric" defaultValue="1"/>
     <GlobalParameter name="cr-gamma_Arithmetic" defaultValue="1"/>
     <GlobalParameter name="cr-sigma_Volumetric" defaultValue="1"/>
     <GlobalParameter name="nexcl" defaultValue="2"/>
-    <GlobalParameter name="prefactor-" defaultValue="1"/>
-    <UseAttributeFromResidue name="charge"/>
     <PerParticleParameter name="sigma"/>
     <PerParticleParameter name="epsilon"/>
     <PerParticleParameter name="gamma"/>
     <PerParticleParameter name="delta"/>
+    <Atom type="f_1" sigma="0.3625027994285" epsilon="0.07954896132852" gamma="0.05073852482308" delta="0.2067121318839"/>
+    <Atom type="hf_1" sigma="0.09384739108763" epsilon="0.1720703542802" gamma="0.1161612264701" delta="0.4716824869701"/>
+    <Atom type="v2f1_1" sigma="0.3625027994285" epsilon="0.07954896132852" gamma="0.05073852482308" delta="0.2067121318839"/>
+    <Atom type="v2f2_1" sigma="0" epsilon="0" gamma="0" delta="0"/>
+  </CustomNonbondedForce>
+  <CustomNonbondedForce energy="138.93545764*charge1*charge2*((screen-erf(act_ewald_alpha*r))/r-act_rf_shift); screen=select(zeta1*zeta2, erf((zeta1*zeta2*r)/sqrt((zeta1^2)+(zeta2^2))), select(zeta1+zeta2, select(zeta1, erf(zeta1*r), erf(zeta2*r)), 1))" bondCutoff="0">
+    <GlobalParameter name="pot-COULOMB_GAUSSIAN" defaultValue="1"/>
+    <GlobalParameter name="nexcl" defaultValue="2"/>
+    <GlobalParameter name="act_ewald_alpha" defaultValue="0"/>
+    <GlobalParameter name="act_rf_shift" defaultValue="0"/>
+    <UseAttributeFromResidue name="charge"/>
     <PerParticleParameter name="charge"/>
     <PerParticleParameter name="zeta"/>
-    <Atom type="f_1" sigma="0.3625027994285" epsilon="0.07954896132852" gamma="0.05073852482308" delta="0.2067121318839" zeta="0"/>
-    <Atom type="hf_1" sigma="0.09384739108763" epsilon="0.1720703542802" gamma="0.1161612264701" delta="0.4716824869701" zeta="0"/>
-    <Atom type="v2f1_1" sigma="0.3625027994285" epsilon="0.07954896132852" gamma="0.05073852482308" delta="0.2067121318839" zeta="0"/>
-    <Atom type="v2f2_1" sigma="0" epsilon="0" gamma="0" delta="0" zeta="0"/>
+    <Atom type="f_1" zeta="0"/>
+    <Atom type="hf_1" zeta="0"/>
+    <Atom type="v2f1_1" zeta="0"/>
+    <Atom type="v2f2_1" zeta="0"/>
   </CustomNonbondedForce>
   <NonbondedForce coulomb14scale="1" lj14scale="1">
     <UseAttributeFromResidue name="charge"/>
