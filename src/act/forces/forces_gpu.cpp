@@ -237,6 +237,11 @@ bool gpuVsiteParameters(InteractionType itype, const TopologyEntry &b, int index
         use(0, vsite3fdA);
         use(1, vsite3fdB);
         return true;
+    case InteractionType::VSITE3FAD:
+        // The angle and the distance, the GPU computes the cosine and sine
+        use(0, vsite3fadA);
+        use(1, vsite3fadB);
+        return true;
     case InteractionType::VSITE3OUT:
         use(0, vsite3outA);
         use(1, vsite3outB);
@@ -293,6 +298,7 @@ bool gpuVsiteEntry(InteractionType itype, const TopologyEntry &b, gpu::VsiteEntr
     case InteractionType::VSITE3:
     case InteractionType::VSITE3S:    ve->kind = gpu::VsiteKind::Linear3; break;
     case InteractionType::VSITE3FD:   ve->kind = gpu::VsiteKind::Fd3; break;
+    case InteractionType::VSITE3FAD:  ve->kind = gpu::VsiteKind::Fad3; break;
     case InteractionType::VSITE3OUT:
     case InteractionType::VSITE3OUTS: ve->kind = gpu::VsiteKind::Out3; secondFirst(); break;
     case InteractionType::VSITE4:

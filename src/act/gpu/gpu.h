@@ -572,6 +572,8 @@ enum class VsiteKind : uint32_t
     Linear3,
     //! In the plane of three parents at a fixed distance: a p[0], b p[1]
     Fd3,
+    //! In the plane of three parents at a fixed angle p[0] (radians) and distance p[1]
+    Fad3,
     //! Out of the plane of three parents: a p[0], b p[1], c p[2] including the sign
     Out3,
     //! A combination of four parents: a p[0], b p[1], c p[2]

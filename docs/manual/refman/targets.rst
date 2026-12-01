@@ -200,6 +200,11 @@ In total, well over 80 parameter categories can be trained using the ACT.
    +--------------+---------------------+---------------------------------------+
    | VSITE4S3     |                     | vs4s3a                                |
    +--------------+---------------------+---------------------------------------+
+
+The virtual site VSITE3FAD is constructed from three atoms *i*, *j* and *k*
+as function 3 of virtual_sites3 in GROMACS: it lies in the plane of the three
+atoms, at the distance vs3fad_b (in nm) from atom *i* and at the angle
+vs3fad_a (in degrees) with the bond from *i* to *j*, on the side of atom *k*.
    
 .. table:: Parameters related to charge algorithms that can be trained using ACT. Note that the parameter names are case-sensitive. Equations will be added later.
    :name: eem_parameters

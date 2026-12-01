@@ -375,6 +375,30 @@ inline void vsitePosition(VsiteKind kind, const float *p, const float r[3][3], f
         }
         return;
     }
+    case VsiteKind::Fad3:
+    {
+        // As constr_vsite3FAD: xij = xj - xi, xjk = xk - xj, xp the part
+        // of xjk perpendicular to xij, x = xi + d cos(theta) xij/|xij|
+        // + d sin(theta) xp/|xp|
+        float xjk[3], xp[3];
+        for (int d = 0; d < 3; d++)
+        {
+            xjk[d] = r[1][d] - r[0][d];
+        }
+        float invdij = sycl::rsqrt(dot(r[0], r[0]));
+        float c1     = invdij*invdij*dot(r[0], xjk);
+        for (int d = 0; d < 3; d++)
+        {
+            xp[d] = xjk[d] - c1*r[0][d];
+        }
+        float a1 = p[1]*sycl::cos(p[0])*invdij;
+        float b1 = p[1]*sycl::sin(p[0])*sycl::rsqrt(dot(xp, xp));
+        for (int d = 0; d < 3; d++)
+        {
+            x[d] = a1*r[0][d] + b1*xp[d];
+        }
+        return;
+    }
     case VsiteKind::Out3:
     {
         // x = xi + a xij + b xik + c (xij x xik), xij = xj - xi, xik = xk - xi

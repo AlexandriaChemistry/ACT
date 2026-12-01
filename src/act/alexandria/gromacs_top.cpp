@@ -312,6 +312,8 @@ static void print_polarization(FILE                      *out,
  *   the vector between the outer atoms to the vector from the central
  *   atom to the first and GROMACS takes a point between the two outer
  *   atoms, such that a becomes a/(1+a),
+ * - VSITE3FAD is function 3 of virtual_sites3, with the same order of the
+ *   atoms and the angle in degrees,
  * - VSITE3OUT and VSITE3OUTS are function 4 of virtual_sites3, with the
  *   sign of the site in the last parameter,
  * - VSITE4, VSITE4S and VSITE4S3 are linear combinations of four
@@ -423,6 +425,11 @@ static void print_vsites(MsgHandler     *msg_handler,
                         lines["virtual_sites3"].push_back(line({ 1, 0, 2 }, 2, { params[vsite3fdA]/denom, b }));
                     }
                 }
+                break;
+            case InteractionType::VSITE3FAD:
+                // The same atoms as in GROMACS, the angle in degrees
+                lines["virtual_sites3"].push_back(line({ 0, 1, 2 }, 3, { params[vsite3fadA]*180.0/M_PI,
+                                                                         params[vsite3fadB] }));
                 break;
             case InteractionType::VSITE3OUT:
                 {
