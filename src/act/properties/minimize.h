@@ -40,6 +40,7 @@
 
 #include "act/alexandria/confighandler.h"
 #include "act/alexandria/molhandler.h"
+#include "act/basics/interactiontype.h"
 #include "act/import/compound_reader.h"
 #include "gromacs/math/vectypes.h"
 
@@ -51,6 +52,25 @@ class ForceComputer;
 class ForceField;
 class JsonTree;
 class MsgHandler;
+
+/*! \brief The number of decimals of the energies in kJ/mol that
+ * alexandria minimize and simulate write
+ *
+ * Five in double precision. In single precision four, as the energy of a
+ * structure then differs from that in double precision in the fourth
+ * decimal already, by 0.0001 to 0.004 kJ/mol for the compounds of the tests.
+ * \return the number of decimals
+ */
+int energyDecimals();
+
+/*! \brief Add energies in kJ/mol to a json tree, with energyDecimals decimals
+ * \param[inout] jtree    The tree, which gets an object with the energies
+ * \param[in]    name     The name of that object
+ * \param[in]    energies The energy of each term
+ */
+void addEnergies(JsonTree                                *jtree,
+                 const char                              *name,
+                 const std::map<InteractionType, double> &energies);
 
 /*! \brief What a minimization of a molecule gives, see minimizeStructure
  */
