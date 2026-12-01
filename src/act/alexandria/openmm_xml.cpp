@@ -464,6 +464,22 @@ public:
 
 };
 
+/*! \brief Add a mass, in six decimals
+ * OpenMM takes the mass of a shell from its atom, or from its virtual
+ * site, which has to end up with a mass of exactly zero. The mass of the
+ * shells that the user gives is a single precision number if ACT is
+ * built in single precision, 0.1 is then 0.1000000015, and the difference
+ * with the 0.1 that the user gives to OpenMM is a mass of the virtual
+ * site, which stops OpenMM.
+ * \param[in] parent The atom type
+ * \param[in] mass   The mass
+ */
+static void addXmlMass(xmlNodePtr parent,
+                       double     mass)
+{
+    add_xml_double(parent, exml_names(xmlEntryOpenMM::MASS), std::round(mass*1e6)/1e6);
+}
+
 void OpenMMWriter::addXmlElemMass(xmlNodePtr          parent,
                                   const ForceField   *pd,
                                   const ParticleType *aType)
@@ -488,18 +504,18 @@ void OpenMMWriter::addXmlElemMass(xmlNodePtr          parent,
                     mAtom = mAtom + drude->mass() - mDrude_;
                 }
             }
-            add_xml_double(parent, exml_names(xmlEntryOpenMM::MASS), mAtom);
+            addXmlMass(parent, mAtom);
         }
         break;
     case ActParticle::Shell:
         // All drudes get the same mass if specified on the command line
         if (mDrude_ > 0)
         {
-            add_xml_double(parent, exml_names(xmlEntryOpenMM::MASS), mDrude_);
+            addXmlMass(parent, mDrude_);
         }
         else
         {
-            add_xml_double(parent, exml_names(xmlEntryOpenMM::MASS), aType->mass());
+            addXmlMass(parent, aType->mass());
         }
         break;
     case ActParticle::Vsite:
@@ -859,11 +875,16 @@ void OpenMMWriter::addXmlSpecial(xmlNodePtr                       parent,
         // Bondcutoff should be the same for all NonBonded and CustomNobonded forces
         // even though  we determine exclusions ourselves in the Python interface.
         add_xml_int(specPtr, "bondCutoff", nexcl());
-        const auto energy = potentialToEnergy(fs.potential());
+        // The whole expression, with the definitions that the potential
+        // needs, since OpenMM uses this force as it is written here.
+        // Without them it stops on the names it does not know.
+        auto energy = potentialToEnergy(fs.potential());
+        const auto &prefactor = potentialToPreFactor(fs.potential());
+        if (!prefactor.empty())
+        {
+            energy += "; " + prefactor;
+        }
         add_xml_char(specPtr, "energy", energy.c_str());
-        std::string prefactor("prefactor-");
-        prefactor += potentialToPreFactor(fs.potential());
-        add_global(specPtr, prefactor, 1);
         auto pname = potentialToParameterName(fs.potential());
         if (itype == itVC || itype == itIC)
         {
