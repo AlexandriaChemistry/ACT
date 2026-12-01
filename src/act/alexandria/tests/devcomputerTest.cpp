@@ -1372,6 +1372,17 @@ protected:
         return mols;
     }
 
+    //! \return A function that makes the molecules of ions and water, see check12_6_4Induction
+    std::function<std::vector<ACTMol>(ForceField *, const ForceComputer *)> ionWaterMolecules()
+    {
+        return [this](ForceField *pd, const ForceComputer *fc)
+        {
+            MsgHandler msghandler;
+            return prepareMolecules(&msghandler, pd, fc, {},
+                                    fileManager().getInputFilePath("molprop/ion-water.xml"));
+        };
+    }
+
     /*! \brief Compare virtual sites on top of atoms to the second charges that replace them
      * The force field is read with and without replacing the virtual sites,
      * see ForceField::convertVsite1, and the charges, the energies of all
@@ -3324,6 +3335,236 @@ TEST_F(PropertyDevComputerTest, HarmonicsAfterFailedMinimization)
     // Only water
     EXPECT_EQ(1, t.totalWeight());
     EXPECT_TRUE(std::isfinite(t.chiSquared()));
+}
+
+/*! \brief Use the 12-6-4 potential for the van der Waals interactions
+ * The same sigma, epsilon and gamma for all particles but the shells,
+ * which have none, such that their relaxation does not depend on gamma.
+ * \param[inout] pd    The force field
+ * \param[in]    gamma The prefactor of the 1/r^4 term, see Eqn. 12_6_4
+ */
+static void use12_6_4(ForceField *pd, double gamma)
+{
+    auto *old = pd->findForces(InteractionType::VDW);
+    ForceFieldParameterList vdw(potentialToString(Potential::LJ12_6_4), old->canSwap());
+    for (const auto &opt : old->option())
+    {
+        vdw.addOption(opt.first, opt.second);
+    }
+    for (const auto &entry : old->parametersConst())
+    {
+        if (entry.first.atoms().size() != 1)
+        {
+            continue;
+        }
+        const auto &id    = entry.first.id();
+        const bool  shell = id.size() > 2 && id.compare(id.size() - 2, 2, "_s") == 0;
+        const std::map<std::string, std::pair<std::string, double>> values = {
+            { "sigma",   { "nm",         shell ? 0.0 : 0.3 } },
+            { "epsilon", { "kJ/mol",     shell ? 0.0 : 0.5 } },
+            { "gamma",   { "kJ/mol nm4", shell ? 0.0 : gamma } } };
+        for (const auto &name : potentialToParameterName(Potential::LJ12_6_4))
+        {
+            const auto &v = values.at(name);
+            vdw.addParameter(entry.first, name,
+                             ForceFieldParameter(v.first, v.second, 0, 1, 0, 1, Mutability::Bounded, true, true));
+        }
+    }
+    for (const auto &name : potentialToParameterName(Potential::LJ12_6_4))
+    {
+        vdw.addCombinationRule(name, "Geometric");
+    }
+    (*pd->forces())[InteractionType::VDW] = vdw;
+    // The parameters of the pairs, from the combination rules
+    MsgHandler msghandler;
+    generateDependentParameter(&msghandler, pd, true);
+}
+
+/*! \brief The energies of the dimer conformations of ions and water with 12-6-4
+ * Polarizable, with shells, see use12_6_4. Computed twice, such that
+ * nothing of the first evaluation is used again in the second: before it,
+ * the induction and the induction correction of all conformations are set
+ * to a large value, which must not be used.
+ * \param[in] fileManager For the input files
+ * \param[in] prepare     Makes the molecules, see PropertyDevComputerTest::prepareMolecules
+ * \param[in] gamma       The prefactor of the 1/r^4 term
+ * \param[in] induc2      Whether the second order induction is separate
+ * \param[in] onGpu       Whether the GPU computes the molecules
+ * \return The energies of each dimer conformation of each molecule
+ */
+static std::vector<std::map<InteractionType, double>>
+ionWater12_6_4(gmx::test::TestFileManager                                                   *fileManager,
+               const std::function<std::vector<ACTMol>(ForceField *, const ForceComputer *)> &prepare,
+               double                                                                        gamma,
+               bool                                                                          induc2,
+               bool                                                                          onGpu)
+{
+    ForceField pd;
+    readForceField(fileManager->getInputFilePath("forcefields/PG-pol-ions.xml"), &pd);
+    use12_6_4(&pd, gamma);
+    EXPECT_TRUE(pd.polarizable());
+    MsgHandler    msghandler;
+    ForceComputer forceComputer(1e-10, 100, pd.epsilonr());
+    forceComputer.setGpuResident(onGpu);
+    auto mols = prepare(&pd, &forceComputer);
+    std::vector<std::map<InteractionType, double>> first;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        if (pass == 1)
+        {
+            // Nothing of the induction and the induction correction before
+            // is used, unless a potential gives them again
+            for (auto &mol : mols)
+            {
+                for (size_t what = 0; what < 3; what++)
+                {
+                    auto &energies = mol.conformationData(what)->energies;
+                    for (auto itype : { InteractionType::INDUCTION, InteractionType::INDUCTIONCORRECTION })
+                    {
+                        auto term = energies.add(itype);
+                        for (size_t c = 0; c < energies.nconf(); c++)
+                        {
+                            term.set(c, 1000.0);
+                        }
+                    }
+                }
+            }
+        }
+        forceComputer.computeRelaxedEnergies(&msghandler, &pd, pointers(&mols), true, induc2, false);
+        EXPECT_TRUE(msghandler.ok());
+        std::vector<std::map<InteractionType, double>> result;
+        for (auto &mol : mols)
+        {
+            if (!mol.isDimer())
+            {
+                continue;
+            }
+            auto &energies = mol.conformationData(2)->energies;
+            for (size_t c = 0; c < energies.nconf(); c++)
+            {
+                result.push_back(energies.energies(c));
+            }
+        }
+        if (pass == 0)
+        {
+            first = result;
+        }
+        else
+        {
+            // The second evaluation gives the same energies as the first
+            EXPECT_EQ(first.size(), result.size());
+            for (size_t i = 0; i < first.size() && i < result.size(); i++)
+            {
+                EXPECT_EQ(first[i].size(), result[i].size()) << "conformation " << i;
+                for (const auto &e : first[i])
+                {
+                    const auto r = result[i].find(e.first);
+                    EXPECT_TRUE(r != result[i].end()) << interactionTypeToString(e.first);
+                    if (r == result[i].end())
+                    {
+                        continue;
+                    }
+                    // In single precision the sums of energies of hundreds
+                    // of kJ/mol may differ a little
+                    EXPECT_NEAR(e.second, r->second, GMX_DOUBLE ? 1e-6*(1 + std::abs(e.second)) : 1e-2)
+                        << interactionTypeToString(e.first) << " conformation " << i << " evaluated again";
+                }
+            }
+        }
+    }
+    return first;
+}
+
+/*! \brief Check that the 1/r^4 term of 12-6-4 is part of the induction
+ * With and without gamma, only the 1/r^4 term differs, since the shells
+ * have no van der Waals interactions. Its energy, the change of the
+ * interaction energy, has to be in the induction, and therefore in the
+ * induction plus exchange and in all electrostatics, while the other
+ * terms stay the same (issue 1032). The interaction energy is the sum of
+ * its terms.
+ * \param[in] fileManager For the input files
+ * \param[in] prepare     Makes the molecules, see ionWater12_6_4
+ * \param[in] induc2      Whether the second order induction is separate
+ * \param[in] onGpu       Whether the GPU computes the molecules
+ */
+static void check12_6_4Induction(gmx::test::TestFileManager                                                   *fileManager,
+                                 const std::function<std::vector<ACTMol>(ForceField *, const ForceComputer *)> &prepare,
+                                 bool                                                                          induc2,
+                                 bool                                                                          onGpu)
+{
+    SCOPED_TRACE(gmx::formatString("%s, %s", induc2 ? "separate second order induction" : "total induction",
+                                   onGpu ? "GPU" : "processor"));
+    const auto without = ionWater12_6_4(fileManager, prepare, 0.0, induc2, onGpu);
+    const auto with    = ionWater12_6_4(fileManager, prepare, 2e-3, induc2, onGpu);
+    ASSERT_EQ(without.size(), with.size());
+    ASSERT_LT(0u, with.size());
+    const double toler = GMX_DOUBLE ? 1e-7 : 1e-4;
+    const auto   get   = [](const std::map<InteractionType, double> &e, InteractionType t)
+    {
+        const auto ee = e.find(t);
+        return ee == e.end() ? 0.0 : ee->second;
+    };
+    double largest = 0;
+    for (size_t i = 0; i < with.size(); i++)
+    {
+        SCOPED_TRACE(gmx::formatString("conformation %zu", i));
+        const double depot = get(with[i], InteractionType::EPOT) - get(without[i], InteractionType::EPOT);
+        largest            = std::min(largest, depot);
+        const auto   tol   = [&](InteractionType t) { return toler*(1 + std::abs(get(with[i], t))); };
+        for (auto t : { InteractionType::ELECTROSTATICS, InteractionType::POLARIZATION,
+                         InteractionType::EXCHANGE, InteractionType::DISPERSION,
+                         InteractionType::INDUCTIONCORRECTION })
+        {
+            EXPECT_NEAR(get(without[i], t), get(with[i], t), tol(t)) << interactionTypeToString(t);
+        }
+        for (auto t : { InteractionType::INDUCTION, InteractionType::EXCHIND, InteractionType::ALLELEC })
+        {
+            EXPECT_TRUE(with[i].count(t) > 0) << interactionTypeToString(t);
+            EXPECT_NEAR(depot, get(with[i], t) - get(without[i], t), tol(t)) << interactionTypeToString(t);
+        }
+        // The interaction energy is the sum of its terms
+        for (const auto *e : { &without[i], &with[i] })
+        {
+            double sum = 0;
+            for (auto t : { InteractionType::ELECTROSTATICS, InteractionType::POLARIZATION,
+                            InteractionType::EXCHANGE, InteractionType::DISPERSION,
+                            InteractionType::INDUCTION, InteractionType::INDUCTIONCORRECTION })
+            {
+                sum += get(*e, t);
+            }
+            EXPECT_NEAR(get(*e, InteractionType::EPOT), sum, tol(InteractionType::EPOT))
+                << (e == &with[i] ? "with" : "without") << " gamma";
+        }
+    }
+    // The 1/r^4 term contributes
+    EXPECT_LT(largest, -0.1);
+}
+
+// Test: The 1/r^4 term of the 12-6-4 potential is part of the induction,
+// also when the shells give induction, which is computed from the change
+// of the electrostatics upon their relaxation (issue 1032). On the processor.
+TEST_F(PropertyDevComputerTest, LJ12_6_4InductionWithShells)
+{
+    const ProcessorOnly cpu;
+    check12_6_4Induction(&fileManager(), ionWaterMolecules(), false, false);
+}
+
+// Test: The same with the second order induction separate from the
+// induction correction, where the 1/r^4 term is part of the induction
+TEST_F(PropertyDevComputerTest, LJ12_6_4InductionSeparateCorrection)
+{
+    const ProcessorOnly cpu;
+    check12_6_4Induction(&fileManager(), ionWaterMolecules(), true, false);
+}
+
+// Test: The same on the GPU
+TEST_F(PropertyDevComputerTest, LJ12_6_4InductionWithShellsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    check12_6_4Induction(&fileManager(), ionWaterMolecules(), false, true);
 }
 
 } // namespace alexandria

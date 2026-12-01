@@ -1055,17 +1055,22 @@ static std::map<InteractionType, CompactTerm> compactInteraction(const std::vect
                 induction.have.assign(nconf, 0);
                 haveInductionTerm = true;
             }
+            // The induction of a potential is part of it, as calcInduction
+            // in forcecomputer.cpp (issue 1032)
             if (!induction.have[c])
             {
                 induction.before[c] = 0;
                 induction.have[c]    = 1;
+                induction.act[c]     = 0;
             }
+            eInduction      += induction.act[c];
             induction.act[c] = eInduction;
             eAllElec        += eInduction;
             eExchInd        += eInduction;
         }
         else if (haveInductionTerm && induction.have[c])
         {
+            eAllElec += induction.act[c];
             eExchInd += induction.act[c];
         }
         allElec.act[c] = eAllElec;
