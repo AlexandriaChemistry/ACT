@@ -46,7 +46,7 @@ Now, let us add some more detail to the algorithm.
 
 #. we already have the deviation from data of the previous step in `prevDev`.
 #. we arbitrarily choose a parameter out of the `param` vector, say `param[i]`, which is bounded by its maximum `pmax[i]` and its minimum `pmin[i]`, yielding the range `prange[i] = pmax[i] - pmin[i]`. Here is where the `-step [0, 1]` flag comes into play by specifying a fraction.\\
-#. we draw a value of `delta`, which is uniformly distributed in `[- step * prange[i], + step * prange[i]]` and add it to the parameter value `param[i] += delta`. If the parameter has gone beyond its maximum, we set its value to the maximum. Same goes for the minimum.<br>
+#. we draw a value of `delta`, which is uniformly distributed in `[- step * prange[i], + step * prange[i]]` and add it to the parameter value `param[i] += delta`. If the parameter has gone beyond its maximum, the part beyond it is reflected back into the range: `pmax[i] + d` becomes `pmax[i] - d`, and again at the minimum if it is still outside. Same goes for the minimum. Unlike setting the value to the bound, this keeps the proposal symmetric, as the Metropolis criterion needs, such that the bounds get no more weight than other values.<br>
 #. we compute the deviation `newDev` from data of the modified parameter vector. If `newDev < prevDev`, we accept the change and finish the MCMC step. Otherwise, we apply the Metropolis Criterion and finish the step. Then go back to 1.
 
 --------------------

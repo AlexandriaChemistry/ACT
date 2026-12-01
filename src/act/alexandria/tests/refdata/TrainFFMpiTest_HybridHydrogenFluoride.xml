@@ -14,7 +14,7 @@
     <Real Name="sigma f">0.11314100000000001</Real>
     <Real Name="delta hf">1.009765</Real>
     <Real Name="epsilon hf">2.5505659999999999</Real>
-    <Real Name="gamma hf">0.80000000000000004</Real>
+    <Real Name="gamma hf">0.79796064341853423</Real>
     <Real Name="sigma hf">0.88663400000000003</Real>
     <Real Name="vs2a f_b~hf_b!v2f1">-0.238455</Real>
     <Real Name="vs2a f_b~hf_b!v2f2">-0.23867099999999999</Real>
@@ -22,11 +22,11 @@
   <Statistics Name="Train">
     <Real Name="ALLELEC RMSD">1207.2293440000001</Real>
     <Real Name="DISPERSION RMSD">200.56429499999999</Real>
-    <Real Name="EXCHANGE RMSD">245.96681899999999</Real>
+    <Real Name="EXCHANGE RMSD">246.35968570293812</Real>
     <Real Name="Potential energy RMSD">374.98307599999998</Real>
     <Real Name="RMS Force RMSD">5193.8922110000003</Real>
     <Real Name="dipole RMSD">8.6916519999999995</Real>
     <Real Name="quadrupole RMSD">2.973007</Real>
   </Statistics>
-  <Real Name="Train chi2">693551</Real>
+  <Real Name="Train chi2">693718</Real>
 </ReferenceData>

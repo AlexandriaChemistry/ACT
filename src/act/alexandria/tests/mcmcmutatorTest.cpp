@@ -43,6 +43,7 @@
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "act/alexandria/confighandler.h"
@@ -52,6 +53,7 @@
 #include "act/basics/chargemodel.h"
 #include "act/basics/dataset.h"
 #include "act/ga/genome.h"
+#include "act/gpu/gpu.h"
 #include "act/qgen/qgen_resp.h"
 #include "act/testutils/ga_test_helper.h"
 #include "gromacs/utility/stringutil.h"
@@ -291,6 +293,63 @@ TEST_F(MCMCMutatorTest, RandomNumbersIndependentOfFitness)
     EXPECT_NE(fitness[0], fitness[1]);
     EXPECT_EQ(numbers[0], numbers[1]);
     EXPECT_EQ(indices[0], indices[1]);
+}
+
+// Test: A step beyond a bound is reflected back into the range, also more
+// than once, instead of ending at the bound (issue 1702)
+TEST(ReflectIntoBoundsTest, Values)
+{
+    EXPECT_EQ(0.25, gpu::reflectIntoBounds(0.25, 0, 1));
+    EXPECT_EQ(0.0, gpu::reflectIntoBounds(0.0, 0, 1));
+    EXPECT_EQ(1.0, gpu::reflectIntoBounds(1.0, 0, 1));
+    // Mirrored at the lower and at the upper bound
+    EXPECT_EQ(0.25, gpu::reflectIntoBounds(-0.25, 0, 1));
+    EXPECT_EQ(0.75, gpu::reflectIntoBounds(1.25, 0, 1));
+    EXPECT_EQ(2.5, gpu::reflectIntoBounds(1.5, 2, 4));
+    // Beyond the other bound after the first reflection: 4.5 -> 3.5 at 4,
+    // -1.5 -> 1.5 at 0 -> 0.5 at 1
+    EXPECT_EQ(3.5, gpu::reflectIntoBounds(4.5, 2, 4));
+    EXPECT_EQ(0.5, gpu::reflectIntoBounds(-1.5, 0, 1));
+    // A huge step ends in the range all the same
+    const double far = gpu::reflectIntoBounds(1e6, 0, 1);
+    EXPECT_TRUE(far >= 0 && far <= 1) << far;
+    // Equal bounds
+    EXPECT_EQ(3.0, gpu::reflectIntoBounds(5.0, 3, 3));
+}
+
+// Test: The proposal of a step near a bound is symmetric, as the Metropolis
+// criterion needs: the steps from a to near b are as many as those from b to
+// near a, and none ends at the bound, as they did when they were set to it
+TEST(ReflectIntoBoundsTest, SymmetricProposal)
+{
+    const double lower = 0, upper = 1, step = 0.3;
+    const int    ndraw = 200000;
+    const double width = 0.01;
+    // From a, the fraction of steps that end within width/2 of b
+    const auto near = [=](double a, double b)
+    {
+        int n = 0;
+        for (int i = 0; i < ndraw; i++)
+        {
+            double rnd = (i + 0.5)/ndraw;
+            double x   = gpu::reflectIntoBounds(a + (2*rnd - 1)*step, lower, upper);
+            n += std::abs(x - b) < 0.5*width ? 1 : 0;
+        }
+        return static_cast<double>(n)/ndraw;
+    };
+    for (const auto &ab : std::vector<std::pair<double, double>>{ { 0.02, 0.2 }, { 0.05, 0.1 }, { 0.9, 0.97 }, { 0.1, 0.25 } })
+    {
+        SCOPED_TRACE(gmx::formatString("a %g b %g", ab.first, ab.second));
+        EXPECT_NEAR(near(ab.first, ab.second), near(ab.second, ab.first), 1e-4);
+    }
+    int atBound = 0;
+    for (int i = 0; i < ndraw; i++)
+    {
+        double rnd = (i + 0.5)/ndraw;
+        double x   = gpu::reflectIntoBounds(0.05 + (2*rnd - 1)*step, lower, upper);
+        atBound += (x == lower) ? 1 : 0;
+    }
+    EXPECT_EQ(0, atBound);
 }
 
 } // namespace alexandria
