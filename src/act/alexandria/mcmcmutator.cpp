@@ -598,14 +598,8 @@ void MCMCMutator::changeParam(ga::Genome *genome,
     (*param)[j] += (2*rnd-1) * sii_->stepSize()[j];
     if (sii_->mutability()[j] == Mutability::Bounded)
     {
-        if ((*param)[j] < sii_->lowerBound()[j])
-        {
-            (*param)[j] = sii_->lowerBound()[j];
-        }
-        else if ((*param)[j] > sii_->upperBound()[j])
-        {
-            (*param)[j] = sii_->upperBound()[j];
-        }
+        // Reflected, not set to the bound, see gpu::reflectIntoBounds
+        (*param)[j] = gpu::reflectIntoBounds((*param)[j], sii_->lowerBound()[j], sii_->upperBound()[j]);
     }
 }
 

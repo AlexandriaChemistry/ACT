@@ -2,8 +2,8 @@
 <?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
 <ReferenceData>
   <Parameters Name="Best">
-    <Real Name="epsilon c3">0</Real>
-    <Real Name="sigma c3">0.123574</Real>
+    <Real Name="epsilon c3">0.0066715599921360596</Real>
+    <Real Name="sigma c3">0.066609179536787064</Real>
     <Real Name="epsilon o3">4.7054280000000004</Real>
     <Real Name="sigma o3">0.68986400000000003</Real>
     <Real Name="epsilon ow">4.5729179999999996</Real>

@@ -1557,6 +1557,34 @@ void chainMarkChanged(System *system, bool charges, bool vsites);
  */
 void downloadValues(System *system, std::vector<double> *recipe, std::vector<double> *acm);
 
+/*! \brief Reflect a value that a step moved beyond a bound back into the range
+ * The part beyond the bound is put back inside, as from a mirror at the
+ * bound, and again at the other bound if it is still outside. Unlike
+ * setting it to the bound, this keeps the proposal of a Monte Carlo step
+ * symmetric, such that no value, in particular not the bound, gets more
+ * weight than another, see MCMCMutator::changeParam (issue 1702). The same
+ * on the processor and in the steps of the chain on the GPU, where only
+ * arithmetic is used that rounds alike: 2*bound is exact.
+ * \param[in] x     The value
+ * \param[in] lower The lower bound
+ * \param[in] upper The upper bound, not below the lower one
+ * \return the value in [lower, upper], the lower bound if they are equal
+ */
+inline double reflectIntoBounds(double x, double lower, double upper)
+{
+    if (!(upper > lower))
+    {
+        return lower;
+    }
+    // Each reflection takes a range off the part outside. A step of more
+    // than many ranges, if there is any, is put at the bound after all.
+    for (int i = 0; i < 64 && (x < lower || x > upper); i++)
+    {
+        x = (x < lower) ? 2*lower - x : 2*upper - x;
+    }
+    return (x < lower) ? lower : ((x > upper) ? upper : x);
+}
+
 //! A step of the chain, with the random numbers the processor drew, see MCMCMutator::proposeStep
 struct ChainStep
 {

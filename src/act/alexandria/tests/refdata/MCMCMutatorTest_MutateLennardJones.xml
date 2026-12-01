@@ -302,7 +302,7 @@
       <String>o3 epsilon</String>
       <String>o3 sigma</String>
     </Sequence>
-    <Real Name="Fitness-after">65479803.365976714</Real>
+    <Real Name="Fitness-after">60776189.396407731</Real>
     <Sequence Name="Genome-after">
       <Int Name="Length">6</Int>
       <Real>0.47340186893981306</Real>

@@ -4520,14 +4520,7 @@ void chainStepBefore(System *sys, size_t step)
         double  x   = old + (2*rnd-1)*dSz[j];
         if (dBd[j])
         {
-            if (x < dLo[j])
-            {
-                x = dLo[j];
-            }
-            else if (x > dUp[j])
-            {
-                x = dUp[j];
-            }
+            x = reflectIntoBounds(x, dLo[j], dUp[j]);
         }
         p[j]        = x;
         dSt[4*r+3]  = old;
