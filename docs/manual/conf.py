@@ -68,6 +68,9 @@ mermaid_params = [
     '-p' 'docs/puppeteer-config.json'
 ]
 numfig = True
+# Number all equations, also those without a label to refer to them,
+# in HTML and in the PDF
+math_number_all = True
 #jupyter_execute_notebooks = "cache"
 
 myst_enable_extensions = [
