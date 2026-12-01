@@ -7,7 +7,7 @@
 <ForceField>
   <Info>
     <Source>Alexandria Chemistry Toolkit</Source>
-    <ActOpenMMFormat>2</ActOpenMMFormat>
+    <ActOpenMMFormat>3</ActOpenMMFormat>
   </Info>
   <AtomTypes>
     <Type name="c2_1" class="c2_b" element="C" mass="12.0107"/>
@@ -68,10 +68,8 @@
     <Improper class1="c2_b" class2="h_b" class3="c2_b" class4="o2_b" kimp="1"/>
     <Improper class1="c2_b" class2="h_b" class3="c2_b" class4="c2_b" kimp="1"/>
   </CustomTorsionForce>
-  <CustomNonbondedForce energy="4*epsilon*((sigma/r)^12 - (sigma/r)^6)" bondCutoff="0">
+  <CustomNonbondedForce energy="4*epsilon*((sigma/r)^12 - (sigma/r)^6); sigma=sqrt(sigma1*sigma2); epsilon=sqrt(epsilon1*epsilon2)" bondCutoff="0">
     <GlobalParameter name="pot-LJ12_6" defaultValue="1"/>
-    <GlobalParameter name="cr-epsilon_Geometric" defaultValue="1"/>
-    <GlobalParameter name="cr-sigma_Geometric" defaultValue="1"/>
     <GlobalParameter name="nexcl" defaultValue="2"/>
     <PerParticleParameter name="sigma"/>
     <PerParticleParameter name="epsilon"/>

@@ -56,8 +56,11 @@ namespace alexandria
      *      electrostatics, each with its whole energy expression but for
      *      the combination rules; before these were one force with the
      *      Van der Waals expression, and files had no format.
+     * - 3: the combination rules of the force field are part of the energy
+     *      expressions; before they were in the names of global
+     *      parameters, for the interface to add.
      */
-    const int openMMFormat = 2;
+    const int openMMFormat = 3;
 
     /*! \brief Determine the residue names of the compounds for OpenMM
      *

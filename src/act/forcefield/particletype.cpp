@@ -80,8 +80,8 @@ const std::string &interactionTypeToParticleSubtype(InteractionType itype)
 }
 
 //! List of potential options for a particle
-static std::list<std::string> particleOptions = 
-    { "element", "atomnumber", "row", rowVSName };
+static std::list<std::string> particleOptions =
+    { "element", "atomnumber", "row", rowVSName, secondChargeOption };
 
 const std::string &ParticleType::optionValue(const std::string &type) const
 {
@@ -205,6 +205,11 @@ double ParticleType::charge() const
 double ParticleType::chargeVS() const
 {
     return hasParameter(chargeVSName) ? paramValue(chargeVSName) : 0.0;
+}
+
+bool ParticleType::secondChargeSite() const
+{
+    return ActParticle::Vsite == apType() && hasOption(secondChargeOption);
 }
 
 double ParticleType::zeta() const

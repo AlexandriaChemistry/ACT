@@ -7,7 +7,7 @@
 <ForceField>
   <Info>
     <Source>Alexandria Chemistry Toolkit</Source>
-    <ActOpenMMFormat>2</ActOpenMMFormat>
+    <ActOpenMMFormat>3</ActOpenMMFormat>
   </Info>
   <AtomTypes>
     <Type name="s3_1" class="s3_b" element="S" mass="32.065"/>
@@ -36,10 +36,8 @@
     <Angle class1="o2_b" class2="s3_b" class3="o2_b" k="300" angle="1.99491133503"/>
   </HarmonicAngleForce>
   <PeriodicTorsionForce energy="0"/>
-  <CustomNonbondedForce energy="4*epsilon*((sigma/r)^12 - (sigma/r)^6)" bondCutoff="0">
+  <CustomNonbondedForce energy="4*epsilon*((sigma/r)^12 - (sigma/r)^6); sigma=sqrt(sigma1*sigma2); epsilon=sqrt(epsilon1*epsilon2)" bondCutoff="0">
     <GlobalParameter name="pot-LJ12_6" defaultValue="1"/>
-    <GlobalParameter name="cr-epsilon_Geometric" defaultValue="1"/>
-    <GlobalParameter name="cr-sigma_Geometric" defaultValue="1"/>
     <GlobalParameter name="nexcl" defaultValue="2"/>
     <PerParticleParameter name="sigma"/>
     <PerParticleParameter name="epsilon"/>

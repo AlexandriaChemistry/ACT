@@ -27,9 +27,11 @@
  */
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "act/basics/mutability.h"
@@ -368,6 +370,152 @@ void evalCombinationRule(Potential                     ftype,
     }
     plan.pairValues(vi.data(), vj.data(), includePair, out.data());
     plan.store(out.data(), pmap);
+}
+
+//! \return an exponent as text for an expression of OpenMM
+static std::string exponentText(double exponent)
+{
+    return gmx::formatString("(%.10g)", exponent);
+}
+
+std::string combinationRuleExpression(CombRule                rule,
+                                      const std::string      &name,
+                                      double                  exponent,
+                                      const CombinationNames &names)
+{
+    // The values of the two particles
+    const std::string x1 = name + "1";
+    const std::string x2 = name + "2";
+    // What a rule needs besides them
+    const auto need = [&rule, &name](const std::string &other, const char *what)
+    {
+        if (other.empty())
+        {
+            GMX_THROW(gmx::InvalidInputError(gmx::formatString("Combination rule %s for %s needs %s, which the potential does not have",
+                                                               combinationRuleName(rule).c_str(), name.c_str(), what).c_str()));
+        }
+    };
+    const auto text = [](const std::string &format, const std::vector<std::pair<std::string, std::string>> &values)
+    {
+        // Replace each key between braces by its value
+        std::string result = format;
+        for (const auto &v : values)
+        {
+            const std::string key = "{" + v.first + "}";
+            for (auto pos = result.find(key); pos != std::string::npos; pos = result.find(key, pos + v.second.size()))
+            {
+                result.replace(pos, key.size(), v.second);
+            }
+        }
+        return result;
+    };
+    const std::vector<std::pair<std::string, std::string>> values = {
+        { "x", name }, { "x1", x1 }, { "x2", x2 },
+        { "s1", names.dist + "1" }, { "s2", names.dist + "2" },
+        { "e1", names.epsilon + "1" }, { "e2", names.epsilon + "2" },
+        { "g1", names.gamma + "1" }, { "g2", names.gamma + "2" },
+        { "k1", names.kind + "1" }, { "k2", names.kind + "2" },
+        { "p", exponentText(exponent) }, { "invp", exponentText(exponent == 0 ? 0 : 1/exponent) }
+    };
+    // select(a,b,c) of OpenMM is b if a is not zero and c otherwise. The
+    // conditions are those of combinationkernels.h, for parameters that are
+    // not negative.
+    switch (rule)
+    {
+    case CombRule::Geometric:
+        return text("{x}=sqrt({x1}*{x2})", values);
+    case CombRule::Arithmetic:
+        return text("{x}=0.5*({x1}+{x2})", values);
+    case CombRule::HogervorstEpsilon:
+        return text("{x}=select({x1}+{x2},2*{x1}*{x2}/({x1}+{x2}),0)", values);
+    case CombRule::Yang:
+        return text("{x}=select({x1}*{x2},{x1}*{x2}*({x1}+{x2})/({x1}^2+{x2}^2),0)", values);
+    case CombRule::WaldmanSigma:
+        return text("{x}=(0.5*({x1}^6+{x2}^6))^(1/6)", values);
+    case CombRule::Volumetric:
+        return text("{x}=(0.5*({x1}^3+{x2}^3))^(1/3)", values);
+    case CombRule::InverseSquare:
+        return text("{x}=select({x1}*{x2},sqrt(2/({x1}^(-2)+{x2}^(-2))),0)", values);
+    case CombRule::QiSigma:
+        return text("{x}=select({x1}^2+{x2}^2,({x1}^3+{x2}^3)/({x1}^2+{x2}^2),0)", values);
+    case CombRule::HalgrenEpsilon:
+        return text("{x}=select({x1}+{x2},4*{x1}*{x2}/(sqrt({x1})+sqrt({x2}))^2,0)", values);
+    case CombRule::GeneralizedMean:
+        // The geometric mean for small exponents, and only the values that
+        // are positive, see combination::generalizedMean
+        if (std::abs(exponent) < 0.1)
+        {
+            return text("{x}=sqrt({x1}*{x2})", values);
+        }
+        return text("{x}=select({x}_sum,(0.5*{x}_sum)^{invp},0);"
+                    "{x}_sum=select({x1},{x1}^{p},0)+select({x2},{x2}^{p},0)", values);
+    case CombRule::HogervorstSigma:
+        // With the epsilon of Hogervorst and the arithmetic mean of gamma,
+        // whatever their own rules, see combination::hogervorstSigma. ACT
+        // refuses a gamma of six or less.
+        need(names.dist, "sigma or rmin");
+        need(names.epsilon, "epsilon");
+        need(names.gamma, "gamma");
+        return text("{x}=select({x}_eps,(sqrt(abs({e1}*{g1}*{s1}^6/({g1}-6))*abs({e2}*{g2}*{s2}^6/({g2}-6)))"
+                    "*abs({x}_gam-6)/({x}_gam*{x}_eps))^(1/6),0);"
+                    "{x}_eps=select({e1}+{e2},2*{e1}*{e2}/({e1}+{e2}),0);"
+                    "{x}_gam=0.5*({g1}+{g2})", values);
+    case CombRule::WaldmanEpsilon:
+    case CombRule::QiEpsilon:
+        // Qi et al. use the epsilon of Waldman and Hagler
+        need(names.dist, "sigma or rmin");
+        need(names.epsilon, "epsilon");
+        return text("{x}=select({s1}^6+{s2}^6,sqrt({e1}*{e2})*2*{s1}^3*{s2}^3/({s1}^6+{s2}^6),0)", values);
+    case CombRule::MasonGamma:
+        need(names.dist, "sigma or rmin");
+        need(names.gamma, "gamma");
+        return text("{x}=select({s1}*{s2},sqrt({s1}*{s2})*0.5*({g1}/{s1}+{g2}/{s2}),0)", values);
+    case CombRule::Kronecker:
+        // Only between a virtual site and an atom, see
+        // generateDependentParameter: kinds 0 and 1, of which the sum is 1
+        // for no other pair of kinds.
+        need(names.kind, "the kind of each particle");
+        return text("{x}=select({k1}+{k2}-1,0,0.5*({x1}+{x2}))", values);
+    }
+    GMX_THROW(gmx::InternalError(gmx::formatString("No expression for combination rule %s",
+                                                   combinationRuleName(rule).c_str()).c_str()));
+}
+
+std::string combinationRuleExpressions(Potential          ftype,
+                                       const CombRuleSet &combrule,
+                                       const std::string &kind)
+{
+    const auto       pnames = potentialToParameterName(ftype);
+    const auto       pc     = pairCombination(ftype);
+    CombinationNames names;
+    names.kind = kind;
+    if (!pc.simple)
+    {
+        names.dist    = pc.dist    >= 0 ? pnames[pc.dist]    : "";
+        names.epsilon = pc.epsilon >= 0 ? pnames[pc.epsilon] : "";
+        names.gamma   = pc.gamma   >= 0 ? pnames[pc.gamma]   : "";
+    }
+    std::string result;
+    for (const auto &pname : pnames)
+    {
+        if (!kind.empty() && kind == pname)
+        {
+            continue;
+        }
+        const auto crule = combrule.find(pname);
+        if (combrule.end() == crule)
+        {
+            GMX_THROW(gmx::InvalidInputError(gmx::formatString("No combination rule for parameter %s of potential %s",
+                                                               pname, potentialToString(ftype).c_str()).c_str()));
+        }
+        if (!result.empty())
+        {
+            result += "; ";
+        }
+        result += combinationRuleExpression(crule->second.rule(), pname,
+                                            crule->second.ffplConst().value(), names);
+    }
+    return result;
 }
 
 } // namespace alexandria

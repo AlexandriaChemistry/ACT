@@ -46,6 +46,12 @@
 namespace alexandria
 {
 
+// The energy expressions of the nonbonded potentials are in terms of the
+// parameters of a pair of particles. The combination rules of the force
+// field, which make these from the parameters of the two particles, are
+// added when an OpenMM force field file is written, see
+// combinationRuleExpressions.
+
 /*! \brief The Coulomb energy of two charges for OpenMM
  * The interaction of two charges with a screening function of their
  * charge distributions, screen, which the prefactor of the potential
@@ -79,18 +85,18 @@ std::map<Potential, PotentialProperties> potprops = {
       { "LJ14_7", -1, { "sigma", "epsilon", "gamma", "delta" },
         "select(epsilon*sigma,( epsilon*( ( (1+ delta)/((r/sigma)+ delta))^7 ) * ( ( (1+ gamma)/(((r/sigma)^7) +gamma )  ) -2 ) ),0)", "" } },
     { Potential::BORN_MAYER,
+      // vsite is no parameter of the force field, but the kind of each
+      // particle in an OpenMM force field file, for the Kronecker
+      // combination rule, see CombinationNames
       { "BORN_MAYER", -1, { "aexp", "bexp", "vsite" },
-        // Implement xor function for Kronecker combination rule
-        "-aexp*exp(-bexp*r); bexp=0.5*(bexp1+bexp2); aexp=select(vsite1*vsite2+(1-vsite1)*(1-vsite2),0,0.5*(aexp1+aexp2))",
-        "" } },
+        "-aexp*exp(-bexp*r)", "" } },
     { Potential::SLATER_ISA,
       { "SLATER_ISA", -1, { "aexp", "bexp" },
-        "aexp*exp(-br)*(br*br/3 + br + 1)", 
-        "br=bexp*r; bexp=0.5*(bexp1+bexp2); aexp=sqrt(aexp1*aexp2)" } },
+        "aexp*exp(-br)*(br*br/3 + br + 1)",
+        "br=bexp*r" } },
     { Potential::MACDANIEL_SCHMIDT,
       { "MACDANIEL_SCHMIDT", -1, { "a1dexp", "a2dexp", "bdexp" },
-        "(Ab-Aa)*exp(-b*r)",
-        "b=0.5*(bdexp1+bdexp2); Aa=sqrt(a1dexp1*a1dexp2); Ab=sqrt(a2dexp1*a2dexp2)" } },
+        "(a2dexp-a1dexp)*exp(-bdexp*r)", "" } },
     { Potential::WANG_BUCKINGHAM,
       { "WANG_BUCKINGHAM", F_WBHAM, { "sigma", "epsilon", "gamma" }, 
         "select(epsilon*sigma,(((2*epsilon)/(1-(3/(gamma+3)))) * (1.0/(1.0+(r/sigma)^6)) * ((3/(gamma+3))*exp(gamma*(1-(r/sigma)))-1)),0)", "" } },

@@ -7,7 +7,7 @@
 <ForceField>
   <Info>
     <Source>Alexandria Chemistry Toolkit</Source>
-    <ActOpenMMFormat>2</ActOpenMMFormat>
+    <ActOpenMMFormat>3</ActOpenMMFormat>
   </Info>
   <AtomTypes>
     <Type name="ow_1" class="ow_b" element="O" mass="15.8994"/>
@@ -37,11 +37,8 @@
     <Angle class1="hw_b" class2="ow_b" class3="hw_b" k="300" angle="1.860520982626"/>
   </HarmonicAngleForce>
   <RBTorsionForce energy="0"/>
-  <CustomNonbondedForce energy="select(epsilon*sigma,(((2*epsilon)/(1-(3/(gamma+3)))) * (1.0/(1.0+(r/sigma)^6)) * ((3/(gamma+3))*exp(gamma*(1-(r/sigma)))-1)),0)" bondCutoff="0">
+  <CustomNonbondedForce energy="select(epsilon*sigma,(((2*epsilon)/(1-(3/(gamma+3)))) * (1.0/(1.0+(r/sigma)^6)) * ((3/(gamma+3))*exp(gamma*(1-(r/sigma)))-1)),0); sigma=select(sigma1*sigma2,sqrt(2/(sigma1^(-2)+sigma2^(-2))),0); epsilon=select(epsilon1+epsilon2,2*epsilon1*epsilon2/(epsilon1+epsilon2),0); gamma=select(sigma1*sigma2,sqrt(sigma1*sigma2)*0.5*(gamma1/sigma1+gamma2/sigma2),0)" bondCutoff="0">
     <GlobalParameter name="pot-WANG_BUCKINGHAM" defaultValue="1"/>
-    <GlobalParameter name="cr-epsilon_HogervorstEpsilon" defaultValue="1"/>
-    <GlobalParameter name="cr-gamma_MasonGamma" defaultValue="1"/>
-    <GlobalParameter name="cr-sigma_InverseSquare" defaultValue="1"/>
     <GlobalParameter name="nexcl" defaultValue="2"/>
     <PerParticleParameter name="sigma"/>
     <PerParticleParameter name="epsilon"/>
@@ -71,12 +68,9 @@
     <Atom type="ow_1" sigma="0" epsilon="0"/>
     <Atom type="ow_s_1" sigma="0" epsilon="0"/>
   </NonbondedForce>
-  <CustomNonbondedForce bondCutoff="2" energy="(Ab-Aa)*exp(-b*r); b=0.5*(bdexp1+bdexp2); Aa=sqrt(a1dexp1*a1dexp2); Ab=sqrt(a2dexp1*a2dexp2)">
+  <CustomNonbondedForce bondCutoff="2" energy="(a2dexp-a1dexp)*exp(-bdexp*r); a1dexp=sqrt(a1dexp1*a1dexp2); a2dexp=sqrt(a2dexp1*a2dexp2); bdexp=0.5*(bdexp1+bdexp2)">
     <GlobalParameter name="pot-MACDANIEL_SCHMIDT" defaultValue="1"/>
     <GlobalParameter name="nexcl" defaultValue="2"/>
-    <GlobalParameter name="cr-a1dexp_Geometric" defaultValue="1"/>
-    <GlobalParameter name="cr-a2dexp_Geometric" defaultValue="1"/>
-    <GlobalParameter name="cr-bdexp_Arithmetic" defaultValue="1"/>
     <PerParticleParameter name="a1dexp"/>
     <PerParticleParameter name="a2dexp"/>
     <PerParticleParameter name="bdexp"/>
