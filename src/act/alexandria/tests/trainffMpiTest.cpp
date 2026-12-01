@@ -746,6 +746,38 @@ TEST_F(TrainFFMpiTest, LockstepAutoGpu)
     compareGpuTrainings(&fileManager(), "lockstep-auto", automatic, explicitly);
 }
 
+// Test: With the forces of the atoms as a target, which the GPU does not
+// compute, -lockstep 0 gives each middleman one individual at a time, and
+// the log says why the processor computes the molecules (issue 1711)
+TEST_F(TrainFFMpiTest, LockstepAutoForcesGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 2, "charge");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "0");
+    options.emplace_back("-fc_force", "1e-3");
+    auto output = trainfftest::runTrainFF(&fileManager(), "lockstep-forces", "alc-pol-wbh.xml",
+                                          "booze-inter", options, "", "");
+    EXPECT_EQ(0, output.status);
+    if (gmx_node_rank() == 0)
+    {
+        const auto has = [&output](const std::string &text)
+        {
+            return std::any_of(output.log.begin(), output.log.end(), [&text](const std::string &line)
+                               { return line.find(text) != std::string::npos; });
+        };
+        EXPECT_TRUE(has("-lockstep 0: the GPU does not compute the forces of the atoms"))
+            << "-lockstep 0 planned groups for the GPU";
+        EXPECT_TRUE(has("The GPU does not compute the molecules of the training, since the forces of the atoms are a target"))
+            << "No warning that the processor computes the molecules";
+        EXPECT_FALSE(has("GPU resident relaxation")) << "The GPU trained after all";
+    }
+    trainfftest::barrier();
+}
+
 // Test: A group of individuals that does not fit into the GPU memory, here
 // set to 1 MB with ACT_GPU_MEMORY_BUDGET, is computed one individual at a
 // time, with the same result as all at once, see ForceComputer::setGpuMemoryBudget

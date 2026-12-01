@@ -2331,6 +2331,13 @@ void ForceComputer::computeRelaxedEnergies(MsgHandler                  *msghandl
     static int        checks   = gpuResidentCheck() ? 5 : 0;
     static thread_local bool onProcessor = false;
     std::vector<ConformationEnergies> gpuEnergies;
+    if (computeForces && useGpuResident() && !GMX_DOUBLE && gpu::useGpu() && pd->polarizable() &&
+        gpuResidentWhyNot_.empty())
+    {
+        // Such that ACMFitnessComputer::finishDeviation says why the GPU is
+        // not used (issue 1711)
+        gpuResidentWhyNot_ = "the forces of the atoms are a target (-fc_force > 0), which the GPU does not compute yet";
+    }
     if (useGpuResident() && !onProcessor && !computeForces && pd->polarizable())
     {
         bool chargesOnGpu = gpuChargesOnly(pd);

@@ -228,6 +228,14 @@ static RankPlaces placeRanks(MPI_Comm comm)
     return places;
 }
 
+bool OptACM::forcesFitted()
+{
+    // The GPU computes no forces of the atoms, see
+    // ForceComputer::computeRelaxedEnergies, so it trains nothing then
+    const auto *force = sii_->target(iMolSelect::Train, eRMS::Force2);
+    return force && force->weight() > 0;
+}
+
 int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
                            const std::vector<int>       &gpuOfRank,
                            std::vector<char>            *working)
@@ -237,7 +245,7 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
     // counts the GPUs without starting them, and tells the others.
     int gpus = 0;
     if (commRec_.isMaster() && ACT_GPU_SYCL && !GMX_DOUBLE && bch_.gpuResident() &&
-        gach_.optimizer() != OptimizerAlg::MCMC && msghandler_.gpuAllowed())
+        gach_.optimizer() != OptimizerAlg::MCMC && msghandler_.gpuAllowed() && !forcesFitted())
     {
         ForceField pd;
         readForceField(opt2fns("-ff", filenames.size(), filenames.data())[0], &pd, &msghandler_);
@@ -259,8 +267,11 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
         std::string text;
         if (gpus == 0)
         {
-            text = "-lockstep 0: the GPU does not train this force field here, so each middleman computes\n"
-                   "one individual at a time, with all processes.";
+            text = forcesFitted() ?
+                "-lockstep 0: the GPU does not compute the forces of the atoms (-fc_force > 0), so each\n"
+                "middleman computes one individual at a time on the processor, with all processes." :
+                "-lockstep 0: the GPU does not train this force field here, so each middleman computes\n"
+                "one individual at a time, with all processes.";
         }
         else
         {
@@ -380,10 +391,11 @@ void OptACM::balanceQueue(gmx::TextWriter *tw)
     // together, see ACMFitnessComputer::calcDeviations. Otherwise a middleman
     // computes them one after another, and individuals handed out one at a
     // time are shared more evenly over the middlemen.
-    if (gach_.lockstep() > 1 && !forceComp_->gpuCharges(sii_->forcefield()))
+    if (gach_.lockstep() > 1 && (forcesFitted() || !forceComp_->gpuCharges(sii_->forcefield())))
     {
         note(gmx::formatString("Note: -lockstep %d has no effect here, since only the GPU computes several individuals\n"
-                               "at once, for polarizable force fields with SQE charges in single precision builds.\n"
+                               "at once, for polarizable force fields with SQE charges in single precision builds,\n"
+                               "and without forces as a target (-fc_force 0).\n"
                                "Each middleman gets one individual at a time instead.", gach_.lockstep()));
         gach_.setLockstep(1);
     }
