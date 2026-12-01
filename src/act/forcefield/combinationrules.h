@@ -239,6 +239,63 @@ private:
  */
 combination::PairCombination pairCombination(Potential ftype);
 
+/*! \brief The names that the expression of a combination rule can need
+ * besides the parameter it combines
+ */
+struct CombinationNames
+{
+    //! The distance parameter, sigma or rmin, empty if there is none
+    std::string dist;
+    //! The well depth epsilon, empty if there is none
+    std::string epsilon;
+    //! The steepness gamma, empty if there is none
+    std::string gamma;
+    /*! For CombRule::Kronecker, a number for the kind of particle: 0 for
+     * an atom, 1 for a virtual site and 2 for all else, a shell or the
+     * site of the second charge of an atom. Empty if there is none.
+     */
+    std::string kind;
+};
+
+/*! \brief The expression of a combination rule for OpenMM
+ *
+ * The parameter of a pair of particles in terms of those of the two
+ * particles, which have the name of the parameter followed by 1 or 2,
+ * as in the energy expression of a CustomNonbondedForce of OpenMM. It
+ * gives what combination::pairParameters computes, also where that is
+ * zero because a parameter of a particle is zero: OpenMM evaluates the
+ * expression for all pairs, including those with shells and virtual
+ * sites without Van der Waals interactions, and may not divide by zero.
+ *
+ * \param[in] rule     The combination rule
+ * \param[in] name     The name of the parameter
+ * \param[in] exponent The exponent for CombRule::GeneralizedMean
+ * \param[in] names    The other names that the rule can need
+ * \return name=expression, followed, after semicolons, by the definitions
+ *         of names used in it, which start with the name of the parameter
+ * \throws gmx::InvalidInputError if the rule needs a name that is not there
+ */
+std::string combinationRuleExpression(CombRule                rule,
+                                      const std::string      &name,
+                                      double                  exponent,
+                                      const CombinationNames &names);
+
+/*! \brief The expressions of the combination rules of a potential for OpenMM
+ *
+ * \param[in] ftype    The potential
+ * \param[in] combrule The combination rule of each of its parameters
+ * \param[in] kind     The name of the per particle parameter for the kind
+ *                     of particle, see CombinationNames, if there is one.
+ *                     A parameter of the potential with this name has no
+ *                     rule.
+ * \return the definitions of all parameters of the potential, in their
+ *         order, separated by semicolons, see combinationRuleExpression
+ * \throws gmx::InvalidInputError if a parameter has no rule
+ */
+std::string combinationRuleExpressions(Potential          ftype,
+                                       const CombRuleSet &combrule,
+                                       const std::string &kind = "");
+
 } // namespace alexandria
 
 #endif

@@ -794,6 +794,8 @@ void ForceField::expandSecondCharges(MsgHandler *msghandler)
         ParticleType pv(Identifier(vs), "", ActParticle::Vsite);
         pv.setOption("atomnumber", "0");
         pv.setOption("element", "VS");
+        // Such that this site can be told from other virtual sites
+        pv.setOption(secondChargeOption, atype);
         pv.setOption("row", std::to_string(pa->rowVS()));
         pv.setOption(interactionTypeToParticleSubtype(InteractionType::BONDS), vs);
         pv.addForceFieldParameter("charge", pa->parameterConst(chargeVSName));

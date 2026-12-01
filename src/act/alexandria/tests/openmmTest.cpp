@@ -385,10 +385,12 @@ TEST(OpenMMNonbondedTest, LennardJonesGeometricSigma)
     pd.findForces(InteractionType::VDW)->addCombinationRule("sigma", "Geometric");
     const auto text = openMMText(&pd, "water.sdf");
     ASSERT_FALSE(text.empty());
-    EXPECT_EQ(1u, count(text, "<CustomNonbondedForce energy=\"4*epsilon*((sigma/r)^12 - (sigma/r)^6)\" bondCutoff=\"0\">"));
+    // The potential with the combination rules of the force field
+    EXPECT_EQ(1u, count(text, "<CustomNonbondedForce energy=\"4*epsilon*((sigma/r)^12 - (sigma/r)^6); "
+                        "sigma=sqrt(sigma1*sigma2); epsilon=sqrt(epsilon1*epsilon2)\" bondCutoff=\"0\">"));
     EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-LJ12_6\" defaultValue=\"1\"/>"));
-    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"cr-sigma_Geometric\" defaultValue=\"1\"/>"));
-    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"cr-epsilon_Geometric\" defaultValue=\"1\"/>"));
+    // No rules in the names of global parameters
+    EXPECT_EQ(0u, count(text, "cr-"));
     // The electrostatics is a force of its own, see CoulombForce below
     EXPECT_EQ(2u, count(text, "<CustomNonbondedForce "));
     EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-COULOMB_POINT\" defaultValue=\"1\"/>"));
@@ -426,7 +428,7 @@ TEST(OpenMMNonbondedTest, CoulombForce)
     pd.findForces(InteractionType::VDW)->addCombinationRule("sigma", "Geometric");
     auto text = openMMText(&pd, "water.sdf");
     ASSERT_FALSE(text.empty());
-    EXPECT_EQ(1u, count(text, "<ActOpenMMFormat>2</ActOpenMMFormat>"));
+    EXPECT_EQ(1u, count(text, gmx::formatString("<ActOpenMMFormat>%d</ActOpenMMFormat>", openMMFormat)));
     EXPECT_EQ(1u, count(text, coulomb + "1\" bondCutoff=\"0\">"));
     EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"act_ewald_alpha\" defaultValue=\"0\"/>"));
     EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"act_rf_shift\" defaultValue=\"0\"/>"));
@@ -440,7 +442,7 @@ TEST(OpenMMNonbondedTest, CoulombForce)
     // Gaussian charges, each particle type with its width
     text = openMMText("ACS-g1", "acetone.sdf");
     ASSERT_FALSE(text.empty());
-    EXPECT_EQ(1u, count(text, "<ActOpenMMFormat>2</ActOpenMMFormat>"));
+    EXPECT_EQ(1u, count(text, gmx::formatString("<ActOpenMMFormat>%d</ActOpenMMFormat>", openMMFormat)));
     EXPECT_EQ(1u, count(text, coulomb + "select(zeta1*zeta2, erf((zeta1*zeta2*r)/sqrt((zeta1^2)+(zeta2^2))), "
                         "select(zeta1+zeta2, select(zeta1, erf(zeta1*r), erf(zeta2*r)), 1))\" bondCutoff=\"0\">"));
     EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-COULOMB_GAUSSIAN\" defaultValue=\"1\"/>"));
@@ -453,7 +455,7 @@ TEST(OpenMMNonbondedTest, CoulombForce)
     ForceField native;
     readSPCE(&native);
     text = openMMText(&native, "water.sdf");
-    EXPECT_EQ(1u, count(text, "<ActOpenMMFormat>2</ActOpenMMFormat>"));
+    EXPECT_EQ(1u, count(text, gmx::formatString("<ActOpenMMFormat>%d</ActOpenMMFormat>", openMMFormat)));
     EXPECT_EQ(0u, count(text, "CustomNonbondedForce"));
 }
 
@@ -551,8 +553,9 @@ TEST(OpenMMNonbondedTest, InductionCorrectionExpression)
     // The parameters of this force field are not trained
     const auto text = openMMText(getForceField("ACS-pol"), "water_dimer.pdb", 0);
     ASSERT_FALSE(text.empty());
-    EXPECT_EQ(1u, count(text, " energy=\"(Ab-Aa)*exp(-b*r); b=0.5*(bdexp1+bdexp2); "
-                        "Aa=sqrt(a1dexp1*a1dexp2); Ab=sqrt(a2dexp1*a2dexp2)\""));
+    // With the combination rules of the force field
+    EXPECT_EQ(1u, count(text, " energy=\"(a2dexp-a1dexp)*exp(-bdexp*r); a1dexp=sqrt(a1dexp1*a1dexp2); "
+                        "a2dexp=sqrt(a2dexp1*a2dexp2); bdexp=0.5*(bdexp1+bdexp2)\""));
     EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-MACDANIEL_SCHMIDT\" defaultValue=\"1\"/>"));
     // No definitions in the names of global parameters
     EXPECT_EQ(0u, count(text, "prefactor-"));

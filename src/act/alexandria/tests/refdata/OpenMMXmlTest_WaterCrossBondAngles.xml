@@ -7,7 +7,7 @@
 <ForceField>
   <Info>
     <Source>Alexandria Chemistry Toolkit</Source>
-    <ActOpenMMFormat>2</ActOpenMMFormat>
+    <ActOpenMMFormat>3</ActOpenMMFormat>
   </Info>
   <AtomTypes>
     <Type name="hw_1" class="h_b" element="H" mass="1.0079"/>

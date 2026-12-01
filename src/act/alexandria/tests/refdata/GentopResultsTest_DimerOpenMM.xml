@@ -31,7 +31,7 @@ TER
 <ForceField>
  <Info>
  <Source>Alexandria Chemistry Toolkit</Source>
- <ActOpenMMFormat>2</ActOpenMMFormat>
+ <ActOpenMMFormat>3</ActOpenMMFormat>
  </Info>
  <AtomTypes>
  <Type name="o3_1" class="o3_b" element="O" mass="15.9994"/>
@@ -77,10 +77,8 @@ TER
  <PeriodicTorsionForce energy="0">
  <Proper class1="h_b" class2="c3_b" class3="o3_b" class4="h_b" periodicity1="3" phase1="0" k1="5"/>
  </PeriodicTorsionForce>
- <CustomNonbondedForce energy="4*epsilon*((sigma/r)^12 - (sigma/r)^6)" bondCutoff="0">
+ <CustomNonbondedForce energy="4*epsilon*((sigma/r)^12 - (sigma/r)^6); sigma=sqrt(sigma1*sigma2); epsilon=sqrt(epsilon1*epsilon2)" bondCutoff="0">
  <GlobalParameter name="pot-LJ12_6" defaultValue="1"/>
- <GlobalParameter name="cr-epsilon_Geometric" defaultValue="1"/>
- <GlobalParameter name="cr-sigma_Geometric" defaultValue="1"/>
  <GlobalParameter name="nexcl" defaultValue="2"/>
  <PerParticleParameter name="sigma"/>
  <PerParticleParameter name="epsilon"/>

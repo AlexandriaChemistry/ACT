@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <!DOCTYPE alexandria_chemistry.dtd PUBLIC "alexandria_chemistry.dtd" "alexandria_chemistry.dtd">
 <alexandria_chemistry>
-  <version checksum="2ec2763df85d61324319c37fed7dc478" timestamp="2026-11-28 13:47:50"/>
+  <version checksum="c7f4b4a25b0e14bcd5d046d093b3f684" timestamp="2026-12-01 21:38:21"/>
   <particletypes>
     <option key="chargedistribution" value="Gaussian"/>
     <option key="epsilonr" value="1"/>
@@ -16,7 +16,7 @@
       <parameter type="mass" unit="Da" value="9.0122" uncertainty="0" minimum="7.20976" maximum="10.8146" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="Be2+_s" type="Atom" description="">
+    <particletype identifier="Be2+_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -35,7 +35,7 @@
       <parameter type="mass" unit="Da" value="79.904" uncertainty="0" minimum="63.9232" maximum="95.8848" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="6.465" uncertainty="0" minimum="6.465" maximum="6.465" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="Br-_s" type="Atom" description="">
+    <particletype identifier="Br-_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -54,7 +54,7 @@
       <parameter type="mass" unit="Da" value="40.078" uncertainty="0" minimum="32.0624" maximum="48.0936" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="Ca2+_s" type="Atom" description="">
+    <particletype identifier="Ca2+_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -73,7 +73,7 @@
       <parameter type="mass" unit="Da" value="35.453" uncertainty="0" minimum="28.3624" maximum="42.5436" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="6.967" uncertainty="0" minimum="6.967" maximum="6.967" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="Cl-_s" type="Atom" description="">
+    <particletype identifier="Cl-_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -92,7 +92,7 @@
       <parameter type="mass" unit="Da" value="132.905" uncertainty="0" minimum="106.324" maximum="159.486" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="11.88" uncertainty="0" minimum="11.88" maximum="11.88" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="Cs+_s" type="Atom" description="">
+    <particletype identifier="Cs+_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -111,7 +111,7 @@
       <parameter type="mass" unit="Da" value="18.9984" uncertainty="0" minimum="15.1987" maximum="22.7981" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="9.139" uncertainty="0" minimum="9.139" maximum="9.139" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="F-_s" type="Atom" description="">
+    <particletype identifier="F-_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -130,7 +130,7 @@
       <parameter type="mass" unit="Da" value="126.904" uncertainty="0" minimum="101.523" maximum="152.285" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="5.745" uncertainty="0" minimum="5.745" maximum="5.745" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="I-_s" type="Atom" description="">
+    <particletype identifier="I-_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -149,7 +149,7 @@
       <parameter type="mass" unit="Da" value="39.0983" uncertainty="0" minimum="31.2786" maximum="46.918" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="12.412" uncertainty="0" minimum="12.412" maximum="12.412" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="K+_s" type="Atom" description="">
+    <particletype identifier="K+_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -168,7 +168,7 @@
       <parameter type="mass" unit="Da" value="6.941" uncertainty="0" minimum="5.5528" maximum="8.3292" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="13.772" uncertainty="0" minimum="13.772" maximum="13.772" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="Li+_s" type="Atom" description="">
+    <particletype identifier="Li+_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -187,7 +187,7 @@
       <parameter type="mass" unit="Da" value="24.305" uncertainty="0" minimum="19.444" maximum="29.166" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="Mg2+_s" type="Atom" description="">
+    <particletype identifier="Mg2+_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -206,7 +206,7 @@
       <parameter type="mass" unit="Da" value="22.9897" uncertainty="0" minimum="18.3918" maximum="27.5876" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="12.609" uncertainty="0" minimum="12.609" maximum="12.609" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="Na+_s" type="Atom" description="">
+    <particletype identifier="Na+_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -225,7 +225,7 @@
       <parameter type="mass" unit="Da" value="85.4678" uncertainty="0" minimum="68.3742" maximum="102.561" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="12.36" uncertainty="0" minimum="12.36" maximum="12.36" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="Rb+_s" type="Atom" description="">
+    <particletype identifier="Rb+_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -246,7 +246,7 @@
       <parameter type="mass" unit="Da" value="79.904" uncertainty="0" minimum="63.9232" maximum="95.8848" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="br_s" type="Atom" description="">
+    <particletype identifier="br_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -267,7 +267,7 @@
       <parameter type="mass" unit="Da" value="12.0107" uncertainty="0" minimum="9.60856" maximum="14.4128" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="c1_s" type="Atom" description="">
+    <particletype identifier="c1_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -288,7 +288,7 @@
       <parameter type="mass" unit="Da" value="12.0107" uncertainty="0" minimum="9.60856" maximum="14.4128" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="c2_s" type="Atom" description="">
+    <particletype identifier="c2_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -309,7 +309,7 @@
       <parameter type="mass" unit="Da" value="12.0107" uncertainty="0" minimum="9.60856" maximum="14.4128" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="c3_s" type="Atom" description="">
+    <particletype identifier="c3_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -330,7 +330,7 @@
       <parameter type="mass" unit="Da" value="35.453" uncertainty="0" minimum="28.3624" maximum="42.5436" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="cl_s" type="Atom" description="">
+    <particletype identifier="cl_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -351,7 +351,7 @@
       <parameter type="mass" unit="Da" value="18.9984" uncertainty="0" minimum="15.1987" maximum="22.7981" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="f_s" type="Atom" description="">
+    <particletype identifier="f_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -372,7 +372,7 @@
       <parameter type="mass" unit="Da" value="1.0079" uncertainty="0" minimum="0.80632" maximum="1.20948" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="h_s" type="Atom" description="">
+    <particletype identifier="h_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -393,7 +393,7 @@
       <parameter type="mass" unit="Da" value="126.904" uncertainty="0" minimum="101.523" maximum="152.285" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="i_s" type="Atom" description="">
+    <particletype identifier="i_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -414,7 +414,7 @@
       <parameter type="mass" unit="Da" value="14.0067" uncertainty="0" minimum="11.2054" maximum="16.808" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="n1_s" type="Atom" description="">
+    <particletype identifier="n1_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -435,7 +435,7 @@
       <parameter type="mass" unit="Da" value="14.0067" uncertainty="0" minimum="11.2054" maximum="16.808" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="n2_s" type="Atom" description="">
+    <particletype identifier="n2_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -456,7 +456,7 @@
       <parameter type="mass" unit="Da" value="14.0067" uncertainty="0" minimum="11.2054" maximum="16.808" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="n3_s" type="Atom" description="">
+    <particletype identifier="n3_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -477,7 +477,7 @@
       <parameter type="mass" unit="Da" value="14.0067" uncertainty="0" minimum="11.2054" maximum="16.808" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="n4_s" type="Atom" description="">
+    <particletype identifier="n4_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -498,7 +498,7 @@
       <parameter type="mass" unit="Da" value="15.9994" uncertainty="0" minimum="12.7995" maximum="19.1993" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="o1_s" type="Atom" description="">
+    <particletype identifier="o1_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -519,7 +519,7 @@
       <parameter type="mass" unit="Da" value="15.9994" uncertainty="0" minimum="12.7995" maximum="19.1993" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="o2_s" type="Atom" description="">
+    <particletype identifier="o2_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -540,7 +540,7 @@
       <parameter type="mass" unit="Da" value="15.9994" uncertainty="0" minimum="12.7995" maximum="19.1993" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="o3_s" type="Atom" description="">
+    <particletype identifier="o3_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -561,7 +561,7 @@
       <parameter type="mass" unit="Da" value="30.9738" uncertainty="0" minimum="24.779" maximum="37.1686" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="p1_s" type="Atom" description="">
+    <particletype identifier="p1_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -582,7 +582,7 @@
       <parameter type="mass" unit="Da" value="30.9738" uncertainty="0" minimum="24.779" maximum="37.1686" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="p2_s" type="Atom" description="">
+    <particletype identifier="p2_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -603,7 +603,7 @@
       <parameter type="mass" unit="Da" value="30.9738" uncertainty="0" minimum="24.779" maximum="37.1686" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="p3_s" type="Atom" description="">
+    <particletype identifier="p3_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -624,7 +624,7 @@
       <parameter type="mass" unit="Da" value="32.065" uncertainty="0" minimum="25.652" maximum="38.478" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="s1_s" type="Atom" description="">
+    <particletype identifier="s1_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -645,7 +645,7 @@
       <parameter type="mass" unit="Da" value="32.065" uncertainty="0" minimum="25.652" maximum="38.478" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="s2_s" type="Atom" description="">
+    <particletype identifier="s2_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -666,7 +666,7 @@
       <parameter type="mass" unit="Da" value="32.065" uncertainty="0" minimum="25.652" maximum="38.478" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="s3_s" type="Atom" description="">
+    <particletype identifier="s3_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>
@@ -675,7 +675,7 @@
       <parameter type="mass" unit="Da" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="6" uncertainty="0" minimum="4.8" maximum="7.5" ntrain="1" mutability="Bounded" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="v2" type="Atom" description="virtual site on a bond">
+    <particletype identifier="v2" type="VSite" description="virtual site on a bond">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="poltype" value="v2_s"/>
@@ -685,7 +685,7 @@
       <parameter type="mass" unit="Da" value="0" uncertainty="0" minimum="0" maximum="1" ntrain="0" mutability="Fixed" nonnegative="yes"/>
       <parameter type="zeta" unit="1/nm" value="30" uncertainty="0" minimum="30" maximum="30" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
-    <particletype identifier="v2_s" type="Atom" description="">
+    <particletype identifier="v2_s" type="Shell" description="">
       <option key="atomnumber" value="0"/>
       <option key="element" value="X"/>
       <option key="row" value="0"/>

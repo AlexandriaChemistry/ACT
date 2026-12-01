@@ -478,6 +478,147 @@ TEST(CombRuleUtilTest, Extract)
     EXPECT_EQ(2, count("VANDERWAALS:epsilon:Arithmetic VANDERWAALS:gamma:Arithmetic"));
 }
 
+// The expressions of the combination rules for OpenMM, see
+// https://github.com/AlexandriaChemistry/ACT/issues/1710. That they give
+// the numbers of the rules is tested with OpenMM itself, by the tests of
+// the OpenMM interface in ACT-utilities.
+
+//! The names of a potential with sigma, epsilon and gamma
+static const CombinationNames allNames = { "sigma", "epsilon", "gamma", "vsite" };
+
+// Test: The rules of two values, with the values of the two particles
+TEST(CombinationRuleExpression, TwoValues)
+{
+    EXPECT_EQ("sigma=sqrt(sigma1*sigma2)",
+              combinationRuleExpression(CombRule::Geometric, "sigma", 0, {}));
+    EXPECT_EQ("bexp=0.5*(bexp1+bexp2)",
+              combinationRuleExpression(CombRule::Arithmetic, "bexp", 0, {}));
+    EXPECT_EQ("sigma=(0.5*(sigma1^3+sigma2^3))^(1/3)",
+              combinationRuleExpression(CombRule::Volumetric, "sigma", 0, {}));
+    EXPECT_EQ("sigma=(0.5*(sigma1^6+sigma2^6))^(1/6)",
+              combinationRuleExpression(CombRule::WaldmanSigma, "sigma", 0, {}));
+}
+
+// Test: The rules that divide give zero, without a division by zero,
+// where the rule of ACT gives zero
+TEST(CombinationRuleExpression, ZeroParameters)
+{
+    EXPECT_EQ("epsilon=select(epsilon1+epsilon2,2*epsilon1*epsilon2/(epsilon1+epsilon2),0)",
+              combinationRuleExpression(CombRule::HogervorstEpsilon, "epsilon", 0, {}));
+    EXPECT_EQ("sigma=select(sigma1*sigma2,sqrt(2/(sigma1^(-2)+sigma2^(-2))),0)",
+              combinationRuleExpression(CombRule::InverseSquare, "sigma", 0, {}));
+    EXPECT_EQ("sigma=select(sigma1^2+sigma2^2,(sigma1^3+sigma2^3)/(sigma1^2+sigma2^2),0)",
+              combinationRuleExpression(CombRule::QiSigma, "sigma", 0, {}));
+    EXPECT_EQ("epsilon=select(epsilon1+epsilon2,4*epsilon1*epsilon2/(sqrt(epsilon1)+sqrt(epsilon2))^2,0)",
+              combinationRuleExpression(CombRule::HalgrenEpsilon, "epsilon", 0, {}));
+    EXPECT_EQ("x=select(x1*x2,x1*x2*(x1+x2)/(x1^2+x2^2),0)",
+              combinationRuleExpression(CombRule::Yang, "x", 0, {}));
+}
+
+// Test: The generalized mean is the geometric mean for a small exponent,
+// as in ACT, and leaves out values of zero otherwise
+TEST(CombinationRuleExpression, GeneralizedMean)
+{
+    EXPECT_EQ("sigma=sqrt(sigma1*sigma2)",
+              combinationRuleExpression(CombRule::GeneralizedMean, "sigma", 0.05, {}));
+    EXPECT_EQ("sigma=select(sigma_sum,(0.5*sigma_sum)^(0.5),0);"
+              "sigma_sum=select(sigma1,sigma1^(2),0)+select(sigma2,sigma2^(2),0)",
+              combinationRuleExpression(CombRule::GeneralizedMean, "sigma", 2, {}));
+    EXPECT_EQ("epsilon=select(epsilon_sum,(0.5*epsilon_sum)^(-1),0);"
+              "epsilon_sum=select(epsilon1,epsilon1^(-1),0)+select(epsilon2,epsilon2^(-1),0)",
+              combinationRuleExpression(CombRule::GeneralizedMean, "epsilon", -1, {}));
+}
+
+// Test: The rules that need other parameters than their own
+TEST(CombinationRuleExpression, OtherParameters)
+{
+    EXPECT_EQ("epsilon=select(sigma1^6+sigma2^6,sqrt(epsilon1*epsilon2)*2*sigma1^3*sigma2^3/(sigma1^6+sigma2^6),0)",
+              combinationRuleExpression(CombRule::WaldmanEpsilon, "epsilon", 0, allNames));
+    EXPECT_EQ(combinationRuleExpression(CombRule::WaldmanEpsilon, "epsilon", 0, allNames),
+              combinationRuleExpression(CombRule::QiEpsilon, "epsilon", 0, allNames));
+    EXPECT_EQ("gamma=select(sigma1*sigma2,sqrt(sigma1*sigma2)*0.5*(gamma1/sigma1+gamma2/sigma2),0)",
+              combinationRuleExpression(CombRule::MasonGamma, "gamma", 0, allNames));
+    // The sigma of Hogervorst has the epsilon of Hogervorst and the
+    // arithmetic mean of gamma in it, whatever their own rules. With rmin
+    // as the distance parameter.
+    const CombinationNames rmin = { "rmin", "epsilon", "gamma", "" };
+    EXPECT_EQ("rmin=select(rmin_eps,(sqrt(abs(epsilon1*gamma1*rmin1^6/(gamma1-6))*abs(epsilon2*gamma2*rmin2^6/(gamma2-6)))"
+              "*abs(rmin_gam-6)/(rmin_gam*rmin_eps))^(1/6),0);"
+              "rmin_eps=select(epsilon1+epsilon2,2*epsilon1*epsilon2/(epsilon1+epsilon2),0);"
+              "rmin_gam=0.5*(gamma1+gamma2)",
+              combinationRuleExpression(CombRule::HogervorstSigma, "rmin", 0, rmin));
+    // Only between an atom (0) and a virtual site (1)
+    EXPECT_EQ("aexp=select(vsite1+vsite2-1,0,0.5*(aexp1+aexp2))",
+              combinationRuleExpression(CombRule::Kronecker, "aexp", 0, allNames));
+    // Without the names they need
+    for (const auto rule : { CombRule::WaldmanEpsilon, CombRule::QiEpsilon, CombRule::MasonGamma,
+                             CombRule::HogervorstSigma, CombRule::Kronecker })
+    {
+        EXPECT_THROW(combinationRuleExpression(rule, "x", 0, {}), gmx::InvalidInputError)
+            << combinationRuleName(rule);
+    }
+}
+
+// Test: Each rule has an expression that defines the parameter from those
+// of the two particles
+TEST(CombinationRuleExpression, AllRules)
+{
+    for (const auto rule : { CombRule::Geometric, CombRule::Arithmetic, CombRule::Volumetric,
+                             CombRule::InverseSquare, CombRule::HogervorstEpsilon, CombRule::HogervorstSigma,
+                             CombRule::Yang, CombRule::WaldmanSigma, CombRule::WaldmanEpsilon,
+                             CombRule::HalgrenEpsilon, CombRule::QiSigma, CombRule::QiEpsilon,
+                             CombRule::MasonGamma, CombRule::Kronecker, CombRule::GeneralizedMean })
+    {
+        // The parameter that the rule is for
+        std::string name("sigma");
+        if (CombRule::MasonGamma == rule)
+        {
+            name = "gamma";
+        }
+        else if (combinationRuleName(rule).find("Epsilon") != std::string::npos)
+        {
+            name = "epsilon";
+        }
+        const auto expression = combinationRuleExpression(rule, name, 3, allNames);
+        EXPECT_EQ(0u, expression.find(name + "=")) << expression;
+        EXPECT_NE(std::string::npos, expression.find(name + "1")) << expression;
+        EXPECT_NE(std::string::npos, expression.find(name + "2")) << expression;
+        // All names between braces were filled in
+        EXPECT_EQ(std::string::npos, expression.find('{')) << expression;
+    }
+}
+
+// Test: The rules of all parameters of a potential, in the order of its
+// parameters
+TEST(CombinationRuleExpression, Potential)
+{
+    CombRuleSet rules;
+    rules.insert({ "sigma", ParamCombRule(CombRule::Volumetric) });
+    rules.insert({ "epsilon", ParamCombRule(CombRule::Geometric) });
+    rules.insert({ "gamma", ParamCombRule(CombRule::MasonGamma) });
+    rules.insert({ "delta", ParamCombRule(CombRule::Arithmetic) });
+    EXPECT_EQ("sigma=(0.5*(sigma1^3+sigma2^3))^(1/3); epsilon=sqrt(epsilon1*epsilon2); "
+              "gamma=select(sigma1*sigma2,sqrt(sigma1*sigma2)*0.5*(gamma1/sigma1+gamma2/sigma2),0); "
+              "delta=0.5*(delta1+delta2)",
+              combinationRuleExpressions(Potential::LJ14_7, rules));
+    // A potential without sigma and epsilon cannot have rules that need them
+    CombRuleSet buckingham;
+    buckingham.insert({ "Abh", ParamCombRule(CombRule::Geometric) });
+    buckingham.insert({ "bbh", ParamCombRule(CombRule::Arithmetic) });
+    EXPECT_THROW(combinationRuleExpressions(Potential::BUCKINGHAM, buckingham), gmx::InvalidInputError);
+    buckingham.insert({ "c6bh", ParamCombRule(CombRule::WaldmanEpsilon) });
+    EXPECT_THROW(combinationRuleExpressions(Potential::BUCKINGHAM, buckingham), gmx::InvalidInputError);
+    buckingham.insert_or_assign("c6bh", ParamCombRule(CombRule::Geometric));
+    EXPECT_EQ("Abh=sqrt(Abh1*Abh2); bbh=0.5*(bbh1+bbh2); c6bh=sqrt(c6bh1*c6bh2)",
+              combinationRuleExpressions(Potential::BUCKINGHAM, buckingham));
+    // The kind of particle is no parameter with a rule
+    CombRuleSet bornMayer;
+    bornMayer.insert({ "aexp", ParamCombRule(CombRule::Kronecker) });
+    bornMayer.insert({ "bexp", ParamCombRule(CombRule::Arithmetic) });
+    EXPECT_EQ("aexp=select(vsite1+vsite2-1,0,0.5*(aexp1+aexp2)); bexp=0.5*(bexp1+bexp2)",
+              combinationRuleExpressions(Potential::BORN_MAYER, bornMayer, "vsite"));
+}
+
 } // namespace
 
 } // namespace alexandria
