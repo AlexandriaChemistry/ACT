@@ -1150,6 +1150,10 @@ bool ACMFitnessComputer::setupChain(const DeviationTask &dt)
             term.kind  = gpu::chainTermMultipole;
             term.index = ft.first == eRMS::MU ? 0 : 1;
         }
+        else if (ft.first == eRMS::Force2 && gs->deviationForces())
+        {
+            term.kind = gpu::chainTermForce;
+        }
         else
         {
             continue;
@@ -1204,8 +1208,10 @@ void ACMFitnessComputer::chainCacheGet()
 
 bool ACMFitnessComputer::chainAllowed(const DeviationTask &dt, size_t nreplica)
 {
-    static const bool off = (std::getenv("ACT_NO_GPU_CHAIN") != nullptr ||
-                             std::getenv("ACT_GPU_CHAIN_CHECK") != nullptr);
+    // ACT_NO_GPU_CHAIN is read each time, such that a test can compare
+    // training with and without the chain
+    static const bool check = std::getenv("ACT_GPU_CHAIN_CHECK") != nullptr;
+    const bool        off   = check || std::getenv("ACT_NO_GPU_CHAIN") != nullptr;
     // For developers, why the chain does not run, once for each reason
     static const bool          why = std::getenv("ACT_GPU_CHAIN_WHY") != nullptr;
     static std::set<std::string> told;
@@ -1252,6 +1258,7 @@ bool ACMFitnessComputer::chainAllowed(const DeviationTask &dt, size_t nreplica)
         bool onGpu = (std::find(rms.begin(), rms.end(), ft.first) != rms.end() ||
                       (ft.first == eRMS::EPOT && epot) || (ft.first == eRMS::BOUNDS && haveBounds) ||
                       ((ft.first == eRMS::MU || ft.first == eRMS::QUAD) && gs->multipolesReady()) ||
+                      (ft.first == eRMS::Force2 && gs->deviationForces()) ||
                       ft.first == eRMS::TOT);
         if (!onGpu && (ft.second.totalWeight() != 0 || ft.second.chiSquared() != 0))
         {
@@ -1446,8 +1453,8 @@ void ACMFitnessComputer::chainCacheTo(size_t replica, const std::vector<double> 
     for (size_t m = 0; m < nmol; m++)
     {
         size_t size  = gs->chainEntrySize(m);
-        size_t ndimer = 0, nepot = 0, nmultipole = 0;
-        const auto have  = gs->chainLayout(m, &ndimer, &nepot, &nmultipole);
+        size_t ndimer = 0, nepot = 0, nmultipole = 0, nforce = 0;
+        const auto have  = gs->chainLayout(m, &ndimer, &nepot, &nmultipole, &nforce);
         size_t ndep  = molDeps_[m].size();
         for (int e = 0; e < 2; e++, off += size)
         {
@@ -1466,6 +1473,14 @@ void ACMFitnessComputer::chainCacheTo(size_t replica, const std::vector<double> 
             entry.dev.epotTerms.assign(v + ndep + ndimer, v + ndep + ndimer + nepot);
             entry.dev.multipole = nmultipole > 0;
             entry.dev.multipoles.assign(v + ndep + ndimer + nepot, v + ndep + ndimer + nepot + nmultipole);
+            // The sums of the forces follow those of the multipoles
+            entry.dev.force     = nforce > 0;
+            if (nforce > 0)
+            {
+                const double *f = v + ndep + ndimer + nepot + nmultipole;
+                entry.dev.forceWeight = f[0];
+                entry.dev.forceLoss   = f[1];
+            }
             entry.bound         = v[size - 1];
         }
     }
@@ -1496,13 +1511,18 @@ void ACMFitnessComputer::chainCacheOf(size_t replica, std::vector<double> *value
                 {
                     v.insert(v.end(), entry->dev.epotTerms.begin(), entry->dev.epotTerms.end());
                 }
-                size_t nd = 0, ne = 0, nmp = 0;
-                (void) gs->chainLayout(m, &nd, &ne, &nmp);
+                size_t nd = 0, ne = 0, nmp = 0, nfo = 0;
+                (void) gs->chainLayout(m, &nd, &ne, &nmp, &nfo);
                 if (nmp > 0)
                 {
                     auto mp = entry->dev.multipoles;
                     mp.resize(nmp, 0.0);
                     v.insert(v.end(), mp.begin(), mp.end());
+                }
+                if (nfo > 0)
+                {
+                    v.push_back(entry->dev.force ? entry->dev.forceWeight : 0.0);
+                    v.push_back(entry->dev.force ? entry->dev.forceLoss : 0.0);
                 }
                 v.push_back(entry->bound);
             }
@@ -1598,7 +1618,7 @@ void ACMFitnessComputer::checkChain(MsgHandler *msghandler, DeviationTask *dt, d
                         {
                             size_t ndep = molDeps_[m].size();
                             const char *part = i < ndep ? "key" : i < ndep + nd ? "dimer" : i < ndep + nd + ne ? "epot" :
-                                               i < ndep + nd + ne + nmp ? "multipole" : "bound";
+                                               i < ndep + nd + ne + nmp ? "multipole" : i + 1 < size ? "force" : "bound";
                             fprintf(stderr, "    mol %zu %s set %d %s %zu: GPU %.17g processor %.17g\n", m,
                                     dt->selected[m]->getMolname().c_str(), e, part, i, values[off + i], hostValues[off + i]);
                             shown++;

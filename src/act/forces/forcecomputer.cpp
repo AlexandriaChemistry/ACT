@@ -2285,14 +2285,21 @@ void ForceComputer::chainEvaluateGpu(const ForceField *pd, const std::vector<ACT
     checkFailRelaxation("the shells of the monomers in the chain on the GPU");
     nShellIter_ += gs.relax(-1, all, settings, &nf);
     nShellConvergeFailed_ += nf;
-    gs.compute(-2, false);
+    // With the forces at the relaxed shells if their deviations are
+    // computed, as computeRelaxedEnergiesGpu
+    const bool computeForces = gs.deviationForces();
+    gs.compute(-2, computeForces);
     if (restoreKept && gs.restoreShells(2))
     {
         gs.computeForces(2);
     }
     nShellIter_ += gs.relax(2, all, settings, &nf);
     nShellConvergeFailed_ += nf;
-    gs.compute(2, false);
+    gs.compute(2, computeForces);
+    if (computeForces)
+    {
+        gs.spreadVsiteForces(-1);
+    }
     if (keepShells)
     {
         gs.keepShells();

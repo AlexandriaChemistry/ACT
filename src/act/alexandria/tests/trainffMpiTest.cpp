@@ -855,6 +855,45 @@ double gpuChainCalls(const std::vector<std::string> &log)
     return 0;
 }
 
+// Test: With the forces on the atoms as a target, the Monte Carlo steps run
+// as a chain on the GPU, which adds the deviations of the forces to the chi
+// squared there, with the same result as the steps as separate evaluations
+// (ACT_NO_GPU_CHAIN), one individual at a time and in groups (-lockstep).
+TEST_F(TrainFFMpiTest, ChainForcesGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    for (const std::string lockstep : { "1", "2" })
+    {
+        SCOPED_TRACE("-lockstep " + lockstep);
+        auto options = monomerForceOptions(6, 6);
+        options.emplace_back("-lockstep", lockstep);
+        auto chain = trainfftest::runTrainFF(&fileManager(), "chain-forces-1-" + lockstep, "alc-pol-wbh.xml",
+                                             "booze-mono", options);
+        setenv("ACT_NO_GPU_CHAIN", "1", 1);
+        auto steps = trainfftest::runTrainFF(&fileManager(), "chain-forces-2-" + lockstep, "alc-pol-wbh.xml",
+                                             "booze-mono", options);
+        unsetenv("ACT_NO_GPU_CHAIN");
+        EXPECT_EQ(0, chain.status);
+        EXPECT_EQ(0, steps.status);
+        if (gmx_node_rank() == 0)
+        {
+            EXPECT_GT(gpuChainCalls(chain.log), 0) << "The GPU chain did not run";
+            EXPECT_EQ(0, gpuChainCalls(steps.log)) << "The GPU chain ran";
+            for (const auto *output : { &chain, &steps })
+            {
+                EXPECT_TRUE(logHas(*output, "GPU resident forces")) << "The GPU did not compute the forces";
+            }
+            ASSERT_GT(chain.finalChi2, 0);
+            // The log has six significant digits
+            EXPECT_NEAR(chain.finalChi2, steps.finalChi2, 2e-5*chain.finalChi2);
+        }
+        trainfftest::barrier();
+    }
+}
+
 // Test: A group of 4 individuals of which only 3 fit into the GPU memory,
 // here set with ACT_GPU_REPLICAS_FIT, is computed in 2 sets of 2, both with
 // the Monte Carlo chains on the GPU, see replicasOfEqualSets: twice the calls

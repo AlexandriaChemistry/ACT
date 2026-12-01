@@ -478,9 +478,12 @@ public:
      * \param[out] ndimer  The number of sums of its dimer, 0 if it has none
      * \param[out] nepot   The number of terms of its potential energy, 0 if none
      * \param[out] nmultipole The number of deviations of its multipoles, 0 if none
+     * \param[out] nforce  If not nullptr, the number of sums of its forces, which
+     *                     follow those of the multipoles, 0 if none
      * \return Whether it has a dimer and potential energy terms, as GpuMoleculeDeviations
      */
-    std::pair<bool, bool> chainLayout(size_t mol, size_t *ndimer, size_t *nepot, size_t *nmultipole) const;
+    std::pair<bool, bool> chainLayout(size_t mol, size_t *ndimer, size_t *nepot, size_t *nmultipole,
+                                      size_t *nforce = nullptr) const;
 
     /*! \brief Set or get the sets kept, see gpu::chainSetCache
      * \param[inout] values For each molecule of each replica two sets, replica 0 first
