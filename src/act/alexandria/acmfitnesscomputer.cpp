@@ -415,13 +415,19 @@ std::vector<double> ACMFitnessComputer::calcDeviations(MsgHandler               
         }
         if (batch)
         {
-            // Each replica its own set, the ones without a set compute the last
-            // set again. The force field has the first set already.
+            // Each replica its own set. The force field has the first set
+            // already. Before the Monte Carlo steps of new sets, the replicas
+            // without a set compute the last set again, such that the chains
+            // can run with fewer sets than replicas, see runChains: a group of
+            // individuals that is not full, as the last of a generation,
+            // would otherwise take its steps one evaluation at a time, while
+            // the other processes wait for it.
+            const bool padSets = newSets && params.size() < nrep;
             std::vector<DeviationTask> dts(nrep);
             dts[0] = first;
             std::function<void(size_t)> stage = [&](size_t r)
             {
-                if (r >= params.size())
+                if (r >= params.size() && !padSets)
                 {
                     // A replica without a set of parameters computes nothing
                     forceComp_->setGpuActiveMolecules(r, std::vector<char>(first.selected.size(), 0));
@@ -479,9 +485,10 @@ std::vector<double> ACMFitnessComputer::calcDeviations(MsgHandler               
                         components->push_back(this->components(ims));
                     }
                 }
-                // The chains of the replicas need a set for each
-                bool ok = params.size() == nrep;
-                for (size_t r = 0; r < dts.size() && ok; r++)
+                // The chains of the replicas need a set for each, or the
+                // last set again for those without
+                bool ok = params.size() == nrep || padSets;
+                for (size_t r = 0; r < params.size() && ok; r++)
                 {
                     ok = chainAllowed(dts[r], nrep);
                 }
@@ -1204,8 +1211,10 @@ void ACMFitnessComputer::chainCacheGet()
 
 bool ACMFitnessComputer::chainAllowed(const DeviationTask &dt, size_t nreplica)
 {
-    static const bool off = (std::getenv("ACT_NO_GPU_CHAIN") != nullptr ||
-                             std::getenv("ACT_GPU_CHAIN_CHECK") != nullptr);
+    // ACT_NO_GPU_CHAIN is read each time, such that a test can compare
+    // training with and without the chain
+    static const bool check = std::getenv("ACT_GPU_CHAIN_CHECK") != nullptr;
+    const bool        off   = check || std::getenv("ACT_NO_GPU_CHAIN") != nullptr;
     // For developers, why the chain does not run, once for each reason
     static const bool          why = std::getenv("ACT_GPU_CHAIN_WHY") != nullptr;
     static std::set<std::string> told;
@@ -1300,15 +1309,29 @@ void ACMFitnessComputer::runChains(MsgHandler                                   
                        (chainOk_ || chainsReady(nset)), "The chains cannot run on the GPU");
     auto   pd    = sii_->forcefield();
     size_t nstep = steps[0].size();
+    // The replicas without a set run the chain of the last set once more,
+    // their results are not used, see calcDeviations
+    const size_t nrep = std::max(nset, forceComp_->gpuReplicas());
+    // Of each replica its set
+    std::vector<size_t> setOf(nrep);
+    for (size_t r = 0; r < nrep; r++)
+    {
+        setOf[r] = std::min(r, nset - 1);
+    }
     // The parameters and the steps of the replicas one after the other, and
     // the sets kept, as the processor has them
     std::vector<double>         allParams;
     std::vector<gpu::ChainStep> allSteps;
-    for (size_t r = 0; r < nset; r++)
+    std::vector<double>         allChi2, allBestChi2;
+    std::vector<char>           allHaveBest;
+    for (auto s : setOf)
     {
-        GMX_RELEASE_ASSERT(steps[r].size() == nstep, "As many steps for each replica");
-        allParams.insert(allParams.end(), params[r]->begin(), params[r]->end());
-        allSteps.insert(allSteps.end(), steps[r].begin(), steps[r].end());
+        GMX_RELEASE_ASSERT(steps[s].size() == nstep, "As many steps for each replica");
+        allParams.insert(allParams.end(), params[s]->begin(), params[s]->end());
+        allSteps.insert(allSteps.end(), steps[s].begin(), steps[s].end());
+        allChi2.push_back(chi2[s]);
+        allHaveBest.push_back(haveBest[s]);
+        allBestChi2.push_back(bestChi2[s]);
     }
     gs->chainParameters(allParams);
     chainCacheSet();
@@ -1318,13 +1341,13 @@ void ACMFitnessComputer::runChains(MsgHandler                                   
         bounded.push_back(m == Mutability::Bounded ? 1 : 0);
     }
     gs->chainBegin(allSteps, sii_->stepSize(), sii_->lowerBound(), sii_->upperBound(), bounded,
-                   sii_->weightedTemperature(), chi2, haveBest, bestChi2);
-    std::vector<int> changed(nset);
+                   sii_->weightedTemperature(), allChi2, allHaveBest, allBestChi2);
+    std::vector<int> changed(nrep);
     for (size_t s = 0; s < nstep; s++)
     {
-        for (size_t r = 0; r < nset; r++)
+        for (size_t r = 0; r < nrep; r++)
         {
-            changed[r] = steps[r][s].param;
+            changed[r] = steps[setOf[r]][s].param;
         }
         gs->chainPropose(s, changed, pd);
         // A step whose evaluation fails is rejected for all replicas, since
@@ -1346,6 +1369,8 @@ void ACMFitnessComputer::runChains(MsgHandler                                   
         evaluationDone(msghandler, failed, why);
     }
     gs->chainEnd(results);
+    // Only those of the sets
+    results->resize(nset);
     forceComp_->chainStatisticsGpu();
     chainCacheGet();
     numberCalcDevCalled_ += nset*nstep;

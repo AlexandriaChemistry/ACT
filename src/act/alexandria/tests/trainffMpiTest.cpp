@@ -888,6 +888,50 @@ TEST_F(TrainFFMpiTest, LockstepEqualSetsGpu)
     trainfftest::barrier();
 }
 
+// Test: A group of individuals that is not full runs the Monte Carlo chains
+// on the GPU as well. With 2 elites, which are not computed again, 10 of 12
+// individuals are handed out in groups of 4, 4 and 2: all three run chains,
+// the replicas without an individual computing the last one once more, with
+// the result of the steps as separate evaluations (ACT_NO_GPU_CHAIN) and of
+// one individual at a time. Before, the last group took its steps one
+// evaluation at a time while the other processes waited for it.
+TEST_F(TrainFFMpiTest, ChainIncompleteGroupGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 2, "charge");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-n_elites", "2");
+    auto groups = options, oneByOne = options;
+    groups.emplace_back("-lockstep", "4");
+    oneByOne.emplace_back("-lockstep", "1");
+    const auto chains = trainfftest::runTrainFF(&fileManager(), "incomplete-1", "alc-pol-wbh.xml",
+                                                "booze-inter", groups);
+    setenv("ACT_NO_GPU_CHAIN", "1", 1);
+    const auto steps = trainfftest::runTrainFF(&fileManager(), "incomplete-2", "alc-pol-wbh.xml",
+                                               "booze-inter", groups);
+    unsetenv("ACT_NO_GPU_CHAIN");
+    const auto single = trainfftest::runTrainFF(&fileManager(), "incomplete-3", "alc-pol-wbh.xml",
+                                                "booze-inter", oneByOne);
+    EXPECT_EQ(0, chains.status);
+    EXPECT_EQ(0, steps.status);
+    EXPECT_EQ(0, single.status);
+    if (gmx_node_rank() == 0)
+    {
+        // A chain for each of the three groups, and for each of the ten individuals
+        EXPECT_EQ(3, gpuChainCalls(chains.log)) << "Not all groups ran the chain";
+        EXPECT_EQ(0, gpuChainCalls(steps.log)) << "The GPU chain ran";
+        EXPECT_EQ(10, gpuChainCalls(single.log));
+        ASSERT_GT(chains.finalChi2, 0);
+        // The log has six significant digits
+        EXPECT_NEAR(chains.finalChi2, steps.finalChi2, 2e-5*chains.finalChi2);
+        EXPECT_NEAR(chains.finalChi2, single.finalChi2, 2e-5*chains.finalChi2);
+    }
+    trainfftest::barrier();
+}
+
 // Test: The molecules whose parameters did not change are not computed again
 // on the GPU, their deviations, including the bounds of their charges, are
 // those kept from before. ACT_NO_GPU_SKIP computes all of them each time.

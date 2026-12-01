@@ -41,6 +41,20 @@
 namespace alexandria
 {
 
+/*! \brief The number of individuals that the middlemen compute in a generation
+ * The elites keep their parameters and their fitness, so the master hands
+ * out the others only, see HybridGAMC::evolve. The groups and the middlemen
+ * are planned for these, see queueBalance and planLockstep.
+ * \param[in] population The number of individuals
+ * \param[in] nElites    The number of elites, may be negative or too large
+ * \return the number of individuals that are handed out, at least one
+ */
+inline size_t queuedIndividuals(size_t population, int nElites)
+{
+    const size_t elites = nElites > 0 ? static_cast<size_t>(nElites) : 0;
+    return elites < population ? population - elites : std::min<size_t>(population, 1);
+}
+
 //! How the groups of individuals of a generation are spread over the middlemen
 struct QueueBalance
 {
@@ -61,7 +75,7 @@ struct QueueBalance
  * first middleman that is done. If the groups take equally long, a
  * generation takes as many group times as the busiest middleman computes
  * groups, while the others wait for it.
- * \param[in] population The number of individuals
+ * \param[in] population The number of individuals that are handed out, see queuedIndividuals
  * \param[in] lockstep   The number of individuals in a group
  * \param[in] nmiddlemen The number of middlemen
  * \return the balance
@@ -131,7 +145,7 @@ constexpr size_t maxMiddlemenPerGpu = 40;
  * the manual this gives the settings that were the fastest there, for
  * instance for a population of 128: groups of 16 on 8 middlemen with 4
  * GPUs, and of 8 on 16 middlemen with 8 GPUs.
- * \param[in] population The number of individuals
+ * \param[in] population The number of individuals that are handed out, see queuedIndividuals
  * \param[in] processes  The number of processes
  * \param[in] gpus       The number of GPUs of all nodes
  * \return the plan, with lockstep 1 and all processes working if there is

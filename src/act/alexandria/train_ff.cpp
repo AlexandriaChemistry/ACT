@@ -255,7 +255,10 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
         }
     }
     MPI_Bcast(&gpus, 1, MPI_INT, 0, commRec_.comm_world());
-    const auto plan = planLockstep(gach_.popSize(), commRec_.size(), gpus);
+    // For the individuals that are handed out, not the elites, such that
+    // no middleman is planned for a group that does not exist
+    const size_t queued = queuedIndividuals(gach_.popSize(), gach_.nElites());
+    const auto plan = planLockstep(queued, commRec_.size(), gpus);
     gach_.setLockstep(plan.lockstep);
     // The processes that work, spread over the GPUs, the same in all
     // processes since they all know the GPU of each
@@ -277,6 +280,10 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
             text = gmx::formatString("-lockstep 0: with %d GPU(s), %zu middlemen compute groups of %zu individuals,\n"
                                      "%zu group(s) each per generation.",
                                      gpus, plan.middlemen, plan.lockstep, plan.rounds);
+            if (queued < static_cast<size_t>(gach_.popSize()))
+            {
+                text += gmx::formatString("\nThe %zu individuals without the elites, which are not computed again.", queued);
+            }
             if (gpus > 1)
             {
                 std::vector<int> perGpu(gpus, 0);
@@ -399,7 +406,8 @@ void OptACM::balanceQueue(gmx::TextWriter *tw)
         gach_.setLockstep(1);
     }
     size_t nmiddlemen = sii_->commRec()->middlemen().size();
-    const auto qb         = queueBalance(gach_.popSize(), gach_.lockstep(), nmiddlemen);
+    // The elites are not handed out
+    const auto qb         = queueBalance(queuedIndividuals(gach_.popSize(), gach_.nElites()), gach_.lockstep(), nmiddlemen);
     if (qb.idle >= 0.05)
     {
         const std::string group = gach_.lockstep() > 1 ?
