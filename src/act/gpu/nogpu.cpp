@@ -352,7 +352,7 @@ void keepEnergies(System *, const char *, bool)
 {
 }
 
-void computeDeviations(System *, const char *, double *, double *)
+void computeDeviations(System *, const char *, double *, double *, double *)
 {
 }
 

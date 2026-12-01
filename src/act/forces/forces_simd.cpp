@@ -4436,6 +4436,7 @@ void GpuTrainingSystem::setKeepEnergies(bool) {}
 bool GpuTrainingSystem::typeEnergies(const ACTMol *, int, std::vector<GpuTypeEnergies> *) const { return false; }
 bool GpuTrainingSystem::setDeviations(const GpuDeviationSetup &) { return false; }
 bool GpuTrainingSystem::deviationsReady() const { return false; }
+bool GpuTrainingSystem::deviationForces() const { return false; }
 void GpuTrainingSystem::setDeviationsOnly(bool) {}
 void GpuTrainingSystem::computeDeviations() {}
 bool GpuTrainingSystem::deviationSums(std::vector<std::pair<double, double>> *) const { return false; }
@@ -4642,6 +4643,9 @@ public:
     std::vector<gpu::DeviationDimer>   devDimers;
     std::vector<gpu::DeviationMonomer> devMonomers;
     std::vector<int>                   devDimerOf, devMonomerOf;
+    //! The same of the molecules with reference forces
+    std::vector<gpu::DeviationForce>   devForces;
+    std::vector<int>                   devForceOf;
     //! The kinds of blocks: the two monomers, the dimer and the structures of the multipoles
     static constexpr int               nwhat = 4;
     //! Whether to make blocks of the structures of the multipoles, see setMultipoleBlocks
@@ -4661,7 +4665,7 @@ public:
     //! Whether the values of the recipes and of the charge generation were uploaded, see uploadParameters
     bool                               recipeUploaded = false, acmUploaded = false;
     //! The results of computeDeviations, see gpu::computeDeviations
-    std::vector<double>                devDimerSums, devEpotTerms;
+    std::vector<double>                devDimerSums, devEpotTerms, devForceSums;
     //! Whether each block is computed, see setActiveMolecules
     std::vector<char>                  active;
     //! Where the parameters of each block are in those of its replica, see stageParameters
@@ -6268,7 +6272,13 @@ bool GpuTrainingSystem::setDeviations(const GpuDeviationSetup &setup)
             refState.push_back(ref ? std::make_pair(ref->beta, ref->conformationVersion) : std::make_pair(0.0, size_t(0)));
         }
     }
+    for (const auto *ref : setup.forceReference)
+    {
+        refState.emplace_back(0.0, ref ? ref->conformationVersion : size_t(0));
+    }
     if (im.devReady && refState == im.devRefState &&
+        setup.force == im.devSetup.force && setup.forceReference == im.devSetup.forceReference &&
+        setup.forceWhat == im.devSetup.forceWhat &&
         setup.targets == im.devSetup.targets && setup.mols == im.devSetup.mols &&
         setup.interaction == im.devSetup.interaction && setup.interactionConfs == im.devSetup.interactionConfs &&
         setup.epot == im.devSetup.epot && setup.epotReference == im.devSetup.epotReference &&
@@ -6397,9 +6407,37 @@ bool GpuTrainingSystem::setDeviations(const GpuDeviationSetup &setup)
             epotHave.insert(epotHave.end(), ref.have[0].begin(), ref.have[0].begin() + nconf);
         }
     }
+    // The reference forces of each molecule, the same for all replicas
+    std::vector<float>    forceRef;
+    std::vector<char>     forceHave;
+    std::vector<uint32_t> forceAtoms;
+    std::vector<uint64_t> forceRefOffset(im.mols.size(), 0), forceHaveOffset(im.mols.size(), 0),
+                          forceAtomOffset(im.mols.size(), 0);
+    if (setup.force && (setup.forceReference.size() != im.mols.size() || setup.forceWhat.size() != im.mols.size()))
+    {
+        return false;
+    }
+    for (size_t k = 0; setup.force && k < im.mols.size(); k++)
+    {
+        forceRefOffset[k]  = forceRef.size();
+        forceHaveOffset[k] = forceHave.size();
+        forceAtomOffset[k] = forceAtoms.size();
+        const auto *ref = setup.forceReference[k];
+        if (ref)
+        {
+            if (ref->force.size() != ref->have.size()*ref->atoms.size()*DIM)
+            {
+                return false;
+            }
+            forceRef.insert(forceRef.end(), ref->force.begin(), ref->force.end());
+            forceHave.insert(forceHave.end(), ref->have.begin(), ref->have.end());
+            forceAtoms.insert(forceAtoms.end(), ref->atoms.begin(), ref->atoms.end());
+        }
+    }
     // The dimers and the topologies of the potential energy of each replica, in the order of the molecules
     std::vector<gpu::DeviationDimer>   dimers;
     std::vector<gpu::DeviationMonomer> monomers;
+    std::vector<gpu::DeviationForce>   forceMols;
     std::vector<int32_t>               matches;
     for (size_t r = 0; r < im.nreplica; r++)
     {
@@ -6451,6 +6489,27 @@ bool GpuTrainingSystem::setDeviations(const GpuDeviationSetup &setup)
                 mo.confOffset = monomers.empty() ? 0 : monomers.back().confOffset + monomers.back().nconf;
                 monomers.push_back(mo);
             }
+            // The forces on the atoms of the dimer or of the first topology
+            const auto *fref = setup.force ? setup.forceReference[k] : nullptr;
+            int         fb   = fref ? im.find(k, setup.forceWhat[k], r) : -1;
+            if (fref && fb >= 0)
+            {
+                // As many conformations as the block has, in their order
+                if (fref->have.size() != im.blocks[fb].slotOfConf.size())
+                {
+                    return false;
+                }
+                gpu::DeviationForce fo;
+                fo.block      = fb;
+                fo.replica    = r;
+                fo.nconf      = fref->have.size();
+                fo.natom      = fref->atoms.size();
+                fo.haveOffset = forceHaveOffset[k];
+                fo.refOffset  = forceRefOffset[k];
+                fo.atomOffset = forceAtomOffset[k];
+                fo.confOffset = forceMols.empty() ? 0 : forceMols.back().confOffset + forceMols.back().nconf;
+                forceMols.push_back(fo);
+            }
         }
     }
     std::vector<int32_t> targets;
@@ -6483,6 +6542,14 @@ bool GpuTrainingSystem::setDeviations(const GpuDeviationSetup &setup)
     d.epotEqm        = epotEqm.data();
     d.epotHave       = epotHave.data();
     d.nepot          = epotWeights.size();
+    d.forces          = forceMols.data();
+    d.nforce          = forceMols.size();
+    d.forceReference  = forceRef.data();
+    d.nforceReference = forceRef.size();
+    d.forceHave       = forceHave.data();
+    d.nforceHave      = forceHave.size();
+    d.forceAtoms      = forceAtoms.data();
+    d.nforceAtom      = forceAtoms.size();
     d.nreplica       = im.nreplica;
     d.lossFunction   = setup.lossFunction;
     gpu::createDeviations(im.system, d);
@@ -6501,8 +6568,14 @@ bool GpuTrainingSystem::setDeviations(const GpuDeviationSetup &setup)
     {
         im.devMonomerOf[monomers[i].replica*im.mols.size() + im.blocks[monomers[i].block].mol] = i;
     }
+    im.devForceOf.assign(im.nreplica*im.mols.size(), -1);
+    for (size_t i = 0; i < forceMols.size(); i++)
+    {
+        im.devForceOf[forceMols[i].replica*im.mols.size() + im.blocks[forceMols[i].block].mol] = i;
+    }
     im.devDimers   = std::move(dimers);
     im.devMonomers = std::move(monomers);
+    im.devForces   = std::move(forceMols);
     im.devVersionCount += 1;
     im.devTargets = ntarget;
     im.devReady   = true;
@@ -6512,6 +6585,11 @@ bool GpuTrainingSystem::setDeviations(const GpuDeviationSetup &setup)
 bool GpuTrainingSystem::deviationsReady() const
 {
     return impl_->devReady;
+}
+
+bool GpuTrainingSystem::deviationForces() const
+{
+    return impl_->devReady && !impl_->devForces.empty();
 }
 
 void GpuTrainingSystem::setDeviationsOnly(bool only)
@@ -6529,10 +6607,11 @@ void GpuTrainingSystem::computeDeviations()
     size_t nmc = im.devMonomers.empty() ? 0 : im.devMonomers.back().confOffset + im.devMonomers.back().nconf;
     im.devDimerSums.resize(2*im.devDimers.size()*im.devTargets);
     im.devEpotTerms.resize(2*nmc);
+    im.devForceSums.resize(2*im.devForces.size());
     if (im.chainRun)
     {
         // The deviations stay on the GPU, see chainStep
-        gpu::computeDeviations(im.system, im.mask(-1), nullptr, nullptr);
+        gpu::computeDeviations(im.system, im.mask(-1), nullptr, nullptr, nullptr);
         if (im.multipolesReady)
         {
             gpu::computeMultipoles(im.system, im.mask(-2), nullptr);
@@ -6540,7 +6619,8 @@ void GpuTrainingSystem::computeDeviations()
         return;
     }
     auto u = im.use(-1);
-    gpu::computeDeviations(im.system, u.data(), im.devDimerSums.data(), im.devEpotTerms.data());
+    gpu::computeDeviations(im.system, u.data(), im.devDimerSums.data(), im.devEpotTerms.data(),
+                           im.devForceSums.data());
     if (im.multipolesReady)
     {
         // The molecules of the monomers used, after their relaxation
@@ -6576,6 +6656,10 @@ bool GpuTrainingSystem::moleculeDeviations(size_t mol, GpuMoleculeDeviations *de
         dev->epotTerms.assign(im.devEpotTerms.begin() + 2*mo.confOffset,
                               im.devEpotTerms.begin() + 2*(mo.confOffset + mo.nconf));
     }
+    int fo          = im.devForceOf.empty() ? -1 : im.devForceOf[rk];
+    dev->force       = fo >= 0;
+    dev->forceWeight = fo >= 0 ? im.devForceSums[2*fo] : 0.0;
+    dev->forceLoss   = fo >= 0 ? im.devForceSums[2*fo + 1] : 0.0;
     // Those of the replica, see setMultipoles
     dev->multipole = im.multipolesReady && im.find(mol, 3) >= 0 && im.devMultipoles.size() >= 4*(rk + 1);
     dev->multipoles.clear();
@@ -6626,6 +6710,17 @@ bool GpuTrainingSystem::deviationSums(std::vector<std::pair<double, double>> *su
         }
         sums->emplace_back(sw, sl);
     }
+    // The forces, each molecule after the other
+    double fw = 0, fl = 0;
+    for (const auto &dev : devs)
+    {
+        if (dev.force)
+        {
+            fw += dev.forceWeight;
+            fl += dev.forceLoss;
+        }
+    }
+    sums->emplace_back(fw, fl);
     return true;
 }
 

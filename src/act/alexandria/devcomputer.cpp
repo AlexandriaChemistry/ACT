@@ -483,7 +483,7 @@ double ForceEnergyDevComputer::computeBeta(eRMS ermsi)
  * The reference forces are those of the atoms only, the computed forces
  * are those of all particles, therefore the particles that are not atoms,
  * such as shells and virtual sites, are skipped.
- * \param[in]  msghandler   For error messages
+ * \param[in]  msghandler   For error messages, may be nullptr
  * \param[in]  molname      Name of the molecule, for error messages
  * \param[in]  atoms        The particles of the topology of the conformations
  * \param[in]  cdata        The conformations, with the computed and reference forces
@@ -520,10 +520,13 @@ static void calc_force_loss(MsgHandler                      *msghandler,
         }
         if (x.fobs.size() != atomIndex.size() || fx.size() != atoms.size())
         {
-            msghandler->msg(ACTStatus::Fatal,
-                            gmx::formatString("Inconsistency for %s: there are %zu atoms and %zu particles, but %zu reference and %zu computed forces",
-                                              molname.c_str(), atomIndex.size(), atoms.size(),
-                                              x.fobs.size(), fx.size()));
+            if (msghandler)
+            {
+                msghandler->msg(ACTStatus::Fatal,
+                                gmx::formatString("Inconsistency for %s: there are %zu atoms and %zu particles, but %zu reference and %zu computed forces",
+                                                  molname.c_str(), atomIndex.size(), atoms.size(),
+                                                  x.fobs.size(), fx.size()));
+            }
             return;
         }
         double www = 0;
@@ -547,6 +550,82 @@ static void calc_force_loss(MsgHandler                      *msghandler,
     // Gather results, the initial value must be a double to prevent rounding
     *weight = std::accumulate(weights.begin(), weights.end(), 0.0);
     *loss2  = std::accumulate(losses.begin(), losses.end(), 0.0);
+}
+
+/*! \brief The conformations and the atoms whose forces have a loss, see calc_force_loss
+ * \param[in] actmol The molecule
+ * \param[out] atoms The particles of the topology of those conformations
+ * \return the conformations: those of the dimer, or else of the first topology
+ */
+static ConformationData *forceConformations(ACTMol *actmol, const std::vector<ActAtom> **atoms)
+{
+    if (actmol->isDimer())
+    {
+        *atoms = &actmol->topology()->atoms();
+        return actmol->conformationData(2);
+    }
+    *atoms = &actmol->fragmentHandler()->topologies()[0].atoms();
+    return actmol->conformationData(0);
+}
+
+/*! \brief The reference forces on the atoms of the conformations, as calc_force_loss uses them
+ * They are made once for the conformations, since they only depend on
+ * the quantum chemistry data.
+ * \param[inout] cdata The conformations with their data
+ * \param[in]    atoms The particles of their topology
+ * \return The reference data, or nullptr if the numbers of atoms and
+ *         forces do not match, which calc_force_loss reports
+ */
+static const ForceReference *forceReference(ConformationData           *cdata,
+                                            const std::vector<ActAtom> &atoms)
+{
+    auto        &ref   = cdata->forceDeviation;
+    const size_t nconf = cdata->nconf();
+    std::vector<uint32_t> atomIndex;
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        if (atoms[i].pType() == ActParticle::Atom)
+        {
+            atomIndex.push_back(i);
+        }
+    }
+    if (ref.conformationVersion == cdata->conformations.value() && ref.have.size() == nconf &&
+        ref.atoms == atomIndex && ref.force.size() == nconf*atomIndex.size()*DIM)
+    {
+        return &ref;
+    }
+    if (cdata->arrays.natom != atoms.size() || cdata->confs.size() < nconf)
+    {
+        return nullptr;
+    }
+    ref.conformationVersion = cdata->conformations.value();
+    ref.atoms               = atomIndex;
+    ref.have.assign(nconf, 0);
+    ref.force.assign(nconf*atomIndex.size()*DIM, 0);
+    for (size_t c = 0; c < nconf; c++)
+    {
+        const auto &fobs = cdata->confs[c].fobs;
+        // Not all conformations need to have reference forces
+        if (fobs.empty())
+        {
+            continue;
+        }
+        if (fobs.size() != atomIndex.size())
+        {
+            // Not valid, such that it is made again
+            ref.have.clear();
+            return nullptr;
+        }
+        ref.have[c] = 1;
+        for (size_t i = 0; i < atomIndex.size(); i++)
+        {
+            for (int m = 0; m < DIM; m++)
+            {
+                ref.force[(c*atomIndex.size() + i)*DIM + m] = fobs[i][m];
+            }
+        }
+    }
+    return &ref;
 }
 
 /*! \brief Find the QM reference energy for an interaction energy term
@@ -852,17 +931,9 @@ void ForceEnergyDevComputer::calcDeviation(MsgHandler                     *msgha
             {
                 // Forces can be from dimers or monomers
                 double weight = 0, loss = 0;
-                if (actmol->isDimer())
-                {
-                    calc_force_loss(msghandler, actmol->getMolname(), actmol->topology()->atoms(),
-                                    actmol->conformationData(2), lossFunction, &weight, &loss);
-                }
-                else
-                {
-                    calc_force_loss(msghandler, actmol->getMolname(),
-                                    actmol->fragmentHandler()->topologies()[0].atoms(),
-                                    actmol->conformationData(0), lossFunction, &weight, &loss);
-                }
+                const std::vector<ActAtom> *atoms = nullptr;
+                const auto *cdata = forceConformations(actmol, &atoms);
+                calc_force_loss(msghandler, actmol->getMolname(), *atoms, cdata, lossFunction, &weight, &loss);
                 tf->second.increase(weight, loss);
             }
             if (doInter)
@@ -1193,13 +1264,15 @@ bool ForceEnergyDevComputer::setupGpuDeviations(const ForceComputer             
                                                 LossFunction                         lossFunction)
 {
     const auto et = energyTargets(targets);
-    if (et.force2 || separateInductionCorrection_)
+    // The forces only if the GPU computes them, see ForceComputer::setGpuForces
+    if ((et.force2 && !forceComputer->gpuForces()) || separateInductionCorrection_)
     {
         return false;
     }
     GpuDeviationSetup setup;
     setup.targets      = et.itypes;
     setup.epot         = et.epot;
+    setup.force        = et.force2;
     setup.lossFunction = static_cast<int>(lossFunction);
     double betaInter   = computeBeta(eRMS::Interaction);
     double betaEpot    = computeBeta(eRMS::EPOT);
@@ -1226,6 +1299,19 @@ bool ForceEnergyDevComputer::setupGpuDeviations(const ForceComputer             
         }
         setup.epotReference.push_back(epot);
         setup.epotConfs.push_back(nEpot);
+        if (et.force2)
+        {
+            const std::vector<ActAtom> *atoms = nullptr;
+            auto       *cdata = forceConformations(actmol, &atoms);
+            const auto *fref  = forceReference(cdata, *atoms);
+            if (!fref)
+            {
+                // The processor reports what is wrong, see calc_force_loss
+                return false;
+            }
+            setup.forceReference.push_back(fref);
+            setup.forceWhat.push_back(actmol->isDimer() ? 2 : 0);
+        }
     }
     return forceComputer->setGpuDeviations(setup);
 }
@@ -1235,7 +1321,8 @@ bool ForceEnergyDevComputer::calcDeviationGpu(const ForceComputer           *for
 {
     std::vector<std::pair<double, double>> sums;
     auto et = energyTargets(*targets);
-    if (!forceComputer->gpuDeviationSums(&sums) || sums.size() != et.rms.size() + 1)
+    // The interaction energy targets, the potential energy and the forces
+    if (!forceComputer->gpuDeviationSums(&sums) || sums.size() != et.rms.size() + 2)
     {
         return false;
     }
@@ -1245,7 +1332,11 @@ bool ForceEnergyDevComputer::calcDeviationGpu(const ForceComputer           *for
     }
     if (et.epot)
     {
-        targets->find(eRMS::EPOT)->second.increase(sums.back().first, sums.back().second);
+        targets->find(eRMS::EPOT)->second.increase(sums[et.rms.size()].first, sums[et.rms.size()].second);
+    }
+    if (et.force2)
+    {
+        targets->find(eRMS::Force2)->second.increase(sums.back().first, sums.back().second);
     }
     return true;
 }
@@ -1290,6 +1381,18 @@ void ForceEnergyDevComputer::addGpuDeviations(const std::vector<const GpuMolecul
         }
         targets->find(eRMS::EPOT)->second.increase(sw, sl);
     }
+    if (et.force2)
+    {
+        // Each molecule by itself, as calcDeviation
+        auto &force = targets->find(eRMS::Force2)->second;
+        for (const auto *dev : molecules)
+        {
+            if (dev->force)
+            {
+                force.increase(dev->forceWeight, dev->forceLoss);
+            }
+        }
+    }
 }
 
 bool ForceEnergyDevComputer::calcDeviationCompact(const ForceComputer           *forceComputer,
@@ -1326,8 +1429,9 @@ bool ForceEnergyDevComputer::calcDeviationCompact(const ForceComputer           
                               }), rmsE.end());
     bool doInter = !rmsE.empty();
     // The separate induction correction needs more calculations, see
-    // ForceComputer::computeRelaxedEnergies, and the forces are not kept
-    if (doForce2 || separateInductionCorrection_)
+    // ForceComputer::computeRelaxedEnergies, and the forces are only
+    // those of the GPU if it computes them, see ForceComputer::setGpuForces
+    if ((doForce2 && !forceComputer->gpuForces()) || separateInductionCorrection_)
     {
         return false;
     }
@@ -1338,6 +1442,15 @@ bool ForceEnergyDevComputer::calcDeviationCompact(const ForceComputer           
     }
     for (auto actmol : actmols)
     {
+        if (doForce2)
+        {
+            // The forces that the GPU copied to the conformations
+            double weight = 0, loss = 0;
+            const std::vector<ActAtom> *atoms = nullptr;
+            const auto *cdata = forceConformations(actmol, &atoms);
+            calc_force_loss(nullptr, actmol->getMolname(), *atoms, cdata, lossFunction, &weight, &loss);
+            tf->second.increase(weight, loss);
+        }
         if (doInter)
         {
             std::vector<double> weight(rmsE.size(), 0.0), losses(rmsE.size(), 0.0);

@@ -494,9 +494,9 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_FORCES          | With forces as a target (-fc_force), the GPU computes the      |
    |                         | forces on the atoms after relaxing the shells as well, and     |
-   |                         | they are copied to the processor, which computes their         |
-   |                         | deviations. Without it the processor computes the molecules    |
-   |                         | then. The individuals are computed one at a time.              |
+   |                         | their deviations from the reference forces. Without it the     |
+   |                         | processor computes the molecules then. The Monte Carlo chain   |
+   |                         | does not run on the GPU with forces.                           |
    +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_MEMORY_BUDGET   | The GPU memory a process may use, in MB, instead of the share  |
    |                         | of the memory of the GPU that train_ff computes.               |

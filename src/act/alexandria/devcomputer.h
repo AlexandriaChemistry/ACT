@@ -401,7 +401,10 @@ public:
      * GPU, without the energies of the conformation data: from
      * ForceComputer::gpuTypeEnergies, with the post-processing of the
      * energies done here. The losses are added to the targets in the same
-     * order, such that the results are the same.
+     * order, such that the results are the same. The deviations of the
+     * forces, if they are a target and the GPU computes them, see
+     * ForceComputer::setGpuForces, are those of the forces that it copied
+     * to the conformations.
      * \param[in]    forceComputer The force computer, with the energies kept, see
      *                             ForceComputer::setKeepGpuEnergies
      * \param[in]    actmols       The molecules
@@ -417,7 +420,10 @@ public:
 
     /*! \brief Let the GPU compute the deviations of the energy targets, as calcDeviationCompact
      * In the evaluations of the molecules from now on, see
-     * ForceComputer::setGpuDeviations and calcDeviationGpu.
+     * ForceComputer::setGpuDeviations and calcDeviationGpu. Those of the
+     * forces on the atoms as well, if they are a target and the GPU
+     * computes them, see ForceComputer::setGpuForces: the sums over the
+     * conformations of each molecule, in single precision as the forces.
      * \param[in]    forceComputer The force computer, with the molecules on the GPU
      * \param[in]    actmols       The molecules
      * \param[in]    targets       The fitting targets

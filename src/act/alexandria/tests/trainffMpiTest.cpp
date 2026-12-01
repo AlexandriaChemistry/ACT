@@ -858,6 +858,65 @@ TEST_F(TrainFFMpiTest, SkippedMoleculesGpu)
     compareGpuTrainings(&fileManager(), "skipped", options, options, "ACT_NO_GPU_SKIP");
 }
 
+// Test: With the forces on the atoms as a target and the GPU computing
+// them, see ForceComputer::setGpuForces, here turned on with ACT_GPU_FORCES,
+// the GPU trains alcohol monomers on their potential energies and forces:
+// it computes the deviations of the forces, and molecules whose parameters
+// did not change are skipped with the same result as computing them all.
+TEST_F(TrainFFMpiTest, SkippedMoleculesForcesGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Two individuals on each middleman, one after the other
+    const Options options = {
+        { "-seed", "219463979" },
+        { "-v", "3" },
+        { "-optimizer", "HYBRID" },
+        { "-pop_size", "6" },
+        { "-max_generations", "1" },
+        { "-norandom_init", "" },
+        { "-n_crossovers", "1" },
+        { "-max_iter", "6" },
+        { "-temp", "0.025" },
+        { "-fc_bound", "10000" },
+        { "-fc_epot", "1" },
+        { "-fc_force", "1" },
+        { "-noshell_keep", "" },
+        { "-fit", "De bondlength kt angle alpha" }
+    };
+    setenv("ACT_GPU_FORCES", "1", 1);
+    auto skipping = trainfftest::runTrainFF(&fileManager(), "skipped-forces-1", "alc-pol-wbh.xml",
+                                            "booze-mono", options);
+    setenv("ACT_NO_GPU_SKIP", "1", 1);
+    auto all = trainfftest::runTrainFF(&fileManager(), "skipped-forces-2", "alc-pol-wbh.xml",
+                                       "booze-mono", options);
+    unsetenv("ACT_NO_GPU_SKIP");
+    unsetenv("ACT_GPU_FORCES");
+    EXPECT_EQ(0, skipping.status);
+    EXPECT_EQ(0, all.status);
+    if (gmx_node_rank() == 0)
+    {
+        for (const auto *output : { &skipping, &all })
+        {
+            for (const std::string row : { "GPU resident relaxation", "GPU resident forces" })
+            {
+                EXPECT_TRUE(std::any_of(output->log.begin(), output->log.end(), [&row](const std::string &line)
+                                        { return line.find(row) != std::string::npos; }))
+                    << "The log has no " << row;
+            }
+            EXPECT_FALSE(std::any_of(output->log.begin(), output->log.end(), [](const std::string &line)
+                                     { return line.find("The GPU does not compute the molecules") != std::string::npos; }))
+                << "The processor computed the molecules";
+        }
+        ASSERT_GT(skipping.finalChi2, 0);
+        // The log has six significant digits
+        EXPECT_NEAR(skipping.finalChi2, all.finalChi2, 2e-5*skipping.finalChi2);
+    }
+    trainfftest::barrier();
+}
+
 /*! \brief The number of evaluations that failed, as the log reports them
  * See ACMFitnessComputer::reportFailures.
  * \param[in] log The lines of the log file

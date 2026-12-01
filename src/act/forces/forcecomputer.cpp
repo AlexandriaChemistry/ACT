@@ -1893,8 +1893,8 @@ static bool gpuResidentCheck()
 
 bool ForceComputer::gpuForces() const
 {
-    static const bool env = std::getenv("ACT_GPU_FORCES") != nullptr;
-    return gpuForces_ || env;
+    // Read each time, such that a test can turn it on and off
+    return gpuForces_ || std::getenv("ACT_GPU_FORCES") != nullptr;
 }
 
 bool ForceComputer::useGpuResident() const
@@ -2032,6 +2032,10 @@ void ForceComputer::computeRelaxedEnergiesGpu(MsgHandler                        
     // post-processing below as well, see GpuTrainingSystem::computeDeviations
     deviationsOnly = deviationsOnly && gs.deviationsReady() && !separateInductionCorrection;
     gs.setDeviationsOnly(deviationsOnly);
+    // The deviations of the forces need the forces as well, the molecules
+    // only get them if the caller asked for them
+    const bool forcesToMolecules = computeForces;
+    computeForces                = computeForces || gs.deviationForces();
     // With several replicas, the work on the processor is done for each,
     // with its energies in the molecules, see GpuTrainingSystem::selectReplica
     const size_t nrep = gs.nreplica();
@@ -2198,7 +2202,7 @@ void ForceComputer::computeRelaxedEnergiesGpu(MsgHandler                        
         static const size_t forceT = Timings::instance().index("GPU resident forces");
         const ScopedTimer   ft(forceT);
         gs.spreadVsiteForces(-1);
-        if (!deviationsOnly && !stage)
+        if (forcesToMolecules && !deviationsOnly && !stage)
         {
             gs.downloadForces(0);
         }
