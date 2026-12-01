@@ -746,6 +746,58 @@ TEST_F(ForcesSimdTest, LJ14_7)
     test(Potential::LJ14_7, inter);
 }
 
+// Test: a 14-7 pair with a tiny sigma, which the MCMC can propose, gives
+// no NaN and nothing more than the pair without parameters, for each
+// routine. In single precision r/sigma above about 3e5 used to give a NaN
+// force (issue 1699).
+TEST_F(ForcesSimdTest, LJ14_7TinySigma)
+{
+    auto none = pairs({ 0.3, 0.5, 0.12, 0.07 });
+    none[1].params = { 0, 0, 0.12, 0.07 };
+    {
+        auto cRef = makeCoords(x_);
+        computePotential(nullptr, Potential::LJ14_7, makeEntries(none), atoms_, &cRef, 1, true);
+        for (const auto &e : cRef.energies.energies(0))
+        {
+            checker_.checkReal(e.second, interactionTypeToString(e.first).c_str());
+        }
+    }
+    bool explicitSimd = setUseExplicitSimd(false);
+    for (double sigma : { 3e-6, 1e-6, 1e-7, 1e-9, 1e-12 })
+    {
+        auto tiny = none;
+        tiny[1].params = { sigma, 0.5, 0.12, 0.07 };
+        for (int routine = 0; routine < 3; routine++)
+        {
+            SCOPED_TRACE(gmx::formatString("sigma %g routine %d", sigma, routine));
+            setUseExplicitSimd(routine == 2);
+            auto cTiny = makeCoords(x_);
+            computePotential(nullptr, Potential::LJ14_7, makeEntries(tiny), atoms_, &cTiny, 1, routine > 0);
+            auto cNone = makeCoords(x_);
+            computePotential(nullptr, Potential::LJ14_7, makeEntries(none), atoms_, &cNone, 1, routine > 0);
+            for (size_t c = 0; c < nconf_; c++)
+            {
+                auto eNone = cNone.energies.energies(c);
+                for (const auto &e : cTiny.energies.energies(c))
+                {
+                    EXPECT_TRUE(std::isfinite(e.second)) << interactionTypeToString(e.first);
+                    EXPECT_REAL_EQ_TOL(eNone[e.first], e.second, gmx::test::relativeToleranceAsFloatingPoint(1, 1e-6));
+                }
+                const auto tolForce = forceTolerance(cNone.f(c).toRVec(), gmx::test::relativeToleranceAsFloatingPoint(1, 1e-6));
+                for (size_t a = 0; a < atoms_.size(); a++)
+                {
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        EXPECT_TRUE(std::isfinite(cTiny.f(c)[a][m])) << "atom " << a << " dim " << m;
+                        EXPECT_REAL_EQ_TOL(cNone.f(c)[a][m], cTiny.f(c)[a][m], tolForce);
+                    }
+                }
+            }
+        }
+    }
+    setUseExplicitSimd(explicitSimd);
+}
+
 TEST_F(ForcesSimdTest, BornMayer)
 {
     test(Potential::BORN_MAYER, pairs({ 20000, 30, 0 }));
@@ -917,6 +969,9 @@ TEST_F(ForcesSimdTest, PairPotentialsGpu)
     }
     auto lj147 = pairs({ 0.3, 0.5, 0.12, 0.07 });
     lj147[1].params = { 0, 0, 0.12, 0.07 };
+    // A tiny sigma, which overflowed in single precision, see LJ14_7TinySigma
+    auto lj147tiny = lj147;
+    lj147tiny[2].params = { 1e-9, 0.5, 0.12, 0.07 };
     auto wbh   = pairs({ 0.3, 0.5, 10 });
     wbh[1].params = { 0.3, 0, 10 };
     // One pair without dispersion, which has no interaction, as on the processor
@@ -925,6 +980,7 @@ TEST_F(ForcesSimdTest, PairPotentialsGpu)
     const std::vector<std::pair<Potential, std::vector<Interaction>>> tests = {
         { Potential::LJ12_6,            pairs({ 0.3, 0.5 }) },
         { Potential::LJ14_7,            lj147 },
+        { Potential::LJ14_7,            lj147tiny },
         { Potential::WANG_BUCKINGHAM,   wbh },
         { Potential::MACDANIEL_SCHMIDT, pairs({ 30000, 10000, 30 }) },
         { Potential::BORN_MAYER,        pairs({ 20000, 30, 0 }) },

@@ -256,7 +256,10 @@ inline float pairInteraction(PairKernel kernel, const float *p, float rsq, float
         float invgr7  = 1.0f/(p[2] + rstar6*rstar);
         e[0] = repfac*gamma1*invgr7;
         e[1] = -2*repfac;
-        float f147 = 7*repfac*(gamma1*rstar6*deltars*invgr7*invgr7 + gamma1*invgr7 - 2)*p[0]*invdrs;
+        // rstar6*invgr7 as 1/(rstar + gamma/rstar6), which does not overflow
+        // for a tiny sigma, see lj14_7One in forces_simd.cpp
+        float rstar6gr7 = 1.0f/(rstar + p[2]/rstar6);
+        float f147 = 7*repfac*(gamma1*rstar6gr7*deltars*invgr7 + gamma1*invgr7 - 2)*p[0]*invdrs;
         return f147*rinv;
     }
     case PairKernel::WangBuckingham:

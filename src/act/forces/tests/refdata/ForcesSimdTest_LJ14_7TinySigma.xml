@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
+<ReferenceData>
+  <Real Name="DISPERSION">-1.6545200668174702</Real>
+  <Real Name="EXCHANGE">0.63952094166436391</Real>
+  <Real Name="EPOT">-1.0149991251531063</Real>
+</ReferenceData>

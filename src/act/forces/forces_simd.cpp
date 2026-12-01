@@ -365,8 +365,12 @@ static ACT_ALWAYS_INLINE void lj14_7One(gmx_unused MsgHandler *msghandler,
         real gamrstar7  = gamma + rstar6*rstar;
         eerep           = repfac * gamma1/gamrstar7;
         eedisp          = -2 * repfac;
-        // Since epsilon*delta1^7/deltars^8 = repfac/deltars
-        f147            = 7*repfac*(gamma1*rstar6*deltars/gmx::square(gamrstar7) + gamma1/gamrstar7 - 2)/(sigma*deltars);
+        // Since epsilon*delta1^7/deltars^8 = repfac/deltars. The factor
+        // rstar6/gamrstar7 is written as 1/(rstar + gamma/rstar6), since
+        // rstar6*deltars overflows in single precision for r/sigma above
+        // about 3e5, which gave inf*0 = NaN (issue 1699).
+        real rstar6gr7  = 1/(rstar + gamma/rstar6);
+        f147            = 7*repfac*(gamma1*rstar6gr7*deltars/gamrstar7 + gamma1/gamrstar7 - 2)/(sigma*deltars);
 #ifdef DEBUG
         if (msghandler && msghandler->debug())
         {
