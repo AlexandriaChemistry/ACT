@@ -1894,7 +1894,7 @@ static bool gpuResidentCheck()
 bool ForceComputer::gpuForces() const
 {
     // Read each time, such that a test can turn it on and off
-    return gpuForces_ || std::getenv("ACT_GPU_FORCES") != nullptr;
+    return gpuForces_ && std::getenv("ACT_NO_GPU_FORCES") == nullptr;
 }
 
 bool ForceComputer::useGpuResident() const
@@ -2366,7 +2366,7 @@ void ForceComputer::computeRelaxedEnergies(MsgHandler                  *msghandl
     {
         // Such that ACMFitnessComputer::finishDeviation says why the GPU is
         // not used (issue 1711)
-        gpuResidentWhyNot_ = "the forces of the atoms are a target (-fc_force > 0), which the GPU does not compute yet";
+        gpuResidentWhyNot_ = "the forces of the atoms are a target (-fc_force > 0), which the GPU was told not to compute";
     }
     if (useGpuResident() && !onProcessor && forcesOnGpu && pd->polarizable())
     {

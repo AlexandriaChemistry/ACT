@@ -746,34 +746,79 @@ TEST_F(TrainFFMpiTest, LockstepAutoGpu)
     compareGpuTrainings(&fileManager(), "lockstep-auto", automatic, explicitly);
 }
 
-// Test: With the forces of the atoms as a target, which the GPU does not
-// compute, -lockstep 0 gives each middleman one individual at a time, and
-// the log says why the processor computes the molecules (issue 1711)
+//! Options for short HYBRID runs of the alcohol monomers with their potential energies and forces as targets
+Options monomerForceOptions(int populationSize, int maxIter)
+{
+    return {
+        { "-seed", "219463979" },
+        { "-v", "3" },
+        { "-optimizer", "HYBRID" },
+        { "-pop_size", std::to_string(populationSize) },
+        { "-max_generations", "1" },
+        { "-norandom_init", "" },
+        { "-n_crossovers", "1" },
+        { "-max_iter", std::to_string(maxIter) },
+        { "-temp", "0.025" },
+        { "-fc_bound", "10000" },
+        { "-fc_epot", "1" },
+        { "-fc_force", "1" },
+        { "-noshell_keep", "" },
+        { "-fit", "De bondlength kt angle alpha" }
+    };
+}
+
+//! \return whether a line of the log has the text
+bool logHas(const trainfftest::TrainOutput &output, const std::string &text)
+{
+    return std::any_of(output.log.begin(), output.log.end(), [&text](const std::string &line)
+                       { return line.find(text) != std::string::npos; });
+}
+
+// Test: With the forces on the atoms as a target the GPU trains as well: it
+// computes the forces and their deviations, and -lockstep 0 chooses groups
+// of individuals for it, which train as the same -lockstep given explicitly.
+// If a developer turns the forces on the GPU off, each middleman gets one
+// individual at a time, and the log says why the processor computes the
+// molecules (issue 1711).
 TEST_F(TrainFFMpiTest, LockstepAutoForcesGpu)
 {
     if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
     {
         return;
     }
-    auto options = polarizableOptions(12, 2, "charge");
-    options.emplace_back("-noshell_keep", "");
-    options.emplace_back("-lockstep", "0");
-    options.emplace_back("-fc_force", "1e-3");
-    auto output = trainfftest::runTrainFF(&fileManager(), "lockstep-forces", "alc-pol-wbh.xml",
-                                          "booze-inter", options, "", "");
-    EXPECT_EQ(0, output.status);
+    auto automatic = monomerForceOptions(12, 2), explicitly = automatic;
+    automatic.emplace_back("-lockstep", "0");
+    explicitly.emplace_back("-lockstep", "6");
+    auto first  = trainfftest::runTrainFF(&fileManager(), "lockstep-forces-1", "alc-pol-wbh.xml",
+                                          "booze-mono", automatic);
+    auto second = trainfftest::runTrainFF(&fileManager(), "lockstep-forces-2", "alc-pol-wbh.xml",
+                                          "booze-mono", explicitly);
+    setenv("ACT_NO_GPU_FORCES", "1", 1);
+    const auto third  = trainfftest::runTrainFF(&fileManager(), "lockstep-forces-3", "alc-pol-wbh.xml",
+                                                "booze-mono", automatic);
+    unsetenv("ACT_NO_GPU_FORCES");
+    EXPECT_EQ(0, first.status);
+    EXPECT_EQ(0, second.status);
+    EXPECT_EQ(0, third.status);
     if (gmx_node_rank() == 0)
     {
-        const auto has = [&output](const std::string &text)
+        const std::string warning = "The GPU does not compute the molecules of the training, since the forces of the atoms are a target";
+        for (const auto *output : { &first, &second })
         {
-            return std::any_of(output.log.begin(), output.log.end(), [&text](const std::string &line)
-                               { return line.find(text) != std::string::npos; });
-        };
-        EXPECT_TRUE(has("-lockstep 0: the GPU does not compute the forces of the atoms"))
+            EXPECT_TRUE(logHas(*output, "GPU resident relaxation")) << "The GPU did not train";
+            EXPECT_TRUE(logHas(*output, "GPU resident forces")) << "The GPU did not compute the forces";
+            EXPECT_FALSE(logHas(*output, warning)) << "The processor computed the molecules";
+        }
+        EXPECT_TRUE(logHas(first, "-lockstep 0: with ")) << "-lockstep 0 planned no groups for the GPU";
+        ASSERT_GT(first.finalChi2, 0);
+        // The log has six significant digits
+        EXPECT_NEAR(first.finalChi2, second.finalChi2, 2e-5*first.finalChi2);
+        EXPECT_TRUE(logHas(third, "-lockstep 0: the GPU was told not to compute the forces of the atoms"))
             << "-lockstep 0 planned groups for the GPU";
-        EXPECT_TRUE(has("The GPU does not compute the molecules of the training, since the forces of the atoms are a target"))
-            << "No warning that the processor computes the molecules";
-        EXPECT_FALSE(has("GPU resident relaxation")) << "The GPU trained after all";
+        EXPECT_TRUE(logHas(third, warning)) << "No warning that the processor computes the molecules";
+        EXPECT_FALSE(logHas(third, "GPU resident relaxation")) << "The GPU trained after all";
+        // The processor and the GPU differ within single precision
+        EXPECT_NEAR(first.finalChi2, third.finalChi2, 1e-3*first.finalChi2);
     }
     trainfftest::barrier();
 }
@@ -858,11 +903,10 @@ TEST_F(TrainFFMpiTest, SkippedMoleculesGpu)
     compareGpuTrainings(&fileManager(), "skipped", options, options, "ACT_NO_GPU_SKIP");
 }
 
-// Test: With the forces on the atoms as a target and the GPU computing
-// them, see ForceComputer::setGpuForces, here turned on with ACT_GPU_FORCES,
-// the GPU trains alcohol monomers on their potential energies and forces:
-// it computes the deviations of the forces, and molecules whose parameters
-// did not change are skipped with the same result as computing them all.
+// Test: With the forces on the atoms as a target, the GPU trains alcohol
+// monomers on their potential energies and forces: it computes the
+// deviations of the forces, and molecules whose parameters did not change
+// are skipped with the same result as computing them all.
 TEST_F(TrainFFMpiTest, SkippedMoleculesForcesGpu)
 {
     if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
@@ -870,45 +914,22 @@ TEST_F(TrainFFMpiTest, SkippedMoleculesForcesGpu)
         return;
     }
     // Two individuals on each middleman, one after the other
-    const Options options = {
-        { "-seed", "219463979" },
-        { "-v", "3" },
-        { "-optimizer", "HYBRID" },
-        { "-pop_size", "6" },
-        { "-max_generations", "1" },
-        { "-norandom_init", "" },
-        { "-n_crossovers", "1" },
-        { "-max_iter", "6" },
-        { "-temp", "0.025" },
-        { "-fc_bound", "10000" },
-        { "-fc_epot", "1" },
-        { "-fc_force", "1" },
-        { "-noshell_keep", "" },
-        { "-fit", "De bondlength kt angle alpha" }
-    };
-    setenv("ACT_GPU_FORCES", "1", 1);
-    auto skipping = trainfftest::runTrainFF(&fileManager(), "skipped-forces-1", "alc-pol-wbh.xml",
-                                            "booze-mono", options);
+    const auto options  = monomerForceOptions(6, 6);
+    auto       skipping = trainfftest::runTrainFF(&fileManager(), "skipped-forces-1", "alc-pol-wbh.xml",
+                                                  "booze-mono", options);
     setenv("ACT_NO_GPU_SKIP", "1", 1);
     auto all = trainfftest::runTrainFF(&fileManager(), "skipped-forces-2", "alc-pol-wbh.xml",
                                        "booze-mono", options);
     unsetenv("ACT_NO_GPU_SKIP");
-    unsetenv("ACT_GPU_FORCES");
     EXPECT_EQ(0, skipping.status);
     EXPECT_EQ(0, all.status);
     if (gmx_node_rank() == 0)
     {
         for (const auto *output : { &skipping, &all })
         {
-            for (const std::string row : { "GPU resident relaxation", "GPU resident forces" })
-            {
-                EXPECT_TRUE(std::any_of(output->log.begin(), output->log.end(), [&row](const std::string &line)
-                                        { return line.find(row) != std::string::npos; }))
-                    << "The log has no " << row;
-            }
-            EXPECT_FALSE(std::any_of(output->log.begin(), output->log.end(), [](const std::string &line)
-                                     { return line.find("The GPU does not compute the molecules") != std::string::npos; }))
-                << "The processor computed the molecules";
+            EXPECT_TRUE(logHas(*output, "GPU resident relaxation")) << "The GPU did not train";
+            EXPECT_TRUE(logHas(*output, "GPU resident forces")) << "The GPU did not compute the forces";
+            EXPECT_FALSE(logHas(*output, "The GPU does not compute the molecules")) << "The processor computed the molecules";
         }
         ASSERT_GT(skipping.finalChi2, 0);
         // The log has six significant digits

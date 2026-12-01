@@ -582,8 +582,8 @@ private:
      * processor leaves them there. They are in single precision and summed
      * in another order than on the processor, so they are close to its
      * forces, not the same. Without this the processor computes everything
-     * when the forces are needed. For developers, the environment variable
-     * ACT_GPU_FORCES turns this on as well.
+     * when the forces are needed. train_ff -gpu_resident turns this on. For
+     * developers, the environment variable ACT_NO_GPU_FORCES turns it off.
      * \param[in] forces Whether the GPU computes the forces
      */
     void setGpuForces(bool forces) { gpuForces_ = forces; }

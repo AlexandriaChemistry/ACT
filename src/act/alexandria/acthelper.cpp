@@ -57,6 +57,7 @@ ACTHelper::ACTHelper(MsgHandler                *msghandler,
     forceComp_.init(shellToler, shellMaxIter, epsilonr);
     forceComp_.setKeepShells(shellKeep);
     forceComp_.setGpuResident(gpuResident);
+    forceComp_.setGpuForces(gpuResident);
     fitComp_.init(msghandler, sii, mg, false, &forceComp_, algorithm, lossFunction);
 }
 
