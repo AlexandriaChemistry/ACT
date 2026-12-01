@@ -5,6 +5,10 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <!DOCTYPE ForceField.dtd PUBLIC "ForceField.dtd" "ForceField.dtd">
 <ForceField>
+  <Info>
+    <Source>Alexandria Chemistry Toolkit</Source>
+    <ActOpenMMFormat>2</ActOpenMMFormat>
+  </Info>
   <AtomTypes>
     <Type name="ow_1" class="o3_b" element="O" mass="15.9994"/>
     <Type name="hw_1" class="h_b" element="H" mass="1.0079"/>

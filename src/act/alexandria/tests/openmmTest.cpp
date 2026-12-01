@@ -387,11 +387,11 @@ TEST(OpenMMNonbondedTest, LennardJonesGeometricSigma)
     ASSERT_FALSE(text.empty());
     EXPECT_EQ(1u, count(text, "<CustomNonbondedForce energy=\"4*epsilon*((sigma/r)^12 - (sigma/r)^6)\" bondCutoff=\"0\">"));
     EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-LJ12_6\" defaultValue=\"1\"/>"));
-    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-COULOMB_POINT\" defaultValue=\"1\"/>"));
     EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"cr-sigma_Geometric\" defaultValue=\"1\"/>"));
     EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"cr-epsilon_Geometric\" defaultValue=\"1\"/>"));
-    // The oxygen and both hydrogens have all the parameters of the custom force
-    EXPECT_EQ(3u, count(text, "\" zeta=\"0\"/>"));
+    // The electrostatics is a force of its own, see CoulombForce below
+    EXPECT_EQ(2u, count(text, "<CustomNonbondedForce "));
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-COULOMB_POINT\" defaultValue=\"1\"/>"));
     // For the reciprocal space part of PME
     EXPECT_EQ(1u, count(text, "<NonbondedForce "));
 }
@@ -409,7 +409,52 @@ TEST(OpenMMNonbondedTest, LennardJonesOpenMMRules)
     EXPECT_EQ(1u, count(text, "<NonbondedForce "));
     // Not with another rule for epsilon
     pd.findForces(InteractionType::VDW)->addCombinationRule("epsilon", "HogervorstEpsilon");
-    EXPECT_EQ(1u, count(openMMText(&pd, "water.sdf"), "<CustomNonbondedForce "));
+    // One force for Van der Waals and one for the electrostatics
+    EXPECT_EQ(2u, count(openMMText(&pd, "water.sdf"), "<CustomNonbondedForce "));
+}
+
+// Test: The file tells its format, and the electrostatics that OpenMM does
+// not compute itself is a force with the whole Coulomb expression: the
+// screening of the charge distributions and the two global parameters for
+// the long range part, which are zero without cut-off.
+TEST(OpenMMNonbondedTest, CoulombForce)
+{
+    const std::string coulomb("*charge1*charge2*((screen-erf(act_ewald_alpha*r))/r-act_rf_shift); screen=");
+    // Point charges with a Van der Waals potential that OpenMM does not have
+    ForceField pd;
+    readSPCE(&pd);
+    pd.findForces(InteractionType::VDW)->addCombinationRule("sigma", "Geometric");
+    auto text = openMMText(&pd, "water.sdf");
+    ASSERT_FALSE(text.empty());
+    EXPECT_EQ(1u, count(text, "<ActOpenMMFormat>2</ActOpenMMFormat>"));
+    EXPECT_EQ(1u, count(text, coulomb + "1\" bondCutoff=\"0\">"));
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"act_ewald_alpha\" defaultValue=\"0\"/>"));
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"act_rf_shift\" defaultValue=\"0\"/>"));
+    EXPECT_EQ(2u, count(text, "<UseAttributeFromResidue name=\"charge\"/>"));
+    EXPECT_EQ(1u, count(text, "<PerParticleParameter name=\"charge\"/>"));
+    // Point charges have no width, the particle types are listed without
+    EXPECT_EQ(0u, count(text, "zeta"));
+    EXPECT_EQ(1u, count(text, "<Atom type=\"ow_1\"/>"));
+    EXPECT_EQ(0u, count(text, "prefactor-"));
+
+    // Gaussian charges, each particle type with its width
+    text = openMMText("ACS-g1", "acetone.sdf");
+    ASSERT_FALSE(text.empty());
+    EXPECT_EQ(1u, count(text, "<ActOpenMMFormat>2</ActOpenMMFormat>"));
+    EXPECT_EQ(1u, count(text, coulomb + "select(zeta1*zeta2, erf((zeta1*zeta2*r)/sqrt((zeta1^2)+(zeta2^2))), "
+                        "select(zeta1+zeta2, select(zeta1, erf(zeta1*r), erf(zeta2*r)), 1))\" bondCutoff=\"0\">"));
+    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-COULOMB_GAUSSIAN\" defaultValue=\"1\"/>"));
+    EXPECT_EQ(1u, count(text, "<PerParticleParameter name=\"zeta\"/>"));
+    EXPECT_GT(count(text, "\" zeta=\""), 3u);
+    // The Van der Waals force has no charges
+    EXPECT_EQ(0u, count(text, "\" epsilon=\"0.5\" zeta="));
+
+    // The format is also in a file with the forces of OpenMM only
+    ForceField native;
+    readSPCE(&native);
+    text = openMMText(&native, "water.sdf");
+    EXPECT_EQ(1u, count(text, "<ActOpenMMFormat>2</ActOpenMMFormat>"));
+    EXPECT_EQ(0u, count(text, "CustomNonbondedForce"));
 }
 
 // Test: The constant of a harmonic bond, which the HarmonicBondForce of
@@ -509,9 +554,8 @@ TEST(OpenMMNonbondedTest, InductionCorrectionExpression)
     EXPECT_EQ(1u, count(text, " energy=\"(Ab-Aa)*exp(-b*r); b=0.5*(bdexp1+bdexp2); "
                         "Aa=sqrt(a1dexp1*a1dexp2); Ab=sqrt(a2dexp1*a2dexp2)\""));
     EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"pot-MACDANIEL_SCHMIDT\" defaultValue=\"1\"/>"));
-    // One prefactor, that of the Van der Waals force, which the python
-    // interface adds to its expression
-    EXPECT_EQ(1u, count(text, "<GlobalParameter name=\"prefactor-"));
+    // No definitions in the names of global parameters
+    EXPECT_EQ(0u, count(text, "prefactor-"));
 }
 
 // Test: VSITE1 on the polarizable sodium

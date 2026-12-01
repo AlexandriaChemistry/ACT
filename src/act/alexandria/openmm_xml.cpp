@@ -812,6 +812,23 @@ static void add_global(xmlNodePtr ptr,
     add_xml_int(gp, exml_names(xmlEntryOpenMM::DEFAULTVALUE), value);
 }
 
+/*! \brief The energy expression of a potential for OpenMM
+ * \param[in] p The potential
+ * \return the expression followed by the definitions of the names in it
+ * that are not parameters, if there are any. Without those OpenMM stops
+ * on the names it does not know.
+ */
+static std::string energyExpression(Potential p)
+{
+    auto        energy    = potentialToEnergy(p);
+    const auto &prefactor = potentialToPreFactor(p);
+    if (!prefactor.empty())
+    {
+        energy += "; " + prefactor;
+    }
+    return energy;
+}
+
 //! \brief Add potential entry
 static void add_potential(xmlNodePtr       parent,
                           const Potential &p)
@@ -875,16 +892,9 @@ void OpenMMWriter::addXmlSpecial(xmlNodePtr                       parent,
         // Bondcutoff should be the same for all NonBonded and CustomNobonded forces
         // even though  we determine exclusions ourselves in the Python interface.
         add_xml_int(specPtr, "bondCutoff", nexcl());
-        // The whole expression, with the definitions that the potential
-        // needs, since OpenMM uses this force as it is written here.
-        // Without them it stops on the names it does not know.
-        auto energy = potentialToEnergy(fs.potential());
-        const auto &prefactor = potentialToPreFactor(fs.potential());
-        if (!prefactor.empty())
-        {
-            energy += "; " + prefactor;
-        }
-        add_xml_char(specPtr, "energy", energy.c_str());
+        // The whole expression, since OpenMM uses this force as it is
+        // written here.
+        add_xml_char(specPtr, "energy", energyExpression(fs.potential()).c_str());
         auto pname = potentialToParameterName(fs.potential());
         if (itype == itVC || itype == itIC)
         {
@@ -971,6 +981,8 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
     auto coulombPotential = pd->potential(InteractionType::ELECTROSTATICS);
 
     xmlNodePtr customNBPtr = nullptr;
+    xmlNodePtr coulombPtr  = nullptr;
+    const bool pointCharge = (coulombPotential == Potential::COULOMB_POINT);
     // The NonbondedForce of OpenMM alone will do for Lennard-Jones and point
     // charges with its own combination rules. For all else a custom
     // non-bonded force is needed, also for Lennard-Jones with other
@@ -983,24 +995,19 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
     }
     else
     {
+        // Van der Waals: the expression of the potential with the
+        // definitions it needs. The combination rules are added to it by
+        // the python interface, from the names of the global parameters.
         customNBPtr  = add_xml_child(parent, exml_names(xmlEntryOpenMM::CUSTOMNONBONDEDFORCE));
-        const auto energy = potentialToEnergy(fs.potential());
-        add_xml_char(customNBPtr, "energy", energy.c_str());
+        add_xml_char(customNBPtr, "energy", energyExpression(fs.potential()).c_str());
         // Bondcutoff should be zero for CustomNobondedForce since we determine exclusions
         // ourselves in the Python interface.
         add_xml_int(customNBPtr, "bondCutoff", 0);
 
         add_potential(customNBPtr, fs.potential());
-        add_potential(customNBPtr, coulombPotential);
         add_combrules(customNBPtr, fs);
         add_global(customNBPtr, "nexcl", nexcl());
-        std::string prefactor("prefactor-");
-        prefactor += potentialToPreFactor(fs.potential());
-        add_global(customNBPtr, prefactor, 1);
 
-        auto uafr = add_xml_child(customNBPtr, exml_names(xmlEntryOpenMM::USEATTRIBUTEFROMRESIDUE));
-        add_xml_char(uafr, exml_names(xmlEntryOpenMM::NAME), "charge");
-        
         // This order is important!
         // Do not change the order of these parameters, otherwise the force field will not work
         for(const auto &pname : potentialToParameterName(fs.potential()))
@@ -1008,11 +1015,27 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
             auto grandchild2 = add_xml_child(customNBPtr, exml_names(xmlEntryOpenMM::PERPARTICLEPARAMETER));
             add_xml_char(grandchild2, exml_names(xmlEntryOpenMM::NAME), pname);
         }
-        
-        auto grandchild5 = add_xml_child(customNBPtr, exml_names(xmlEntryOpenMM::PERPARTICLEPARAMETER));
+
+        // Electrostatics: a force of its own, with the screening of the
+        // charge distributions. The python interface sets the two global
+        // parameters for the cut-off or particle mesh Ewald, see the
+        // expression in potential.cpp.
+        coulombPtr = add_xml_child(parent, exml_names(xmlEntryOpenMM::CUSTOMNONBONDEDFORCE));
+        add_xml_char(coulombPtr, "energy", energyExpression(coulombPotential).c_str());
+        add_xml_int(coulombPtr, "bondCutoff", 0);
+        add_potential(coulombPtr, coulombPotential);
+        add_global(coulombPtr, "nexcl", nexcl());
+        add_global(coulombPtr, "act_ewald_alpha", 0);
+        add_global(coulombPtr, "act_rf_shift", 0);
+        auto uafr = add_xml_child(coulombPtr, exml_names(xmlEntryOpenMM::USEATTRIBUTEFROMRESIDUE));
+        add_xml_char(uafr, exml_names(xmlEntryOpenMM::NAME), "charge");
+        auto grandchild5 = add_xml_child(coulombPtr, exml_names(xmlEntryOpenMM::PERPARTICLEPARAMETER));
         add_xml_char(grandchild5, exml_names(xmlEntryOpenMM::NAME), "charge");
-        auto grandchild6 = add_xml_child(customNBPtr, exml_names(xmlEntryOpenMM::PERPARTICLEPARAMETER));
-        add_xml_char(grandchild6, exml_names(xmlEntryOpenMM::NAME), "zeta");
+        if (!pointCharge)
+        {
+            auto grandchild6 = add_xml_child(coulombPtr, exml_names(xmlEntryOpenMM::PERPARTICLEPARAMETER));
+            add_xml_char(grandchild6, exml_names(xmlEntryOpenMM::NAME), "zeta");
+        }
     }
     
     // This part is added to implement PME and LJPME, i.e. long-range interactions are approximated
@@ -1170,8 +1193,14 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
             }
             if (nullptr != customNBPtr)
             {
-                // Each particle needs a value, zero is a point charge
-                add_xml_double(nbParamPtr, "zeta", aType->hasParameter(zetaName) ? aType->zeta() : 0.0);
+                // The electrostatics needs each particle type, with the
+                // width of its charge distribution, zero for a point charge
+                auto qParamPtr = add_xml_child(coulombPtr, exml_names(xmlEntryOpenMM::ATOM_RES));
+                add_xml_char(qParamPtr, exml_names(xmlEntryOpenMM::TYPE_RES), type1.c_str());
+                if (!pointCharge)
+                {
+                    add_xml_double(qParamPtr, "zeta", aType->hasParameter(zetaName) ? aType->zeta() : 0.0);
+                }
                 // Normal Lennard Jones is always needed
                 {
                     auto ljchild = add_xml_child(ljPtr, exml_names(xmlEntryOpenMM::ATOM_RES));
@@ -1590,6 +1619,11 @@ void OpenMMWriter::addXmlForceField(MsgHandler                *msghandler,
     // We have to make a list of atomtypes, and residue definitions at the same time.
     // Therefore we need to keep track of multiple branches in the xml tree at the same
     // time.
+    // What this file is, for the program that reads it. OpenMM itself
+    // does not use this.
+    auto infoPtr = add_xml_child(parent, "Info");
+    add_xml_child_val(infoPtr, "Source", "Alexandria Chemistry Toolkit");
+    add_xml_child_val(infoPtr, "ActOpenMMFormat", gmx::formatString("%d", openMMFormat).c_str());
     auto xmlAtomTypePtr     = add_xml_child(parent, exml_names(xmlEntryOpenMM::ATOMTYPES));
     auto xmlResiduePtr      = add_xml_child(parent, exml_names(xmlEntryOpenMM::RESIDUES));
     makeXmlMap(parent, pd);

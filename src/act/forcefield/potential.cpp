@@ -37,6 +37,7 @@
 
 #include "act/basics/chargemodel.h"
 #include "act/basics/interactiontype.h"
+#include "gromacs/math/units.h"
 #include "gromacs/topology/ifunc.h"
 #include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/stringutil.h"
@@ -44,6 +45,24 @@
 
 namespace alexandria
 {
+
+/*! \brief The Coulomb energy of two charges for OpenMM
+ * The interaction of two charges with a screening function of their
+ * charge distributions, screen, which the prefactor of the potential
+ * defines. One expression serves all methods for long range
+ * electrostatics, with two global parameters that are zero without
+ * cut-off and that the program that runs OpenMM sets otherwise:
+ * act_ewald_alpha, the Ewald parameter with particle mesh Ewald, where
+ * the reciprocal space part computes the remainder, and act_rf_shift, the
+ * inverse of the cut-off for a plain cut-off, which makes the potential
+ * zero there.
+ * \return the expression
+ */
+static std::string coulombEnergy()
+{
+    return gmx::formatString("%.11g*charge1*charge2*((screen-erf(act_ewald_alpha*r))/r-act_rf_shift)",
+                             ONE_4PI_EPS0);
+}
 
 std::map<Potential, PotentialProperties> potprops = {
     { Potential::NONE, { "", -1, { }, "0" } },
@@ -93,9 +112,14 @@ std::map<Potential, PotentialProperties> potprops = {
     { Potential::GENERALIZED_BUCKINGHAM,
       { "GENERALIZED_BUCKINGHAM", F_GBHAM, { "rmin", "epsilon", "gamma", "delta" },
         "select(epsilon*rmin*gamma,( epsilon*((delta + 2*gamma + 6)/(2*gamma)) * (1/(1+((r/rmin)^6))) * (  ((6+delta)/(delta + 2*gamma + 6)) * exp(gamma*(1-(r/rmin))) -1 ) - (epsilon/(1+(r/rmin)^delta)) ),0)", "" } },
-    // The widths of the charge distributions are those of the atoms
-    { Potential::COULOMB_GAUSSIAN, { "COULOMB_GAUSSIAN", -1, {}, "0", "" } },
-    { Potential::COULOMB_POINT, { "COULOMB_POINT", F_COUL_SR, {}, "0", "" } },
+    // The widths of the charge distributions, zeta, are those of the
+    // atoms. A width of zero is a point charge. The prefactor is the
+    // screening of the Coulomb interaction of two charge distributions.
+    { Potential::COULOMB_GAUSSIAN,
+      { "COULOMB_GAUSSIAN", -1, {}, coulombEnergy(),
+        "screen=select(zeta1*zeta2, erf((zeta1*zeta2*r)/sqrt((zeta1^2)+(zeta2^2))), select(zeta1+zeta2, select(zeta1, erf(zeta1*r), erf(zeta2*r)), 1))" } },
+    { Potential::COULOMB_POINT, { "COULOMB_POINT", F_COUL_SR, {}, coulombEnergy(), "screen=1" } },
+    // No expression for OpenMM
     { Potential::COULOMB_SLATER, { "COULOMB_SLATER", -1, {}, "0", "" } },
     { Potential::HARMONIC_BONDS, { "HARMONIC_BONDS", F_BONDS, { "kb", "bondlength", "bondenergy" }, "0", "" } },
     // Constant beyond its maximum at (2*rmax+bondlength)/3, as the function

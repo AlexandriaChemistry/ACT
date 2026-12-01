@@ -46,6 +46,19 @@ namespace alexandria
 {
     class MsgHandler;
 
+    /*! \brief The format of the OpenMM force field files that ACT writes
+     *
+     * Written to the file as ActOpenMMFormat, such that the python
+     * interface of ACT to OpenMM (act_openmm.py in ACT-utilities) can
+     * tell whether it understands the file. To be raised when the
+     * interface has to do something else with the file than before.
+     * - 2: a CustomNonbondedForce for Van der Waals and one for
+     *      electrostatics, each with its whole energy expression but for
+     *      the combination rules; before these were one force with the
+     *      Van der Waals expression, and files had no format.
+     */
+    const int openMMFormat = 2;
+
     /*! \brief Determine the residue names of the compounds for OpenMM
      *
      * The same names should be used in the force field file and the PDB
