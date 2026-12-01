@@ -54,6 +54,7 @@ class ForceComputer;
 class ForceField;
 class ForceFieldParameter;
 struct DeviationReference;
+struct ForceReference;
 
 /*! \brief The deviations of one molecule of one replica, see GpuTrainingSystem::moleculeDeviations
  * The caller adds those of all molecules in their order, as
@@ -75,11 +76,17 @@ struct GpuMoleculeDeviations
      */
     bool                multipole = false;
     std::vector<double> multipoles;
+    /*! Whether it has the force target: the number of force components
+     * and the sum of their losses over its conformations
+     */
+    bool                force       = false;
+    double              forceWeight = 0;
+    double              forceLoss   = 0;
 };
 
 /*! \brief The energy targets that GpuTrainingSystem::computeDeviations computes
  * As ForceEnergyDevComputer::calcDeviationCompact, with the induction
- * correction not separate and without forces.
+ * correction not separate.
  */
 struct GpuDeviationSetup
 {
@@ -96,6 +103,15 @@ struct GpuDeviationSetup
     //! The reference potential energies of each molecule, and the number of conformations with a loss
     std::vector<const DeviationReference *> epotReference;
     std::vector<size_t>                     epotConfs;
+    //! Whether there is a force target, of the forces on the atoms after relaxing the shells
+    bool                                    force = false;
+    /*! The reference forces of each molecule, and the topology of the
+     * molecule whose forces they are: the dimer (2) or else the first one
+     * (0), as ForceEnergyDevComputer::calcDeviation. The GPU has to
+     * compute the forces then, see ForceComputer::setGpuForces.
+     */
+    std::vector<const ForceReference *>     forceReference;
+    std::vector<int>                        forceWhat;
     //! The loss function, as LossFunction
     int                                     lossFunction = 0;
 };
@@ -275,6 +291,9 @@ public:
     //! \return whether computeDeviations computes deviations, see setDeviations
     bool deviationsReady() const;
 
+    //! \return whether those include the forces, which have to be computed then, see GpuDeviationSetup::force
+    bool deviationForces() const;
+
     /*! \brief Keep the energies of compute on the GPU only, for computeDeviations
      * Then compute does not copy the energies to the molecules, nor wait for the GPU.
      * \param[in] only Whether to do so, needs setDeviations
@@ -288,8 +307,9 @@ public:
 
     /*! \brief The deviations of computeDeviations of the replica of selectReplica
      * Of all molecules, which must all have been active, see setActiveMolecules.
-     * \param[out] sums For each target of setDeviations and then for the potential
-     *                  energy: the sum of the weights and that of the losses
+     * \param[out] sums For each target of setDeviations, then for the potential
+     *                  energy and then for the forces: the sum of the weights
+     *                  and that of the losses
      * \return false if there are none
      */
     bool deviationSums(std::vector<std::pair<double, double>> *sums) const;
@@ -354,6 +374,21 @@ public:
      * \param[in] what As for compute
      */
     void computeForces(int what);
+
+    /*! \brief Spread the forces on the virtual sites over their parents
+     * After compute with forces, once, as VsiteHandler::distributeForces:
+     * the forces on the sites become zero.
+     * \param[in] what As for compute
+     */
+    void spreadVsiteForces(int what);
+
+    /*! \brief Copy the forces of a replica to the conformation data of the molecules
+     * Those of the monomers and the dimers of the molecules that are
+     * computed, see setActiveMolecules, as they are on the GPU after
+     * compute with forces and spreadVsiteForces. Waits for the GPU.
+     * \param[in] replica The replica
+     */
+    void downloadForces(size_t replica);
 
     //! \return whether keepShells kept shells that restoreShells can put back
     bool haveKeptShells() const;

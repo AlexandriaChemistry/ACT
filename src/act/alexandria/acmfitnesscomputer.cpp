@@ -445,10 +445,17 @@ std::vector<double> ACMFitnessComputer::calcDeviations(MsgHandler               
             {
                 forceComp_->setGpuActiveMolecules(0, first.active);
             }
-            armFailure(true);
-            const bool computed = forceComp_->computeRelaxedEnergiesReplicas(msghandler, sii_->forcefield(), first.selected,
-                                                                             stage, et.separateInductionCorrection, onlyDeviations);
-            armFailure(false);
+            // The forces of the replicas have no place in the molecules,
+            // so without their deviations on the GPU each set is computed
+            // alone below
+            bool computed = false;
+            if (onlyDeviations || !et.forces)
+            {
+                armFailure(true);
+                computed = forceComp_->computeRelaxedEnergiesReplicas(msghandler, sii_->forcefield(), first.selected,
+                                                                      stage, et.separateInductionCorrection, onlyDeviations);
+                armFailure(false);
+            }
             if (computed)
             {
                 for (auto &dt : dts)
@@ -865,8 +872,9 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
         // The final evaluation of all molecules, see OptACM::runMaster,
         // is followed by the output, which the processor computes from the
         // charges and parameters of the molecules, so it makes them itself
+        // With forces as a target only if the GPU computes those too
         gpuCharges  = (task != CalcDev::ComputeAll &&
-                       !needQProps && et.compute && !et.forces &&
+                       !needQProps && et.compute && (!et.forces || forceComp_->gpuForces()) &&
                        forceComp_->gpuChargesOnly(sii_->forcefield()));
     }
     dt->gpuCharges = gpuCharges;

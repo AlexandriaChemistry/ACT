@@ -172,6 +172,10 @@ void constructVsites(System *)
 {
 }
 
+void spreadVsiteForces(System *, const char *)
+{
+}
+
 void computeAll(System *, double *const *)
 {
 }
@@ -336,6 +340,10 @@ void downloadBlock(System *, size_t, int64_t *, float *)
 {
 }
 
+void downloadForces(System *, float *const *)
+{
+}
+
 void createDeviations(System *, const DeviationSystem &)
 {
 }
@@ -344,7 +352,7 @@ void keepEnergies(System *, const char *, bool)
 {
 }
 
-void computeDeviations(System *, const char *, double *, double *)
+void computeDeviations(System *, const char *, double *, double *, double *)
 {
 }
 

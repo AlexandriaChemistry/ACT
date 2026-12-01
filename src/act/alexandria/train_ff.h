@@ -173,12 +173,14 @@ public:
      */
     void optionsFinished(const std::vector<t_filenm> &filenames);
 
-    /*! \brief Whether the forces of the atoms are a target of the training
-     * The GPU does not compute them, so the processor computes the
-     * molecules then, one individual at a time, see chooseLockstep.
-     * \return whether -fc_force is larger than zero
+    /*! \brief Whether the processor computes the molecules because of the forces
+     * The GPU computes the forces of the atoms too when they are a
+     * target, see ForceComputer::setGpuForces, unless a developer turned
+     * that off with ACT_NO_GPU_FORCES. Then the processor computes the
+     * molecules, one individual at a time, see chooseLockstep.
+     * \return whether -fc_force is larger than zero and the GPU does not compute the forces
      */
-    bool forcesFitted();
+    bool forcesOnProcessor();
 
     /*! \brief Choose -lockstep and the number of processes, for -lockstep 0
      * See planLockstep. Called by all processes before the roles of the

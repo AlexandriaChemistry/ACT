@@ -48,6 +48,7 @@
  */
 #include "actpre.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -87,6 +88,7 @@
 #include "act/topology/actmol.h"
 #include "act/topology/actmol_low.h"
 #include "act/topology/topology.h"
+#include "act/utility/timings.h"
 #include "act/utility/units.h"
 #include "gromacs/math/units.h"
 #include "gromacs/utility/exceptions.h"
@@ -886,6 +888,12 @@ std::map<std::string, UpdateCase> gpuPotentialCases()
     monomers.files.molprop    = "molprop/booze-mono.xml";
     monomers.files.selection  = "molprop/booze-mono.dat";
     monomers.targets          = { eRMS::EPOT };
+    {
+        // The forces on the atoms as a target too, which all parameters change
+        UpdateCase uc = monomers;
+        uc.targets    = { eRMS::EPOT, eRMS::Force2 };
+        cases["alc-mono-forces"] = uc;
+    }
     for (const auto &b : bonded)
     {
         UpdateCase uc    = monomers;
@@ -926,8 +934,7 @@ std::map<std::string, UpdateCase> gpuPotentialCases()
             (*forces)[InteractionType::VSITE3FAD] = fad;
         };
         uc.onlyKind         = interactionTypeToString(InteractionType::VSITE3FAD) + ":";
-        cases["water-pg-VSITE3FAD"] = uc;
-    }
+        cases["water-pg-VSITE3FAD"] = uc;    }
     {
         // Monomers with the energies of their conformations as target,
         // without dimers, of which the GPU computes the deviations too
@@ -1484,9 +1491,14 @@ void processorMatchesGpu(gmx::test::TestFileManager *fileManager, const std::str
         auto fc = new ForceComputer();
         fc->setKeepShells(false);
         fc->setGpuResident(resident);
+        // With the forces as a target the GPU computes those too
+        fc->setGpuForces(resident);
         fcs.push_back(fc);
         helpers.push_back(new GaTestHelper(1, fit, uc.targets, baseFiles, fc));
     }
+    const bool   forceTarget = std::find(uc.targets.begin(), uc.targets.end(), eRMS::Force2) != uc.targets.end();
+    const size_t forceT      = Timings::instance().index("GPU resident forces");
+    const double forceCalls  = Timings::instance().calls()[forceT];
     auto *sii    = helpers[0]->sii;
     auto  values = parameterValues(sii);
     ASSERT_EQ(values, parameterValues(helpers[1]->sii));
@@ -1544,6 +1556,11 @@ void processorMatchesGpu(gmx::test::TestFileManager *fileManager, const std::str
     EXPECT_GT(ndiffer, nsteps/4);
     // The GPU computed the whole force field, all its potentials have kernels
     EXPECT_TRUE(fcs[1]->gpuRecipeRows()) << "The GPU did not compute the force field";
+    if (forceTarget)
+    {
+        // and the forces, in every evaluation
+        EXPECT_LE(forceCalls + nsteps, Timings::instance().calls()[forceT]) << "The GPU did not compute the forces";
+    }
     for (auto h : helpers)
     {
         delete h;

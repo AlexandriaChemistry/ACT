@@ -197,6 +197,8 @@ private:
     bool           keepShells_       = false;
     //! Whether to compute on the GPU, see setGpuResident
     bool           gpuResident_      = false;
+    //! Whether the GPU computes the forces of the atoms as well, see setGpuForces
+    bool           gpuForces_        = false;
     //! The number of parameter sets on the GPU, see setGpuReplicas
     mutable size_t gpuReplicas_      = 1;
     //! The GPU memory that this process may use in bytes, 0 if not known, see setGpuMemoryBudget
@@ -249,7 +251,7 @@ private:
     /*! \brief Compute the energies of relaxed shells on the GPU
      * As computeRelaxedEnergies, with all topologies and conformations on
      * the GPU, see GpuTrainingSystem: the parameters are copied to the GPU,
-     * the energies of each calculation back. Without forces.
+     * the energies of each calculation back, and the forces if asked.
      * \param[in]    msghandler  For messages
      * \param[in]    pd          The force field
      * \param[inout] allmols     The molecules, prepared on the GPU
@@ -260,6 +262,9 @@ private:
      *                           the force field and the molecules, see computeRelaxedEnergiesReplicas,
      *                           otherwise nullptr
      * \param[in]    deviationsOnly Whether only the deviations are needed, see computeGpuDeviations
+     * \param[in]    computeForces Whether the forces after relaxing are needed, see setGpuForces.
+     *                           They are copied to the molecules, with one set of
+     *                           parameters and unless only the deviations are needed.
      */
     void computeRelaxedEnergiesGpu(MsgHandler                          *msghandler,
                                    const ForceField                    *pd,
@@ -268,7 +273,8 @@ private:
                                    bool                                 separateInductionCorrection,
                                    bool                                 checkCharges,
                                    const std::function<void(size_t)> *stage = nullptr,
-                                   bool                                 deviationsOnly = false) const;
+                                   bool                                 deviationsOnly = false,
+                                   bool                                 computeForces = false) const;
     /*! \brief Update shell positions if needed.
      * This will work on a whole ACT mol or just one of its monomers.
      * The force constants of the shells are computed from the current
@@ -567,6 +573,23 @@ private:
      * \param[in] resident Whether to use the GPU like this
      */
     void setGpuResident(bool resident) { gpuResident_ = resident; }
+
+    /*! \brief Whether the GPU computes the forces in computeRelaxedEnergies too
+     * With setGpuResident, when computeRelaxedEnergies is asked for the
+     * forces, the GPU computes those of all particles once more after
+     * relaxing the shells, spreads those of the virtual sites over their
+     * parents and copies them to the conformations of the molecules, as the
+     * processor leaves them there. They are in single precision and summed
+     * in another order than on the processor, so they are close to its
+     * forces, not the same. Without this the processor computes everything
+     * when the forces are needed. train_ff -gpu_resident turns this on. For
+     * developers, the environment variable ACT_NO_GPU_FORCES turns it off.
+     * \param[in] forces Whether the GPU computes the forces
+     */
+    void setGpuForces(bool forces) { gpuForces_ = forces; }
+
+    //! \return whether the GPU computes the forces too, see setGpuForces
+    bool gpuForces() const;
 
     /*! \brief Set the number of parameter sets to compute at once on the GPU
      * The molecules are on the GPU once for each, see GpuTrainingSystem and

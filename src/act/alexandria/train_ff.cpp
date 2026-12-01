@@ -228,12 +228,11 @@ static RankPlaces placeRanks(MPI_Comm comm)
     return places;
 }
 
-bool OptACM::forcesFitted()
+bool OptACM::forcesOnProcessor()
 {
-    // The GPU computes no forces of the atoms, see
-    // ForceComputer::computeRelaxedEnergies, so it trains nothing then
+    // As ForceComputer::gpuForces, before there is a force computer
     const auto *force = sii_->target(iMolSelect::Train, eRMS::Force2);
-    return force && force->weight() > 0;
+    return force && force->weight() > 0 && std::getenv("ACT_NO_GPU_FORCES") != nullptr;
 }
 
 int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
@@ -245,7 +244,7 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
     // counts the GPUs without starting them, and tells the others.
     int gpus = 0;
     if (commRec_.isMaster() && ACT_GPU_SYCL && !GMX_DOUBLE && bch_.gpuResident() &&
-        gach_.optimizer() != OptimizerAlg::MCMC && msghandler_.gpuAllowed() && !forcesFitted())
+        gach_.optimizer() != OptimizerAlg::MCMC && msghandler_.gpuAllowed() && !forcesOnProcessor())
     {
         ForceField pd;
         readForceField(opt2fns("-ff", filenames.size(), filenames.data())[0], &pd, &msghandler_);
@@ -267,9 +266,9 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
         std::string text;
         if (gpus == 0)
         {
-            text = forcesFitted() ?
-                "-lockstep 0: the GPU does not compute the forces of the atoms (-fc_force > 0), so each\n"
-                "middleman computes one individual at a time on the processor, with all processes." :
+            text = forcesOnProcessor() ?
+                "-lockstep 0: the GPU was told not to compute the forces of the atoms (-fc_force > 0), so\n"
+                "each middleman computes one individual at a time on the processor, with all processes." :
                 "-lockstep 0: the GPU does not train this force field here, so each middleman computes\n"
                 "one individual at a time, with all processes.";
         }
@@ -391,11 +390,11 @@ void OptACM::balanceQueue(gmx::TextWriter *tw)
     // together, see ACMFitnessComputer::calcDeviations. Otherwise a middleman
     // computes them one after another, and individuals handed out one at a
     // time are shared more evenly over the middlemen.
-    if (gach_.lockstep() > 1 && (forcesFitted() || !forceComp_->gpuCharges(sii_->forcefield())))
+    if (gach_.lockstep() > 1 && (forcesOnProcessor() || !forceComp_->gpuCharges(sii_->forcefield())))
     {
         note(gmx::formatString("Note: -lockstep %d has no effect here, since only the GPU computes several individuals\n"
                                "at once, for polarizable force fields with SQE charges in single precision builds,\n"
-                               "and without forces as a target (-fc_force 0).\n"
+                               "and with forces as a target (-fc_force) only if it computes those.\n"
                                "Each middleman gets one individual at a time instead.", gach_.lockstep()));
         gach_.setLockstep(1);
     }
@@ -431,6 +430,8 @@ void OptACM::initForceComputer()
     forceComp_->init(bch_.shellToler(), bch_.shellMaxIter(), epsilonr);
     forceComp_->setKeepShells(bch_.shellKeep());
     forceComp_->setGpuResident(bch_.gpuResident());
+    // With the forces on the atoms and their deviations, if they are a target
+    forceComp_->setGpuForces(bch_.gpuResident());
     if (bch_.gpuResident())
     {
         // Start the GPU now in all processes at once, not at the first

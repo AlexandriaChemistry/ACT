@@ -420,6 +420,135 @@ inline void vsitePosition(VsiteKind kind, const float *p, const float r[3][3], f
     }
 }
 
+/*! \brief Spread the force on a virtual site over its parents
+ * The transpose of the derivative of vsitePosition with respect to the
+ * positions of the parents, as the spreading routines in vsitehandler.cpp:
+ * the work of the forces on the parents equals that of the force on the
+ * site for every displacement of the parents.
+ * \param[in]  kind The construction, see VsiteKind
+ * \param[in]  p    The parameters
+ * \param[in]  r    The positions of the other parents relative to the first,
+ *                  as vsitePosition gets them
+ * \param[in]  f    The force on the site
+ * \param[out] fr   The forces on the other parents, fr[0] of the second
+ *                  parent and so on, zero for parents that the site does
+ *                  not have. The first parent gets f minus their sum.
+ */
+inline void vsiteSpread(VsiteKind kind, const float *p, const float r[3][3], const float *f, float fr[3][3])
+{
+    for (int k = 0; k < 3; k++)
+    {
+        for (int d = 0; d < 3; d++)
+        {
+            fr[k][d] = 0;
+        }
+    }
+    switch (kind)
+    {
+    case VsiteKind::Copy:
+        return;
+    case VsiteKind::Linear2:
+        for (int d = 0; d < 3; d++)
+        {
+            fr[0][d] = p[0]*f[d];
+        }
+        return;
+    case VsiteKind::Fd2:
+    {
+        // x = p[0] r/|r|: the part of f perpendicular to r, scaled
+        float inv = sycl::rsqrt(dot(r[0], r[0]));
+        float uf  = inv*inv*dot(r[0], f);
+        for (int d = 0; d < 3; d++)
+        {
+            fr[0][d] = p[0]*inv*(f[d] - uf*r[0][d]);
+        }
+        return;
+    }
+    case VsiteKind::Linear3:
+        for (int d = 0; d < 3; d++)
+        {
+            fr[0][d] = (1 - p[0] - p[1])*f[d];
+            fr[1][d] = p[1]*f[d];
+        }
+        return;
+    case VsiteKind::Fd3:
+    {
+        // x = r0 + p[1] temp/|temp|, temp = -(1 + p[0]) r0 + p[0] r1
+        float temp[3];
+        for (int d = 0; d < 3; d++)
+        {
+            temp[d] = -r[0][d] + p[0]*(r[1][d] - r[0][d]);
+        }
+        float inv = sycl::rsqrt(dot(temp, temp));
+        float uf  = inv*inv*dot(temp, f);
+        for (int d = 0; d < 3; d++)
+        {
+            float fp = p[1]*inv*(f[d] - uf*temp[d]);
+            fr[0][d] = f[d] - (1 + p[0])*fp;
+            fr[1][d] = p[0]*fp;
+        }
+        return;
+    }
+    case VsiteKind::Fad3:
+    {
+        // x = A r0/|r0| + B xp/|xp|, xp the part of xjk = r1 - r0
+        // perpendicular to r0, A = p[1] cos(p[0]), B = p[1] sin(p[0])
+        float xjk[3], xp[3], h[3];
+        for (int d = 0; d < 3; d++)
+        {
+            xjk[d] = r[1][d] - r[0][d];
+        }
+        float invdij = sycl::rsqrt(dot(r[0], r[0]));
+        float c1     = invdij*invdij*dot(r[0], xjk);
+        for (int d = 0; d < 3; d++)
+        {
+            xp[d] = xjk[d] - c1*r[0][d];
+        }
+        float invp = sycl::rsqrt(dot(xp, xp));
+        float a1   = p[1]*sycl::cos(p[0])*invdij;
+        float b1   = p[1]*sycl::sin(p[0])*invp;
+        // The part of f perpendicular to xp, scaled
+        float upf  = invp*invp*dot(xp, f);
+        for (int d = 0; d < 3; d++)
+        {
+            h[d] = b1*(f[d] - upf*xp[d]);
+        }
+        // The components along r0, of unit length, of h and f
+        float uh = invdij*dot(r[0], h);
+        float uf = invdij*dot(r[0], f);
+        for (int d = 0; d < 3; d++)
+        {
+            float u  = invdij*r[0][d];
+            float ph = h[d] - uh*u;
+            fr[1][d] = ph;
+            fr[0][d] = a1*(f[d] - uf*u) - (1 + c1)*ph - uh*invdij*xp[d];
+        }
+        return;
+    }
+    case VsiteKind::Out3:
+    {
+        // x = a r0 + b r1 + c (r0 x r1)
+        float r1f[3], fr0[3];
+        cross(r[1], f, r1f);
+        cross(f, r[0], fr0);
+        for (int d = 0; d < 3; d++)
+        {
+            fr[0][d] = p[0]*f[d] + p[2]*r1f[d];
+            fr[1][d] = p[1]*f[d] + p[2]*fr0[d];
+        }
+        return;
+    }
+    case VsiteKind::Linear4:
+        for (int d = 0; d < 3; d++)
+        {
+            fr[0][d] = (1 - p[0] - p[1] - p[2])*f[d];
+            fr[1][d] = p[1]*f[d];
+            fr[2][d] = p[2]*f[d];
+        }
+        return;
+    }
+}
+
 } // namespace gpu
 
 } // namespace alexandria

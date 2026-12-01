@@ -166,6 +166,19 @@ struct DeviceVsite
     VsiteEntry entry;
 };
 
+//! The virtual sites of a block in the device arrays, see spreadVsiteForces
+struct DeviceVsiteBlock
+{
+    //! Start of the slots of the blocks with virtual sites
+    uint64_t workOffset;
+    //! The block
+    uint32_t block;
+    //! The first of its virtual sites in the virtual sites of all blocks
+    uint32_t first;
+    //! The number of its virtual sites
+    uint32_t count;
+};
+
 //! The particles of a pair interaction, its parameters are elsewhere, see entryParams
 struct DevicePair
 {
@@ -544,6 +557,10 @@ public:
     DeviceSystemBlock              *blocks_   = nullptr;
     DeviceList                     *lists_    = nullptr;
     DeviceVsite                    *vsites_   = nullptr;
+    //! The blocks with virtual sites, their number and their slots, see spreadVsiteForces
+    DeviceVsiteBlock               *vsiteBlocks_      = nullptr;
+    uint32_t                        nvsiteBlock_      = 0;
+    uint64_t                        nvsiteBlockWork_  = 0;
     int64_t                        *x_        = nullptr;
     float                          *f_        = nullptr;
     float                          *fFixed_   = nullptr;
@@ -696,6 +713,15 @@ public:
     double                         *devTerms_          = nullptr;
     double                         *devEpotTerms_      = nullptr;
     uint64_t                        devNDimerConf_     = 0, devNMonoConf_ = 0;
+    //! The molecules with reference forces and their data, see DeviationSystem
+    DeviationForce                 *devForces_         = nullptr;
+    float                          *devForceReference_ = nullptr;
+    char                           *devForceHave_      = nullptr;
+    uint32_t                       *devForceAtoms_     = nullptr;
+    //! The number of force components and their loss of each conformation, and their sums of each molecule
+    double                         *devForceTerms_     = nullptr;
+    double                         *devForceSums_      = nullptr;
+    uint64_t                        devNForceConf_     = 0;
     //! The sums of each dimer, and the results of computeDeviations
     double                         *devDimerSums_      = nullptr;
     HostArray<double>               devSumsHost_;
@@ -810,6 +836,7 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     std::vector<uint64_t>    atomStart(1, 0);
     std::vector<uint64_t>    atomEntries;
     std::vector<DeviceVsite> vsites;
+    std::vector<DeviceVsiteBlock> vsiteBlocks;
     std::vector<ForceShell>    forceShells;
     std::vector<MovingShell>   movingShells;
     std::vector<ShellFragment> fragments;
@@ -1003,6 +1030,16 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
             shellEntries.insert(shellEntries.end(), perAtomShells[a].begin(), perAtomShells[a].end());
             shellStart.push_back(shellEntries.size());
         }
+        if (sb.nvsite > 0)
+        {
+            DeviceVsiteBlock vb;
+            vb.workOffset = sys->nvsiteBlockWork_;
+            vb.block      = b;
+            vb.first      = vsites.size();
+            vb.count      = sb.nvsite;
+            vsiteBlocks.push_back(vb);
+            sys->nvsiteBlockWork_ += sb.nslot;
+        }
         for (size_t v = 0; v < sb.nvsite; v++)
         {
             DeviceVsite dv;
@@ -1079,6 +1116,9 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->upload(sys->blocks_, sys->blocksHost_.data(), nblock);
     sys->upload(sys->lists_, sys->listsHost_.data(), sys->nlist_);
     sys->upload(sys->vsites_, vsites.data(), vsites.size());
+    sys->nvsiteBlock_ = vsiteBlocks.size();
+    sys->vsiteBlocks_ = sys->allocate<DeviceVsiteBlock>(vsiteBlocks.size());
+    sys->upload(sys->vsiteBlocks_, vsiteBlocks.data(), vsiteBlocks.size());
     sys->upload(sys->x_, x.data(), x.size());
     sys->upload(sys->pairs_, pairs.data(), pairs.size());
     sys->upload(sys->bonds_, bonds.data(), bonds.size());
@@ -2114,6 +2154,67 @@ void constructVsites(System *sys)
     });
 }
 
+void spreadVsiteForces(System *sys, const char *use)
+{
+    if (sys->nvsiteBlockWork_ == 0)
+    {
+        return;
+    }
+    auto     dU  = sys->deviceMask(use, sys->nblock_);
+    auto     dVB = sys->vsiteBlocks_;
+    auto     dV  = sys->vsites_;
+    auto     dB  = sys->blocks_;
+    auto     dX  = sys->x_;
+    auto     dF  = sys->f_;
+    uint32_t nvb = sys->nvsiteBlock_;
+    // Each slot of each block by itself, since sites share parents
+    sys->queue_->parallel_for(sycl::range<1>(sys->nvsiteBlockWork_), [=](sycl::id<1> id)
+    {
+        uint64_t                 w  = id[0];
+        const DeviceVsiteBlock  &vb = dVB[findRange(dVB, nvb, w, &DeviceVsiteBlock::workOffset)];
+        if (!dU[vb.block])
+        {
+            return;
+        }
+        const DeviceSystemBlock &b  = dB[vb.block];
+        uint64_t                 c  = w - vb.workOffset;
+        uint64_t                 st = b.stride;
+        const int64_t           *x  = dX + b.xOffset + c;
+        float                   *f  = dF + b.xOffset + c;
+        // In the reverse order of the construction
+        for (uint32_t n = vb.count; n > 0; n--)
+        {
+            const VsiteEntry &v  = dV[vb.first + n - 1].entry;
+            uint32_t          p0 = v.parent[0];
+            float r[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
+            for (uint32_t k = 1; k < v.nparent; k++)
+            {
+                for (int d = 0; d < 3; d++)
+                {
+                    r[k-1][d] = differenceNm(x[(3*v.parent[k]+d)*st], x[(3*p0+d)*st]);
+                }
+            }
+            float fs[3], fr[3][3];
+            for (int d = 0; d < 3; d++)
+            {
+                fs[d] = f[(3*v.site+d)*st];
+            }
+            vsiteSpread(v.kind, v.p, r, fs, fr);
+            for (int d = 0; d < 3; d++)
+            {
+                float first = fs[d];
+                for (uint32_t k = 1; k < v.nparent; k++)
+                {
+                    f[(3*v.parent[k]+d)*st] += fr[k-1][d];
+                    first                   -= fr[k-1][d];
+                }
+                f[(3*p0+d)*st]     += first;
+                f[(3*v.site+d)*st]  = 0;
+            }
+        }
+    });
+}
+
 void computeAll(System *sys, double *const *energies)
 {
     std::vector<char> use(sys->nblock_, 1);
@@ -3112,6 +3213,24 @@ void downloadBlock(System *sys, size_t block, int64_t *x, float *f)
 }
 
 
+void downloadForces(System *sys, float *const *f)
+{
+    bool any = false;
+    for (size_t b = 0; b < sys->blocksHost_.size(); b++)
+    {
+        if (f[b])
+        {
+            const auto &db = sys->blocksHost_[b];
+            sys->queue_->memcpy(f[b], sys->f_ + db.xOffset, 3*db.natom*db.stride*sizeof(float));
+            any = true;
+        }
+    }
+    if (any)
+    {
+        sys->queue_->wait_and_throw();
+    }
+}
+
 //! The largest number of energy types of a block in computeDeviations
 constexpr uint32_t maxDeviationTypes = 32;
 
@@ -3217,6 +3336,12 @@ void createDeviations(System *sys, const DeviationSystem &d)
     sys->release(sys->devDimerSums_);
     sys->release(sys->devTerms_);
     sys->release(sys->devEpotTerms_);
+    sys->release(sys->devForces_);
+    sys->release(sys->devForceReference_);
+    sys->release(sys->devForceHave_);
+    sys->release(sys->devForceAtoms_);
+    sys->release(sys->devForceTerms_);
+    sys->release(sys->devForceSums_);
     sys->dev_               = d;
     sys->devTypes_          = sys->allocate<DeviationType>(d.blockFirstType[nb]);
     sys->devBlockFirstType_ = sys->allocate<uint32_t>(nb + 1);
@@ -3237,6 +3362,17 @@ void createDeviations(System *sys, const DeviationSystem &d)
     sys->devNMonoConf_      = d.nmonomer > 0 ? d.monomers[d.nmonomer-1].confOffset + d.monomers[d.nmonomer-1].nconf : 0;
     sys->devTerms_          = sys->allocate<double>(2*sys->devNDimerConf_*d.ntarget);
     sys->devEpotTerms_      = sys->allocate<double>(2*sys->devNMonoConf_);
+    sys->devNForceConf_     = d.nforce > 0 ? d.forces[d.nforce-1].confOffset + d.forces[d.nforce-1].nconf : 0;
+    sys->devForces_         = sys->allocate<DeviationForce>(d.nforce);
+    sys->devForceReference_ = sys->allocate<float>(d.nforceReference);
+    sys->devForceHave_      = sys->allocate<char>(d.nforceHave);
+    sys->devForceAtoms_     = sys->allocate<uint32_t>(d.nforceAtom);
+    sys->devForceTerms_     = sys->allocate<double>(2*sys->devNForceConf_);
+    sys->devForceSums_      = sys->allocate<double>(2*d.nforce);
+    sys->upload(sys->devForces_, d.forces, d.nforce);
+    sys->upload(sys->devForceReference_, d.forceReference, d.nforceReference);
+    sys->upload(sys->devForceHave_, d.forceHave, d.nforceHave);
+    sys->upload(sys->devForceAtoms_, d.forceAtoms, d.nforceAtom);
     sys->upload(sys->devTypes_, d.types, d.blockFirstType[nb]);
     sys->upload(sys->devBlockFirstType_, d.blockFirstType, nb + 1);
     sys->upload(sys->devSlotOfConf_, d.slotOfConf, nconf);
@@ -3291,7 +3427,8 @@ void keepEnergies(System *sys, const char *use, bool before)
     });
 }
 
-void computeDeviations(System *sys, const char *use, double *dimerSums, double *epotTerms)
+void computeDeviations(System *sys, const char *use, double *dimerSums, double *epotTerms,
+                       double *forceSums)
 {
     const auto &d       = sys->dev_;
     auto        dU      = sys->deviceMask(use, sys->nblock_);
@@ -3571,9 +3708,94 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
             dDS[2*(k*ntarget + j) + 1] = sl;
         });
     }
-    // Only the chain passes neither, the vector of the sums of the dimers
+    // The number of force components and their loss of each conformation
+    // of each molecule with reference forces, as calc_force_loss in
+    // devcomputer.cpp: the difference in single precision, as the forces
+    auto     dFo  = sys->devForces_;
+    auto     dFR  = sys->devForceReference_;
+    auto     dFH  = sys->devForceHave_;
+    auto     dFA  = sys->devForceAtoms_;
+    auto     dFTe = sys->devForceTerms_;
+    auto     dFSu = sys->devForceSums_;
+    auto     dF   = sys->f_;
+    uint32_t nfo  = d.nforce;
+    uint64_t nfc  = sys->devNForceConf_;
+    if (nfc > 0)
+    {
+        queue->parallel_for(sycl::range<1>(nfc), [=](sycl::id<1> id)
+        {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+            uint64_t gc = id[0];
+            uint32_t lo = 0, hi = nfo;
+            while (hi - lo > 1)
+            {
+                uint32_t mid = (lo + hi)/2;
+                if (dFo[mid].confOffset <= gc)
+                {
+                    lo = mid;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+            const DeviationForce    &fo = dFo[lo];
+            if (!dU[fo.block])
+            {
+                return;
+            }
+            uint64_t                 c  = gc - fo.confOffset;
+            const DeviceSystemBlock &b  = dB[fo.block];
+            uint64_t                 st = b.stride;
+            const float             *f  = dF + b.xOffset + dSOC[dBFC[fo.block] + c];
+            double www = 0, lss = 0;
+            if (dFH[fo.haveOffset + c])
+            {
+                const float *ref = dFR + fo.refOffset + c*fo.natom*3;
+                for (uint32_t i = 0; i < fo.natom; i++)
+                {
+                    uint32_t a = dFA[fo.atomOffset + i];
+                    for (int m = 0; m < 3; m++)
+                    {
+                        float fc = f[(3*a + m)*st];
+                        if (sycl::isfinite(fc))
+                        {
+                            float df = fc - ref[3*i + m];
+                            lss += deviationLoss(lf, static_cast<double>(df));
+                            www += 1;
+                        }
+                    }
+                }
+            }
+            dFTe[2*gc]     = www;
+            dFTe[2*gc + 1] = lss;
+        });
+        // The sum over the conformations of each molecule in order
+        queue->parallel_for(sycl::range<1>(nfo), [=](sycl::id<1> id)
+        {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+            const DeviationForce &fo = dFo[id[0]];
+            if (!dU[fo.block])
+            {
+                return;
+            }
+            double sw = 0, sl = 0;
+            for (uint64_t c = 0; c < fo.nconf; c++)
+            {
+                sw += dFTe[2*(fo.confOffset + c)];
+                sl += dFTe[2*(fo.confOffset + c) + 1];
+            }
+            dFSu[2*id[0]]     = sw;
+            dFSu[2*id[0] + 1] = sl;
+        });
+    }
+    // Only the chain passes none, the vector of the sums of the dimers
     // is empty, so that its data may be a null pointer, without dimers
-    if (!dimerSums && !epotTerms)
+    if (!dimerSums && !epotTerms && !forceSums)
     {
         // They stay on the GPU, see chainComputeChi2
         return;
@@ -3581,7 +3803,8 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
     // The sums of the dimers and the terms of the potential energy to the host
     size_t  nd = 2*static_cast<size_t>(ndimer)*ntarget;
     size_t  ne = 2*nmc;
-    double *hS = sys->devSumsHost_.reserve(*queue, std::max<size_t>(nd + ne, 1));
+    size_t  nf = 2*static_cast<size_t>(nfo);
+    double *hS = sys->devSumsHost_.reserve(*queue, std::max<size_t>(nd + ne + nf, 1));
     if (nd > 0)
     {
         queue->memcpy(hS, dDS, nd*sizeof(double));
@@ -3590,9 +3813,14 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
     {
         queue->memcpy(hS + nd, dETe, ne*sizeof(double));
     }
+    if (nf > 0)
+    {
+        queue->memcpy(hS + nd + ne, dFSu, nf*sizeof(double));
+    }
     queue->wait_and_throw();
     std::copy(hS, hS + nd, dimerSums);
     std::copy(hS + nd, hS + nd + ne, epotTerms);
+    std::copy(hS + nd + ne, hS + nd + ne + nf, forceSums);
 }
 
 void createMultipoles(System *sys, const MultipoleSystem &mp)

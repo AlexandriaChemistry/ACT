@@ -1021,6 +1021,15 @@ void downloadAcmCharges(System *sys, double *charges);
  */
 void constructVsites(System *system);
 
+/*! \brief Spread the forces on the virtual sites of some blocks over their parents
+ * As VsiteHandler::distributeForces, after computeBlocks with forces: the
+ * parents get the forces of their sites, and the forces on the sites become
+ * zero. To be called once for each calculation of the forces.
+ * \param[in] system The system
+ * \param[in] use    Whether to do this for each block
+ */
+void spreadVsiteForces(System *system, const char *use);
+
 /*! \brief Compute all interactions of all slots of all blocks
  * The forces stay on the GPU. The energies of each energy array of each
  * block, term t of slot c at (e*pairEnergyTerms + t)*stride + c for energy
@@ -1168,6 +1177,13 @@ void restoreCoordinates(System *system, size_t block);
  */
 void downloadBlock(System *system, size_t block, int64_t *x, float *f);
 
+/*! \brief Copy the forces of some blocks to the host, waiting for the GPU once
+ * \param[in]  system The system
+ * \param[out] f      For each block where its forces go, in the layout of
+ *                    SystemBlock::x, or nullptr for the blocks to leave out
+ */
+void downloadForces(System *system, float *const *f);
+
 //! How the energy of a type of a block is made from its energy arrays, see DeviationType
 enum DeviationKind : uint32_t
 {
@@ -1244,6 +1260,30 @@ struct DeviationMonomer
     uint64_t confOffset = 0;
 };
 
+/*! \brief A molecule of one replica with reference forces on its atoms, see DeviationSystem
+ * The forces are those of one block of the molecule, the dimer or else
+ * the first topology, as ForceEnergyDevComputer::calcDeviation takes them.
+ */
+struct DeviationForce
+{
+    //! The block
+    uint32_t block       = 0;
+    //! The replica
+    uint32_t replica     = 0;
+    //! The conformations
+    uint32_t nconf       = 0;
+    //! The atoms, the particles that have reference forces
+    uint32_t natom       = 0;
+    //! The first of its conformations in DeviationSystem::forceHave
+    uint64_t haveOffset  = 0;
+    //! The first of its reference forces in DeviationSystem::forceReference
+    uint64_t refOffset   = 0;
+    //! The first of its atoms in DeviationSystem::forceAtoms
+    uint64_t atomOffset  = 0;
+    //! The first conformation of this molecule among those of all, in their order
+    uint64_t confOffset  = 0;
+};
+
 /*! \brief What computeDeviations needs, the energy types and the reference data
  * As ForceEnergyDevComputer::calcDeviationCompact. The dimers and the
  * monomers of each replica are in the order of the molecules.
@@ -1287,6 +1327,20 @@ struct DeviationSystem
     const double           *epotEqm        = nullptr;
     const char             *epotHave       = nullptr;
     size_t                  nepot          = 0;
+    //! The molecules with the force target, none if there is no such target
+    const DeviationForce   *forces         = nullptr;
+    size_t                  nforce         = 0;
+    /*! The reference forces, in single precision as the forces: component
+     * m of atom i of conformation c of a molecule at refOffset + (c*natom + i)*3 + m
+     */
+    const float            *forceReference = nullptr;
+    size_t                  nforceReference = 0;
+    //! Whether each conformation has reference forces, see DeviationForce::haveOffset
+    const char             *forceHave      = nullptr;
+    size_t                  nforceHave     = 0;
+    //! The particle of each atom of each molecule, see DeviationForce::atomOffset
+    const uint32_t         *forceAtoms     = nullptr;
+    size_t                  nforceAtom     = 0;
     //! The number of replicas
     size_t                  nreplica       = 1;
     //! The loss function: 0 mean squared, 1 mean absolute, 2 Huber, 3 asinh
@@ -1309,17 +1363,24 @@ void keepEnergies(System *system, const char *use, bool before);
 /*! \brief The deviations of the energies kept by keepEnergies, as ForceEnergyDevComputer::calcDeviationCompact
  * Only of the dimers and topologies whose block is used. The sums over
  * the conformations of a dimer and the terms of the conformations of a
- * topology are added in their order by the caller.
+ * topology are added in their order by the caller. The deviations of the
+ * forces are those of the forces on the GPU, which computeBlocks with
+ * forces and spreadVsiteForces have to have made for the blocks of
+ * DeviationSystem::forces.
  * \param[in]  system    The system
  * \param[in]  use       Whether to compute each block
  * \param[out] dimerSums For each dimer and target, the sum of the weights and that
  *                       of the losses over its conformations, in order, 2*ntarget per dimer
  * \param[out] epotTerms For each conformation of each topology of DeviationSystem::monomers,
  *                       the weight and the loss of the potential energy, 2 per conformation
- * Without dimerSums the results stay on the GPU, for chainComputeChi2, and
+ * \param[out] forceSums For each molecule of DeviationSystem::forces, the number of
+ *                       force components and the sum of their losses over its
+ *                       conformations, in order, 2 per molecule
+ * Without any of these the results stay on the GPU, for chainComputeChi2, and
  * nothing waits for the GPU.
  */
-void computeDeviations(System *system, const char *use, double *dimerSums, double *epotTerms);
+void computeDeviations(System *system, const char *use, double *dimerSums, double *epotTerms,
+                       double *forceSums);
 
 //! A structure of the multipoles of a molecule, in a block of its own, see MultipoleSystem
 struct MultipoleStructure

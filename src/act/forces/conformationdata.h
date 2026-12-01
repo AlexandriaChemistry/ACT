@@ -727,6 +727,26 @@ struct DeviationReference
     std::vector<std::vector<char>>   have;
 };
 
+/*! \brief The reference forces on the atoms of all conformations, for computing deviations
+ * As DeviationReference: they do not change with the parameters, and
+ * are kept here in the layout that the GPU takes, see
+ * GpuTrainingSystem::setDeviations.
+ */
+struct ForceReference
+{
+    //! ConformationData::conformations of the conformations
+    size_t                conformationVersion = 0;
+    //! The particle of each atom, the particles that have a reference force
+    std::vector<uint32_t> atoms;
+    //! Whether each conformation has reference forces
+    std::vector<char>     have;
+    /*! The reference forces, in the precision of the computed forces:
+     * component m of atom i of conformation c at (c*atoms.size() + i)*3 + m,
+     * zero for the conformations without
+     */
+    std::vector<real>     force;
+};
+
 /*! \brief State of the shell relaxation of the conformations, see ForceComputer::updateShells
  * In the layout of ConformationArrays and with the slots of the arrays, such
  * that the loops over the conformations access it in order. Row i of step,
@@ -957,6 +977,8 @@ struct ConformationData
     std::map<InteractionType, CachedEnergies> cache;
     //! Reference data for computing deviations
     DeviationReference   deviation;
+    //! Reference forces for computing deviations
+    ForceReference       forceDeviation;
     //! Energies and forces of the entries without shells
     FixedEnergies        fixed;
     //! State of the shell relaxation, in the order of the slots
