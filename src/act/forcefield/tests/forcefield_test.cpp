@@ -602,5 +602,37 @@ TEST(ForceFieldSimpleTest, changeChargeMinMaxForFixedParticle)
 }
 
 }
+// Test: The polarizable test force fields say what their particles are.
+// The particle type that an atom has as its shell (poltype) is a shell,
+// and what has no element is no atom. ACM-pg1 had its shells and its
+// virtual site as atoms, with which OpenMM refuses the files that gentop
+// writes for it.
+TEST(ForceFieldParticleKinds, PolarizableForceFields)
+{
+    const std::string poltype("poltype");
+    for (const auto &model : { "ACM-pg1", "ACM-pg2", "ACS-pg1", "BK3", "SWM4-NDP" })
+    {
+        const auto *pd = getForceField(model);
+        EXPECT_TRUE(pd->polarizable()) << model;
+        int nshell = 0;
+        for (const auto &pt : pd->particleTypesConst())
+        {
+            if (pt.second.hasOption(poltype) && pd->hasParticleType(pt.second.optionValue(poltype)))
+            {
+                const auto *shell = pd->findParticleType(pt.second.optionValue(poltype));
+                EXPECT_EQ(ActParticle::Shell, shell->apType())
+                    << model << ": " << shell->id().id() << ", the shell of " << pt.first.id();
+                nshell += 1;
+            }
+            if (ActParticle::Atom == pt.second.apType())
+            {
+                EXPECT_GT(pt.second.atomnumber(), 0)
+                    << model << ": " << pt.first.id() << " is an atom without an element";
+            }
+        }
+        EXPECT_GT(nshell, 0) << model;
+    }
+}
+
 
 } // namespace
