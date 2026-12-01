@@ -36,10 +36,25 @@ jobs:
           conda install conda-forge::librdkit-dev=2025.09.4 conda-forge::libboost-devel eigen conda-forge::nlohmann_json conda-forge::openmm conda-forge::pybind11 conda-forge::numpy
           # The location of the environment differs between runner images
           echo "ACT_CONDA_PREFIX=${CONDA_PREFIX}" >> ${GITHUB_ENV}
+      - name: Find the branch of ACT-utilities
+        id: utilities
+        # A change of the OpenMM force field files needs a change of the
+        # interface in ACT-utilities as well: the branch of ACT-utilities
+        # with the name of this branch of ACT is used if there is one.
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          ref=main
+          if git ls-remote --exit-code --heads https://github.com/AlexandriaChemistry/ACT-utilities.git "refs/heads/${BRANCH}" > /dev/null; then
+              ref="${BRANCH}"
+          fi
+          echo "ACT-utilities branch: ${ref}"
+          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
       - name: Check out ACT-utilities
         uses: actions/checkout@v6
         with:
           repository: AlexandriaChemistry/ACT-utilities
+          ref: ${{ steps.utilities.outputs.ref }}
           path: ACT-utilities
       - name: Install ACT-utilities
         run: |
