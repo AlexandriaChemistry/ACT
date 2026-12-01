@@ -426,6 +426,38 @@ TEST(CombinationRuleForceFieldTest, QiEpsilonNeedsSigma)
     EXPECT_THROW(generateDependentParameter(&msghandler, &pd, true), gmx::InvalidInputError);
 }
 
+// Test: The parameters of SLATER_ISA, which has the parameters of
+// BORN_MAYER, are combined each on their own, as those of BORN_MAYER.
+// pairCombination had no case for SLATER_ISA, so that combining them
+// was a fatal error (issue #1688).
+TEST(CombinationRuleForceFieldTest, SlaterIsa)
+{
+    ForceField pd;
+    readForceField(gmx::test::TestFileManager::getInputFilePath("forcefields/HF-LJ14-7.xml"), &pd);
+    ForceFieldParameterList slater("SLATER_ISA", CanSwap::Yes);
+    const std::map<std::string, std::pair<double, double>> ab = {
+        { "f", { 4e4, 36 } }, { "hf", { 1e4, 42 } }
+    };
+    for (const auto &p : ab)
+    {
+        slater.addParameter(Identifier(p.first), "aexp",
+                            ForceFieldParameter("kJ/mol", p.second.first, 0, 1, 1e3, 1e5, Mutability::Bounded, true, true));
+        slater.addParameter(Identifier(p.first), "bexp",
+                            ForceFieldParameter("1/nm", p.second.second, 0, 1, 30, 45, Mutability::Bounded, true, true));
+    }
+    slater.addCombinationRule("aexp", "Geometric");
+    slater.addCombinationRule("bexp", "Arithmetic");
+    (*pd.forces())[InteractionType::VDW] = slater;
+    MsgHandler msghandler;
+    generateDependentParameter(&msghandler, &pd, true);
+    EXPECT_TRUE(msghandler.ok());
+    auto *vdw     = pd.findForces(InteractionType::VDW);
+    auto *pairFHf = vdw->findParameters(Identifier({ "f", "hf" }, { 1 }, CanSwap::Yes));
+    ASSERT_TRUE(pairFHf != nullptr);
+    EXPECT_NEAR(2e4, pairFHf->find("aexp")->second.value(), 1e-8);
+    EXPECT_NEAR(39, pairFHf->find("bexp")->second.value(), 1e-12);
+}
+
 TEST(CombRuleUtilTest, Extract)
 {
     ForceField pd;

@@ -181,13 +181,12 @@ inline float bondedInteraction(BondedKernel kernel, const float *p, const float 
             return energy;
         }
         // The force constant and the angle
-        float costh = angleForces(rij, rkj, [p, &energy](float theta)
+        angleForces(rij, rkj, [p, &energy](float theta)
         {
             float dth = theta - p[1];
             energy = 0.5f*p[0]*dth*dth;
             return -p[0]*dth;
         }, f);
-        float costh2 = costh*costh;
         if (kernel == BondedKernel::UreyBradley)
         {
             // The distance of i and k, as ureyBradleyOne in forces_simd.cpp,
@@ -200,9 +199,9 @@ inline float bondedInteraction(BondedKernel kernel, const float *p, const float 
             float rik2 = dot(rik, rik);
             float dr   = sycl::sqrt(rik2) - p[2];
             energy    += 0.5f*p[3]*dr*dr;
-            // As on the processor, its force is left out where the angle
-            // has none, at 0 and 180 degrees
-            if (costh2 < 1 && rik2 > 0)
+            // Its force is there at all angles, also at 0 and 180 degrees,
+            // where the angle has none (issue #1689)
+            if (rik2 > 0)
             {
                 float fub = -p[3]*dr*sycl::rsqrt(rik2);
                 for (int d = 0; d < 3; d++)
