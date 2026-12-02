@@ -105,6 +105,21 @@ TEST(PotentialEnergyExpression, KnownNames)
     }
 }
 
+// Test: The damping of the Tang-Toennies dispersion has a bounded
+// argument, such that the expression stays finite at large distances, also
+// in single precision, where OpenMM evaluates it for the long range
+// correction, see https://github.com/AlexandriaChemistry/ACT/issues/1733
+TEST(PotentialEnergyExpression, BoundedDamping)
+{
+    for (const auto &p : { std::make_pair(Potential::TT2b, "br1=min(bDisptt2b*r,100);"),
+                           std::make_pair(Potential::SLATER_ISA_TT, "br1=min(bDisp*r,100);") })
+    {
+        const auto &definitions = potentialToPreFactor(p.first);
+        EXPECT_NE(std::string::npos, definitions.find(p.second)) << definitions;
+        EXPECT_EQ(std::string::npos, definitions.find("br1=(")) << definitions;
+    }
+}
+
 // Test: The cubic bond is constant beyond its maximum
 TEST(PotentialEnergyExpression, CubicBonds)
 {

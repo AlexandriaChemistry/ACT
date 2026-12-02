@@ -283,14 +283,21 @@ std::map<Potential, PotentialProperties> potprops = {
     { Potential::TANG_TOENNIES,
       { "TANG_TOENNIES", -1, { "Att", "btt", "c6tt", "c8tt", "c10tt" },
         "0", "" } },
+    // The damping of the dispersion of the next two potentials, 1 minus
+    // exp(-br1) times a polynomial in br1, is one to all digits beyond
+    // br1 = 100. There br1 is kept at 100, since otherwise br1^10 overflows
+    // at large distances, already in single precision at a few hundred nm,
+    // where exp(-br1) is zero and their product is not a number. OpenMM
+    // evaluates the potential at such distances for the long range
+    // correction, see https://github.com/AlexandriaChemistry/ACT/issues/1733
     { Potential::SLATER_ISA_TT,
       { "SLATER_ISA_TT", -1, { "A", "bExch", "bDisp", "c6", "c8", "c10" },
         "A*exp(-bExchR)*((bExchR^2)/3 + bExchR + 1) - ((1-ebDr*sum6)*c6n + (1-ebDr*sum8)*c8n + (1-ebDr*sum10)*c10n)",
-        "bExchR=bExch*r; sum10=sum8+br9/362880+br10/3628800; sum8=sum6+br7/5040+br8/40320; sum6=br0+br1+br2/2+br3/6+br4/24+br5/120+br6/720 ; ebDr=exp(-br1); c6n=c6/(r^6); c8n=c8/(r^8); c10n=c10/(r^10); br10=br5*br5; br9=br5*br4; br8=br4*br4; br7=br4*br3; br6=br3*br3; br5=br3*br2; br4=br2*br2; br3=br1*br2; br2=br1*br1; br1=(bDisp*r); br0=1;" } },
+        "bExchR=bExch*r; sum10=sum8+br9/362880+br10/3628800; sum8=sum6+br7/5040+br8/40320; sum6=br0+br1+br2/2+br3/6+br4/24+br5/120+br6/720 ; ebDr=exp(-br1); c6n=c6/(r^6); c8n=c8/(r^8); c10n=c10/(r^10); br10=br5*br5; br9=br5*br4; br8=br4*br4; br7=br4*br3; br6=br3*br3; br5=br3*br2; br4=br2*br2; br3=br1*br2; br2=br1*br1; br1=min(bDisp*r,100); br0=1;" } },
     { Potential::TT2b,
       { "TT2b", -1, { "Att2b", "bExchtt2b", "bDisptt2b", "c6tt2b", "c8tt2b", "c10tt2b" },
         "Att2b*exp(-bExchtt2b*r) - ((1-ebDr*sum6)*c6n + (1-ebDr*sum8)*c8n + (1-ebDr*sum10)*c10n)", 
-        "sum10=sum8+br9/362880+br10/3628800; sum8=sum6+br7/5040+br8/40320; sum6=br0+br1+br2/2+br3/6+br4/24+br5/120+br6/720 ; ebDr=exp(-br1); c6n=c6tt2b/(r^6); c8n=c8tt2b/(r^8); c10n=c10tt2b/(r^10); br10=br5*br5; br9=br5*br4; br8=br4*br4; br7=br4*br3; br6=br3*br3; br5=br3*br2; br4=br2*br2; br3=br1*br2; br2=br1*br1; br1=(bDisptt2b*r); br0=1;" } },
+        "sum10=sum8+br9/362880+br10/3628800; sum8=sum6+br7/5040+br8/40320; sum6=br0+br1+br2/2+br3/6+br4/24+br5/120+br6/720 ; ebDr=exp(-br1); c6n=c6tt2b/(r^6); c8n=c8tt2b/(r^8); c10n=c10tt2b/(r^10); br10=br5*br5; br9=br5*br4; br8=br4*br4; br7=br4*br3; br6=br3*br3; br5=br3*br2; br4=br2*br2; br3=br1*br2; br2=br1*br1; br1=min(bDisptt2b*r,100); br0=1;" } },
     { Potential::GENERALIZED_BUCKINGHAM,
       { "GENERALIZED_BUCKINGHAM", F_GBHAM, { "rmin", "epsilon", "gamma", "delta" },
         "select(epsilon*rmin*gamma,( epsilon*((delta + 2*gamma + 6)/(2*gamma)) * (1/(1+((r/rmin)^6))) * (  ((6+delta)/(delta + 2*gamma + 6)) * exp(gamma*(1-(r/rmin))) -1 ) - (epsilon/(1+(r/rmin)^delta)) ),0)", "" } },
