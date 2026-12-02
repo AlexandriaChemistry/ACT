@@ -342,8 +342,9 @@ public:
     bool chainReady() const { return chainOk_; }
 
     /*! \brief Whether the steps of the Monte Carlo chains of several sets can run on the GPU
-     * After calcDeviations with a set for each replica, see runChains and
-     * MCMCMutator::mutateLockstep.
+     * After calcDeviations of new sets, at most as many as there are
+     * replicas, see runChains and MCMCMutator::mutateLockstep. With fewer
+     * sets the other replicas compute the last set once more.
      * \param[in] nset The number of sets
      */
     bool chainsReady(size_t nset) const { return chainsOk_ && nset == chainsSets_; }

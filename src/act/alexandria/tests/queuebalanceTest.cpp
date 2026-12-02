@@ -125,6 +125,33 @@ TEST(LockstepPlanTest, Benchmarks)
     EXPECT_EQ(17u, plan.processes);
 }
 
+// Test: The elites are not handed out, so the groups and the middlemen are
+// planned without them: 32 individuals of which 2 elites on 8 GPUs are 15
+// groups of 2, for 15 middlemen, not 16 of which one would have nothing
+TEST(LockstepPlanTest, WithoutElites)
+{
+    EXPECT_EQ(14u, queuedIndividuals(16, 2));
+    EXPECT_EQ(16u, queuedIndividuals(16, 0));
+    EXPECT_EQ(16u, queuedIndividuals(16, -1));
+    EXPECT_EQ(1u, queuedIndividuals(2, 5));
+    EXPECT_EQ(0u, queuedIndividuals(0, 3));
+    const auto all = planLockstep(32, 17, 8);
+    EXPECT_EQ(2u, all.lockstep);
+    EXPECT_EQ(16u, all.middlemen);
+    EXPECT_EQ(0u, all.idle);
+    const auto plan = planLockstep(queuedIndividuals(32, 2), 17, 8);
+    EXPECT_EQ(2u, plan.lockstep);
+    EXPECT_EQ(15u, plan.middlemen);
+    EXPECT_EQ(1u, plan.rounds);
+    EXPECT_EQ(1u, plan.idle);
+    // 256 individuals of which 2 elites in groups of 16: 16 groups, the last of 14
+    const auto large = planLockstep(queuedIndividuals(256, 2), 17, 8);
+    EXPECT_EQ(16u, large.lockstep);
+    EXPECT_EQ(16u, large.middlemen);
+    EXPECT_EQ(1u, large.rounds);
+    EXPECT_EQ(16u, queueBalance(queuedIndividuals(256, 2), 16, 16).groups);
+}
+
 // Test: A large population on one GPU takes several rounds if the
 // processes are too few, and says how many would do it in one
 TEST(LockstepPlanTest, TooFewProcesses)
