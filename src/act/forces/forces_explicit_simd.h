@@ -143,7 +143,10 @@ bool computeExplicitSimd(Potential                   mypot,
  * second one at the same position, has four terms, see ActAtom::chargeVS.
  * Term k = 2*a + b is the energy between charge a of the first particle
  * and charge b of the second one, both one, without ONE_4PI_EPS0 and the
- * dielectric constant, as COULOMB_POINT and COULOMB_GAUSSIAN compute it.
+ * dielectric constant, as COULOMB_POINT, COULOMB_GAUSSIAN and COULOMB_SLATER
+ * compute it. For COULOMB_SLATER only if all charges are of row 0, point
+ * charges, or row 1, see CoulombSlater in forces_explicit_simd.cpp.
+ * \param[in]  mypot   The potential, one of the three
  * \param[in]  entries The interactions
  * \param[in]  atoms   The atoms, for the widths of the second charges
  * \param[in]  stride  Distance between the rows of the arrays
@@ -154,9 +157,10 @@ bool computeExplicitSimd(Potential                   mypot,
  * \param[out] kernel  Term k of interaction e of conformation c at (4*e + k)*stride + c,
  *                     the terms that are not computed are not changed
  * Only call this if useExplicitSimd() returns true.
- * \return false if there is no explicit SIMD
+ * \return false if there is no explicit SIMD, or not for this potential or these rows
  */
-bool coulombKernelsExplicitSimd(TopologyEntryRange          entries,
+bool coulombKernelsExplicitSimd(Potential                   mypot,
+                                TopologyEntryRange          entries,
                                 const std::vector<ActAtom> &atoms,
                                 size_t                      stride,
                                 size_t                      nslot,
@@ -168,7 +172,8 @@ bool coulombKernelsExplicitSimd(TopologyEntryRange          entries,
  * As the double precision version, with a number of slots that is a
  * multiple of explicitSimdWidth<float>().
  */
-bool coulombKernelsExplicitSimd(TopologyEntryRange          entries,
+bool coulombKernelsExplicitSimd(Potential                   mypot,
+                                TopologyEntryRange          entries,
                                 const std::vector<ActAtom> &atoms,
                                 size_t                      stride,
                                 size_t                      nslot,
@@ -203,7 +208,8 @@ bool computeExplicitSimd(Potential                   mypot,
                          bool                        forces);
 
 //! As coulombKernelsExplicitSimd for TopologyEntry objects, for non-bonded pairs
-bool coulombKernelsExplicitSimd(const PairRange            &entries,
+bool coulombKernelsExplicitSimd(Potential                   mypot,
+                                const PairRange            &entries,
                                 const std::vector<ActAtom> &atoms,
                                 size_t                      stride,
                                 size_t                      nslot,
@@ -212,7 +218,8 @@ bool coulombKernelsExplicitSimd(const PairRange            &entries,
                                 double                     *kernel);
 
 //! As coulombKernelsExplicitSimd for TopologyEntry objects in single precision, for non-bonded pairs
-bool coulombKernelsExplicitSimd(const PairRange            &entries,
+bool coulombKernelsExplicitSimd(Potential                   mypot,
+                                const PairRange            &entries,
                                 const std::vector<ActAtom> &atoms,
                                 size_t                      stride,
                                 size_t                      nslot,

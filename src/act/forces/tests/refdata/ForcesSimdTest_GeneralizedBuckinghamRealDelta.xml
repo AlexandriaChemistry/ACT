@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
+<ReferenceData>
+  <Real Name="DISPERSION-0">-2.7156929102131708</Real>
+  <Real Name="EXCHANGE-0">0.33737289872059795</Real>
+  <Real Name="EPOT-0">-2.3783200114925727</Real>
+  <Real Name="DISPERSION-1">-2.8467396050801321</Real>
+  <Real Name="EXCHANGE-1">0.56503398450941911</Real>
+  <Real Name="EPOT-1">-2.2817056205707131</Real>
+  <Real Name="DISPERSION-2">-2.9104474563542828</Real>
+  <Real Name="EXCHANGE-2">0.6584928857010105</Real>
+  <Real Name="EPOT-2">-2.2519545706532722</Real>
+  <Real Name="DISPERSION-3">-3.0548320776128066</Real>
+  <Real Name="EXCHANGE-3">0.85483372152492743</Real>
+  <Real Name="EPOT-3">-2.1999983560878791</Real>
+  <Real Name="DISPERSION-4">-2.8448540148827903</Real>
+  <Real Name="EXCHANGE-4">0.51507499354163322</Real>
+  <Real Name="EPOT-4">-2.3297790213411571</Real>
+  <Real Name="DISPERSION-5">-2.91127524351278</Real>
+  <Real Name="EXCHANGE-5">0.72650212779713452</Real>
+  <Real Name="EPOT-5">-2.1847731157156454</Real>
+  <Real Name="DISPERSION-6">-2.9161936967790156</Real>
+  <Real Name="EXCHANGE-6">0.68756839238128786</Real>
+  <Real Name="EPOT-6">-2.2286253043977275</Real>
+</ReferenceData>

@@ -151,6 +151,24 @@ static inline SimdDouble pow2(SimdDouble n)
     return SimdDouble(_mm256_castsi256_pd(bits));
 }
 
+/*! \brief Split a number into its mantissa and exponent, as std::frexp
+ * \param[in]  a A positive normal number
+ * \param[out] e The exponent
+ * \return the mantissa m, with a = m 2^e and 1/2 <= m < 1
+ */
+static inline SimdDouble frexp(SimdDouble a, SimdDouble *e)
+{
+    const __m256i bits  = _mm256_castpd_si256(a.v);
+    // The biased exponent as the mantissa of 2^52, which is then subtracted
+    const __m256i magic = _mm256_set1_epi64x(0x4330000000000000LL);
+    const __m256d ex    = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(bits, 52), magic)),
+                                        _mm256_set1_pd(4503599627370496.0 + 1022.0));
+    *e = SimdDouble(ex);
+    const __m256i m = _mm256_or_si256(_mm256_and_si256(bits, _mm256_set1_epi64x(0x000fffffffffffffLL)),
+                                      _mm256_set1_epi64x(0x3fe0000000000000LL));
+    return SimdDouble(_mm256_castsi256_pd(m));
+}
+
 //! Number of floats in a SimdFloat
 constexpr size_t simdFloatWidth = 8;
 
@@ -298,6 +316,16 @@ static inline SimdFloat pow2(SimdFloat n)
 {
     __m256i bits = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(n.v), _mm256_set1_epi32(127)), 23);
     return SimdFloat(_mm256_castsi256_ps(bits));
+}
+
+//! \copydoc frexp(SimdDouble, SimdDouble *)
+static inline SimdFloat frexp(SimdFloat a, SimdFloat *e)
+{
+    const __m256i bits = _mm256_castps_si256(a.v);
+    *e = SimdFloat(_mm256_sub_ps(_mm256_cvtepi32_ps(_mm256_srli_epi32(bits, 23)), _mm256_set1_ps(126.0f)));
+    const __m256i m = _mm256_or_si256(_mm256_and_si256(bits, _mm256_set1_epi32(0x007fffff)),
+                                      _mm256_set1_epi32(0x3f000000));
+    return SimdFloat(_mm256_castsi256_ps(m));
 }
 
 } // namespace simd

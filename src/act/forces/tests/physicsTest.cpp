@@ -605,6 +605,115 @@ protected:
             EXPECT_NEAR(q[k], mq[k], gmx::test::precisionTolerance(1e-10, 1e-6)) << ffName << " " << sdfFile << " mirror image, charge of atom " << k;
         }
     }
+
+    /*! \brief The Coulomb energies without forces of a water dimer with a force field, see CoulombKernel
+     * \param[in] pd    The force field, non-polarizable
+     * \param[in] dimer The structure of the water dimer
+     */
+    void testCoulombKernel(ForceField *pd, const std::string &dimer)
+    {
+        ASSERT_NE(nullptr, pd);
+        ASSERT_FALSE(pd->polarizable());
+        ACTMol mol;
+        ASSERT_TRUE(readMolecule(pd, dimer, {}, {}, &mol));
+        const auto                x0 = mol.xOriginal();
+        std::vector<std::vector<gmx::RVec>> coords(7);
+        for (size_t c = 0; c < coords.size(); c++)
+        {
+            coords[c] = x0;
+            for (size_t i = 0; i < x0.size(); i++)
+            {
+                for (int m = 0; m < DIM; m++)
+                {
+                    coords[c][i][m] += 0.005*std::sin(1.0 + c + 3*i + m);
+                }
+            }
+        }
+        // The potential energies without forces, as in training, with the
+        // energies kept in cdata, or computed directly without explicit SIMD
+        auto epot = [&](ConformationData *cdata, bool explicitSimd)
+        {
+            bool before = setUseExplicitSimd(explicitSimd);
+            cdata->confs.resize(coords.size());
+            for (size_t c = 0; c < coords.size(); c++)
+            {
+                cdata->setX(c, coords[c]);
+            }
+            computeConformations(&msghandler_, pd, mol.topology(), cdata, false, false);
+            setUseExplicitSimd(before);
+            EXPECT_TRUE(msghandler_.ok());
+            const auto          e = cdata->energies.find(InteractionType::EPOT);
+            std::vector<double> ep;
+            for (size_t c = 0; c < coords.size(); c++)
+            {
+                ep.push_back(e.has(c) ? e.act[c] : 0.0);
+            }
+            return ep;
+        };
+        ConformationData cdata;
+        const auto compare = [&](const char *what)
+        {
+            SCOPED_TRACE(what);
+            ConformationData direct;
+            auto             e  = epot(&cdata, true);
+            auto             ed = epot(&direct, false);
+            ASSERT_EQ(ed.size(), e.size());
+            for (size_t c = 0; c < e.size(); c++)
+            {
+                EXPECT_NEAR(ed[c], e[c], gmx::test::precisionTolerance(1e-12, 1e-6)*std::abs(ed[c])) << "conformation " << c;
+            }
+        };
+        compare("initial charges");
+        auto &atoms = *mol.topologyPtr()->atomsPtr();
+        for (size_t i = 0; i < atoms.size(); i++)
+        {
+            atoms[i].setCharge(atoms[i].charge() + 0.01*std::sin(1.0 + i));
+        }
+        compare("other charges");
+        // Second charges on two atoms, also on one of an interaction only
+        atoms[0].setChargeVS(-0.3, 12.0, 1);
+        atoms[atoms.size()-1].setChargeVS(0.2, 9.0, 1);
+        compare("second charges");
+        atoms[0].setChargeVS(-0.2, 14.0, 1);
+        compare("widths of second charges");
+        // Only the interactions of a particle that moved are computed again
+        for (auto &ce : coords)
+        {
+            ce[1][YY] += 0.01;
+        }
+        cdata.invalidate();
+        compare("one particle moved");
+        for (auto &ce : coords)
+        {
+            ce[1][YY] -= 0.01;
+            ce[4][ZZ] += 0.02;
+        }
+        cdata.invalidate();
+        compare("two particles moved");
+        // The width of the charges of one particle type, as when training
+        // zeta, only the interactions with these particles are computed again.
+        // The atoms get it from their particle type, as when generating charges.
+        auto *ptype = pd->findParticleType(atoms[1].ffType());
+        ASSERT_TRUE(ptype->hasParameter(zetaName));
+        auto *zeta  = &ptype->parameters()->find(zetaName)->second;
+        ASSERT_NE(0, zeta->value());
+        double zeta0   = zeta->value();
+        const auto setZeta = [&](double value)
+        {
+            zeta->forceSetValue(value);
+            for (auto &atom : atoms)
+            {
+                if (atom.ffType() == ptype->id().id())
+                {
+                    atom.setZeta(ptype->zeta());
+                }
+            }
+        };
+        setZeta(1.1*zeta0);
+        compare("width of one particle type");
+        setZeta(zeta0);
+        compare("width restored");
+    }
 };
 
 // The molecules of the force and charge tests
@@ -918,108 +1027,21 @@ TEST_F(PhysicsTest, EnergyCache)
 // a particle type changed.
 TEST_F(PhysicsTest, CoulombKernel)
 {
-    auto pd = getForceField("ACS-v3fds");
-    ASSERT_NE(nullptr, pd);
-    ASSERT_FALSE(pd->polarizable());
-    ACTMol mol;
-    ASSERT_TRUE(readMolecule(pd, waterDimer, {}, {}, &mol));
-    const auto                x0 = mol.xOriginal();
-    std::vector<std::vector<gmx::RVec>> coords(7);
-    for (size_t c = 0; c < coords.size(); c++)
+    testCoulombKernel(getForceField("ACS-v3fds"), waterDimer);
+}
+
+// Test: As CoulombKernel, with Slater charges of the first row, which have
+// an explicit SIMD kernel, see CoulombSlater in forces_explicit_simd.cpp
+TEST_F(PhysicsTest, CoulombKernelSlater)
+{
+    ForceField pd = *getForceField("ACS-v3fds");
+    pd.setChargeDistribution(ChargeDistributionType::Slater);
+    for (auto &pt : *pd.particleTypes())
     {
-        coords[c] = x0;
-        for (size_t i = 0; i < x0.size(); i++)
-        {
-            for (int m = 0; m < DIM; m++)
-            {
-                coords[c][i][m] += 0.005*std::sin(1.0 + c + 3*i + m);
-            }
-        }
+        pt.second.removeOption("row");
+        pt.second.setOption("row", "1");
     }
-    // The potential energies without forces, as in training, with the
-    // energies kept in cdata, or computed directly without explicit SIMD
-    auto epot = [&](ConformationData *cdata, bool explicitSimd)
-    {
-        bool before = setUseExplicitSimd(explicitSimd);
-        cdata->confs.resize(coords.size());
-        for (size_t c = 0; c < coords.size(); c++)
-        {
-            cdata->setX(c, coords[c]);
-        }
-        computeConformations(&msghandler_, pd, mol.topology(), cdata, false, false);
-        setUseExplicitSimd(before);
-        EXPECT_TRUE(msghandler_.ok());
-        const auto          e = cdata->energies.find(InteractionType::EPOT);
-        std::vector<double> ep;
-        for (size_t c = 0; c < coords.size(); c++)
-        {
-            ep.push_back(e.has(c) ? e.act[c] : 0.0);
-        }
-        return ep;
-    };
-    ConformationData cdata;
-    const auto compare = [&](const char *what)
-    {
-        SCOPED_TRACE(what);
-        ConformationData direct;
-        auto             e  = epot(&cdata, true);
-        auto             ed = epot(&direct, false);
-        ASSERT_EQ(ed.size(), e.size());
-        for (size_t c = 0; c < e.size(); c++)
-        {
-            EXPECT_NEAR(ed[c], e[c], gmx::test::precisionTolerance(1e-12, 1e-6)*std::abs(ed[c])) << "conformation " << c;
-        }
-    };
-    compare("initial charges");
-    auto &atoms = *mol.topologyPtr()->atomsPtr();
-    for (size_t i = 0; i < atoms.size(); i++)
-    {
-        atoms[i].setCharge(atoms[i].charge() + 0.01*std::sin(1.0 + i));
-    }
-    compare("other charges");
-    // Second charges on two atoms, also on one of an interaction only
-    atoms[0].setChargeVS(-0.3, 12.0, 1);
-    atoms[atoms.size()-1].setChargeVS(0.2, 9.0, 1);
-    compare("second charges");
-    atoms[0].setChargeVS(-0.2, 14.0, 1);
-    compare("widths of second charges");
-    // Only the interactions of a particle that moved are computed again
-    for (auto &ce : coords)
-    {
-        ce[1][YY] += 0.01;
-    }
-    cdata.invalidate();
-    compare("one particle moved");
-    for (auto &ce : coords)
-    {
-        ce[1][YY] -= 0.01;
-        ce[4][ZZ] += 0.02;
-    }
-    cdata.invalidate();
-    compare("two particles moved");
-    // The width of the charges of one particle type, as when training
-    // zeta, only the interactions with these particles are computed again.
-    // The atoms get it from their particle type, as when generating charges.
-    auto *ptype = pd->findParticleType(atoms[1].ffType());
-    ASSERT_TRUE(ptype->hasParameter(zetaName));
-    auto *zeta  = &ptype->parameters()->find(zetaName)->second;
-    ASSERT_NE(0, zeta->value());
-    double zeta0   = zeta->value();
-    const auto setZeta = [&](double value)
-    {
-        zeta->forceSetValue(value);
-        for (auto &atom : atoms)
-        {
-            if (atom.ffType() == ptype->id().id())
-            {
-                atom.setZeta(ptype->zeta());
-            }
-        }
-    };
-    setZeta(1.1*zeta0);
-    compare("width of one particle type");
-    setZeta(zeta0);
-    compare("width restored");
+    testCoulombKernel(&pd, waterDimer);
 }
 
 // Test: The conformations of a dimer whose shells did not converge are

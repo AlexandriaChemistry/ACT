@@ -2358,7 +2358,9 @@ static bool dispatchPotential(Potential                   mypot,
                                                       ONE_INTERACTION_ATOMS_EPSR(coulombGaussianOne) });
         break;
     case Potential::COULOMB_SLATER:
-        // The Slater integrals are not inlined, so this cannot be vectorized
+        // The Slater integrals are not inlined, so this cannot be vectorized.
+        // Charges of the rows 0 and 1 have an explicit SIMD kernel, see
+        // CoulombSlater in forces_explicit_simd.cpp.
         func.template operator()<2, false>(ONE_INTERACTION_ATOMS_EPSR(coulombSlaterOne));
         break;
     case Potential::POLARIZATION:
@@ -2894,7 +2896,8 @@ static const size_t maxCoulombKernel = 4*1024*1024;
  * interaction for charges of one is computed once and kept in cached,
  * see CachedEnergies::kernel, then the energies for any charges are a
  * sum of the products of these with the charges. This needs explicit SIMD
- * and arrays in real precision, in which the kernel is kept.
+ * and arrays in real precision, in which the kernel is kept. It is done for
+ * point and Gaussian charges, and for Slater charges of the rows 0 and 1.
  * \param[in]    mypot      The potential
  * \param[in]    topentries The interactions
  * \param[in]    atoms      The atoms
@@ -2915,7 +2918,9 @@ static bool calcCoulombKernel(Potential                   mypot,
                               size_t                      coordinateVersion,
                               CachedEnergies             *cached)
 {
-    if (!(Potential::COULOMB_POINT == mypot || Potential::COULOMB_GAUSSIAN == mypot) ||
+    // Slater charges only of the rows 0 and 1, see coulombKernelsExplicitSimd
+    if (!(Potential::COULOMB_POINT == mypot || Potential::COULOMB_GAUSSIAN == mypot ||
+          (Potential::COULOMB_SLATER == mypot && gpuChargeRows(mypot, atoms))) ||
         !cached || topentries.empty() || !useExplicitSimd())
     {
         return false;
@@ -2987,7 +2992,7 @@ static bool calcCoulombKernel(Potential                   mypot,
     }
     if (ntodo > 0)
     {
-        cached->kernelValid = coulombKernelsExplicitSimd(topentries, atoms, st, ca->nslot, x.data(),
+        cached->kernelValid = coulombKernelsExplicitSimd(mypot, topentries, atoms, st, ca->nslot, x.data(),
                                                          todo.data(), kernel.data());
         if (!cached->kernelValid)
         {

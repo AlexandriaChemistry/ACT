@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
+<ReferenceData>
+  <Real Name="COULOMB-0">178.67369688391528</Real>
+  <Real Name="EPOT-0">178.67369688391528</Real>
+  <Real Name="COULOMB-1">179.64073352908807</Real>
+  <Real Name="EPOT-1">179.64073352908807</Real>
+  <Real Name="COULOMB-2">183.54898460230345</Real>
+  <Real Name="EPOT-2">183.54898460230345</Real>
+  <Real Name="COULOMB-3">188.76862420048326</Real>
+  <Real Name="EPOT-3">188.76862420048326</Real>
+  <Real Name="COULOMB-4">182.94259880715373</Real>
+  <Real Name="EPOT-4">182.94259880715373</Real>
+  <Real Name="COULOMB-5">183.82413002930292</Real>
+  <Real Name="EPOT-5">183.82413002930292</Real>
+  <Real Name="COULOMB-6">183.63928749459819</Real>
+  <Real Name="EPOT-6">183.63928749459819</Real>
+</ReferenceData>

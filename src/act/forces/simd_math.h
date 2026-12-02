@@ -189,6 +189,47 @@ static inline S exp(S x)
     return select(x < minArg, 0.0, select(x > maxArg, HUGE_VAL, result));
 }
 
+/*! \brief Natural logarithm
+ * The algorithm of the Cephes library: x = m 2^e with sqrt(1/2) <= m <
+ * sqrt(2), and log(m) = f - f^2/2 + f^3 P(f)/Q(f) with f = m - 1. The
+ * relative error is at most one or two units in the last place.
+ * \param[in] x A positive normal number. For zero the result is finite,
+ *              about the logarithm of the smallest normal number.
+ * \return log(x)
+ */
+template <typename S>
+static inline S log(S x)
+{
+    const double P[] = { 1.01875663804580931796E-4, 4.97494994976747001425E-1, 4.70579119878881725854E0,
+                         1.44989225341610930846E1, 1.79368678507819816313E1, 7.70838733755885391666E0 };
+    const double Q[] = { 1.0, 1.12873587189167450590E1, 4.52279145837532221105E1, 8.29875266912776603211E1,
+                         7.11544750618563894466E1, 2.31251620126765340583E1 };
+    // log(2) split in two parts, such that e*ln2Hi is exact
+    const double ln2Hi = 0.693359375;
+    const double ln2Lo = -2.121944400546905827679E-4;
+    S            e;
+    S            m     = frexp(x, &e);
+    const auto   small = m < 0.70710678118654752440;
+    e     = select(small, e - 1.0, e);
+    S f   = select(small, m + m, m) - 1.0;
+    S z   = f*f;
+    S y   = f*z*polynomial(f, P)/polynomial(f, Q);
+    y     = fma(e, ln2Lo, y);
+    y     = fma(z, -0.5, y);
+    return fma(e, ln2Hi, f + y);
+}
+
+/*! \brief A power with a real exponent
+ * \param[in] x A positive normal number
+ * \param[in] y The exponent
+ * \return x^y, as exp(y log(x))
+ */
+template <typename S>
+static inline S pow(S x, double y)
+{
+    return exp(y*log(x));
+}
+
 /*! \brief Error function and the exponential it uses
  * The rational approximations of the Cephes library: for |x| < 1
  * erf(x) = x T(x^2)/U(x^2), otherwise erf(x) = 1 - erfc(x) with

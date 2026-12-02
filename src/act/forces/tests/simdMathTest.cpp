@@ -139,6 +139,44 @@ TEST(SimdMathTest, Exp)
     EXPECT_LE(maxError(func, ref, -50, 5, true), 2);
 }
 
+TEST(SimdMathTest, Log)
+{
+    const auto func = [](SimdDouble x) { return simd::log(x); };
+    const auto ref  = [](double x) { return std::log(x); };
+    // Near one, where the result goes to zero, and over many decades
+    EXPECT_LE(maxError(func, ref, 0.5, 2, true), 2);
+    EXPECT_LE(maxError(func, ref, 1e-4, 1e4, true), 2);
+    // Over all decades of normal numbers, with the same arguments for both
+    double maxErr = 0;
+    for (int i = 0; i < 20000; i += simd::simdWidth)
+    {
+        double x[simd::simdWidth], y[simd::simdWidth];
+        for (size_t k = 0; k < simd::simdWidth; k++)
+        {
+            x[k] = std::exp(-700 + 1400.0*(i + k)/20000);
+        }
+        simd::store(y, simd::log(simd::load(x)));
+        for (size_t k = 0; k < simd::simdWidth; k++)
+        {
+            maxErr = largerError(maxErr, ulpDifference<double>(y[k], std::log(x[k])));
+        }
+    }
+    EXPECT_LE(maxErr, 2);
+}
+
+// Test: x^y as exp(y log(x)) has a relative error of up to about
+// 2 |y log(x)| units in the last place, from the error of the logarithm
+// times y and the rounding of the product, which is at most 18 here
+TEST(SimdMathTest, Pow)
+{
+    for (double y : { 0.07, 0.39, 3.5, 6.0 })
+    {
+        const auto func = [y](SimdDouble x) { return simd::pow(x, y); };
+        const auto ref  = [y](double x) { return std::pow(x, y); };
+        EXPECT_LE(maxError(func, ref, 0.05, 20, true), 2 + 2*std::abs(y)*std::log(20.0)) << "exponent " << y;
+    }
+}
+
 TEST(SimdMathTest, ExpLimits)
 {
     double x[simd::simdWidth], y[simd::simdWidth];
@@ -281,6 +319,25 @@ TEST(SimdMathFloatTest, Exp)
     const auto ref  = [](double x) { return std::exp(x); };
     EXPECT_LE(maxErrorFloat(func, ref, -87, 88.7, true), 2);
     EXPECT_LE(maxErrorFloat(func, ref, -50, 5, true), 2);
+}
+
+TEST(SimdMathFloatTest, Log)
+{
+    const auto func = [](SimdFloat x) { return simd::log(x); };
+    const auto ref  = [](double x) { return std::log(x); };
+    EXPECT_LE(maxErrorFloat(func, ref, 0.5, 2, true), 2);
+    EXPECT_LE(maxErrorFloat(func, ref, 1e-4, 1e4, true), 2);
+}
+
+// Test: as SimdMathTest.Pow in single precision
+TEST(SimdMathFloatTest, Pow)
+{
+    for (double y : { 0.07, 0.39, 3.5, 6.0 })
+    {
+        const auto func = [y](SimdFloat x) { return simd::pow(x, y); };
+        const auto ref  = [y](double x) { return std::pow(x, y); };
+        EXPECT_LE(maxErrorFloat(func, ref, 0.05, 20, true), 2 + 2*std::abs(y)*std::log(20.0)) << "exponent " << y;
+    }
 }
 
 TEST(SimdMathFloatTest, ExpLimits)
