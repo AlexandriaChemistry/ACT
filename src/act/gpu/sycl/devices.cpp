@@ -204,19 +204,15 @@ static std::string &chosenGpu()
  */
 static std::vector<const char *> visibleDeviceVariables()
 {
-    std::error_code error;
-    bool            nvidia = (std::filesystem::exists("/dev/nvidiactl", error) ||
-                              std::filesystem::exists("/dev/nvidia0", error));
-    bool            amd    = std::filesystem::exists("/dev/kfd", error);
-    if (nvidia && !amd)
+    switch (vendorOfNode())
     {
-        return { "CUDA_VISIBLE_DEVICES" };
+        case GpuVendor::Nvidia:
+            return { "CUDA_VISIBLE_DEVICES" };
+        case GpuVendor::Amd:
+            return { "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES" };
+        default:
+            return { "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES" };
     }
-    if (amd && !nvidia)
-    {
-        return { "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES" };
-    }
-    return { "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES" };
 }
 
 void selectGpuOfProcess()

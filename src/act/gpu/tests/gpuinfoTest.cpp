@@ -329,6 +329,28 @@ TEST(GpuNodeTest, AmdGpus)
     EXPECT_EQ(0, gpu::amdGpusOfNode(topology.string()));
 }
 
+// Test: The vendor of the GPUs of a node is that of the device files of its
+// driver, and not known with neither or with both
+TEST(GpuNodeTest, Vendor)
+{
+    namespace fs = std::filesystem;
+    const fs::path dev = fs::temp_directory_path() / ("act-dev-" + std::to_string(::getpid()));
+    fs::remove_all(dev);
+    fs::create_directories(dev);
+    EXPECT_EQ(gpu::GpuVendor::Unknown, gpu::vendorOfNode(dev.string()));
+    std::ofstream(dev / "kfd") << "\n";
+    EXPECT_EQ(gpu::GpuVendor::Amd, gpu::vendorOfNode(dev.string()));
+    std::ofstream(dev / "nvidia0") << "\n";
+    EXPECT_EQ(gpu::GpuVendor::Unknown, gpu::vendorOfNode(dev.string()));
+    fs::remove(dev / "kfd");
+    EXPECT_EQ(gpu::GpuVendor::Nvidia, gpu::vendorOfNode(dev.string()));
+    fs::remove(dev / "nvidia0");
+    std::ofstream(dev / "nvidiactl") << "\n";
+    EXPECT_EQ(gpu::GpuVendor::Nvidia, gpu::vendorOfNode(dev.string()));
+    fs::remove_all(dev);
+    EXPECT_EQ(gpu::GpuVendor::Unknown, gpu::vendorOfNode(dev.string()));
+}
+
 // Test: The message about the GPU memory uses the processes and GPUs of the
 // node that MPI found, once they are known
 TEST(GpuNodeTest, Layout)

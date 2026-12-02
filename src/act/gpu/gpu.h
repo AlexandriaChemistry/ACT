@@ -125,6 +125,26 @@ struct OutOfMemoryFacts
  */
 int amdGpusOfNode(const std::string &topology = "/sys/class/kfd/kfd/topology/nodes");
 
+//! The vendor of the GPUs of a node, see vendorOfNode
+enum class GpuVendor
+{
+    //! Not known: no device files of GPUs, or those of both vendors
+    Unknown,
+    //! NVIDIA, whose multi-process service takes a limited number of processes per GPU
+    Nvidia,
+    //! AMD
+    Amd
+};
+
+/*! \brief The vendor of the GPUs of this node, from the device files of the drivers
+ * Without starting a GPU or its runtime, so a process that will not use
+ * the GPU may ask: a node with nvidiactl or nvidia0 has NVIDIA GPUs, one
+ * with kfd has AMD GPUs.
+ * \param[in] dev The directory of the device files
+ * \return the vendor, Unknown for a node with neither or with both
+ */
+GpuVendor vendorOfNode(const std::string &dev = "/dev");
+
 /*! \brief Tell the processes and GPUs of this node, as the MPI processes found them
  * For the message of OutOfMemory, see outOfMemoryFacts, once MPI knows
  * which processes share a node, for instance with MPI_Comm_split_type.

@@ -242,7 +242,11 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
     // Whether the GPU trains the force field, as ForceComputer::gpuCharges
     // finds out later, from the first force field. The master reads it and
     // counts the GPUs without starting them, and tells the others.
-    int gpus = 0;
+    int       gpus = 0;
+    // What limits the middlemen on a GPU: the GPUs are taken to be like
+    // that of the master, which works in any case, so only its GPU is
+    // started here. With -nogpu_master the memory is not known.
+    GpuLimits limits;
     if (commRec_.isMaster() && ACT_GPU_SYCL && !GMX_DOUBLE && bch_.gpuResident() &&
         gach_.optimizer() != OptimizerAlg::MCMC && msghandler_.gpuAllowed() && !forcesOnProcessor())
     {
@@ -252,13 +256,26 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
         {
             // The GPUs that the processes use, on all nodes
             gpus = 1 + *std::max_element(gpuOfRank.begin(), gpuOfRank.end());
+            // AMD GPUs take any number of processes; NVIDIA GPUs with the
+            // multi-process service do not, and others are not known
+            limits.limitedProcesses = gpu::vendorOfNode() != gpu::GpuVendor::Amd;
+            limits.memory           = gpu::deviceMemory();
+            // For developers and tests, the memory of a GPU in MB
+            if (const char *mb = std::getenv("ACT_GPU_DEVICE_MEMORY"))
+            {
+                limits.memory = std::atof(mb)*1e6;
+            }
         }
     }
     MPI_Bcast(&gpus, 1, MPI_INT, 0, commRec_.comm_world());
+    int limited = limits.limitedProcesses ? 1 : 0;
+    MPI_Bcast(&limited, 1, MPI_INT, 0, commRec_.comm_world());
+    MPI_Bcast(&limits.memory, 1, MPI_DOUBLE, 0, commRec_.comm_world());
+    limits.limitedProcesses = limited != 0;
     // For the individuals that are handed out, not the elites, such that
     // no middleman is planned for a group that does not exist
     const size_t queued = queuedIndividuals(gach_.popSize(), gach_.nElites());
-    const auto plan = planLockstep(queued, commRec_.size(), gpus);
+    const auto plan = planLockstep(queued, commRec_.size(), gpus, limits);
     gach_.setLockstep(plan.lockstep);
     // The processes that work, spread over the GPUs, the same in all
     // processes since they all know the GPU of each
@@ -283,6 +300,20 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
             if (queued < static_cast<size_t>(gach_.popSize()))
             {
                 text += gmx::formatString("\nThe %zu individuals without the elites, which are not computed again.", queued);
+            }
+            if (plan.limit == GpuLimit::Memory)
+            {
+                text += gmx::formatString("\nThe memory of a GPU, %.1f GB, holds at most %zu middlem%s: each process needs about %.0f MB\n"
+                                          "for its context and gets at least as much for its molecules.",
+                                          limits.memory/1e9, plan.mostPerGpu, plan.mostPerGpu == 1 ? "an" : "en",
+                                          gpuContextBytes/1e6);
+            }
+            else if (plan.limit == GpuLimit::Processes)
+            {
+                text += gmx::formatString("\nAt most %zu middlemen per GPU, since %s.", plan.mostPerGpu,
+                                          limits.limitedProcesses ?
+                                          "a GPU may take a limited number of processes (48 with the NVIDIA multi-process service)" :
+                                          "the memory of the GPUs is not known");
             }
             if (gpus > 1)
             {

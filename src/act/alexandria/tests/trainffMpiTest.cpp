@@ -823,6 +823,42 @@ TEST_F(TrainFFMpiTest, LockstepAutoForcesGpu)
     trainfftest::barrier();
 }
 
+// Test: -lockstep 0 puts no more middlemen on a GPU than its memory holds,
+// here set to 1000 MB with ACT_GPU_DEVICE_MEMORY, which is one process of
+// 700 MB: one middleman per GPU instead of the two it aims for, with a
+// message, and the training runs on the GPU
+TEST_F(TrainFFMpiTest, LockstepAutoMemoryGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 2, "charge");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "0");
+    const auto all = trainfftest::runTrainFF(&fileManager(), "lockstep-memory-1", "alc-pol-wbh.xml",
+                                             "booze-inter", options);
+    setenv("ACT_GPU_DEVICE_MEMORY", "1000", 1);
+    const auto little = trainfftest::runTrainFF(&fileManager(), "lockstep-memory-2", "alc-pol-wbh.xml",
+                                                "booze-inter", options);
+    unsetenv("ACT_GPU_DEVICE_MEMORY");
+    EXPECT_EQ(0, all.status);
+    EXPECT_EQ(0, little.status);
+    if (gmx_node_rank() == 0)
+    {
+        const std::string message = "The memory of a GPU, 1.0 GB, holds at most 1 middleman:";
+        EXPECT_FALSE(logHas(all, "The memory of a GPU")) << "The memory of the GPU limited the middlemen";
+        EXPECT_TRUE(logHas(little, message)) << "The memory of the GPU did not limit the middlemen";
+        for (const auto *output : { &all, &little })
+        {
+            EXPECT_TRUE(logHas(*output, "-lockstep 0: with ")) << "-lockstep 0 planned no groups for the GPU";
+            EXPECT_TRUE(logHas(*output, "GPU resident relaxation")) << "The GPU did not train";
+            EXPECT_GT(output->finalChi2, 0);
+        }
+    }
+    trainfftest::barrier();
+}
+
 // Test: A group of individuals that does not fit into the GPU memory, here
 // set to 1 MB with ACT_GPU_MEMORY_BUDGET, is computed one individual at a
 // time, with the same result as all at once, see ForceComputer::setGpuMemoryBudget

@@ -29,6 +29,7 @@
 #include "act/alexandria/confighandler.h"
 #include "act/alexandria/mcmcmutator.h"
 #include "act/alexandria/percentmutator.h"
+#include "act/alexandria/queuebalance.h"
 #include "act/alexandria/sensitivity.h"
 #include "act/alexandria/staticindividualinfo.h"
 #include "act/basics/chargemodel.h"
@@ -154,7 +155,8 @@ ACTMiddleMan::ACTMiddleMan(MsgHandler                *msghandler,
         forceComp_.setGpuReplicas(gach->lockstep());
         // As many replicas as fit into the share of this process of the GPU
         // memory: a GPU is shared by the processes that work on it, each
-        // with a context of about 350 MB, and 10% is kept free. The
+        // with a context of about 350 MB, and 10% is kept free, as
+        // -lockstep 0 counts when it plans the middlemen, see middlemenOnGpu. The
         // idle processes, see CommunicationRecord::init, use no GPU. Only
         // the middlemen get here, so nothing is communicated.
         const double memory = gpu::deviceMemory();
@@ -164,8 +166,7 @@ ACTMiddleMan::ACTMiddleMan(MsgHandler                *msghandler,
             // counted them, or else all, see CommunicationRecord::gpuSharing
             const auto   cr      = sii->commRec();
             const int    sharing = cr->gpuSharing() > 0 ? cr->gpuSharing() : cr->size();
-            const double context = 350e6;
-            double       budget  = std::max(0.0, 0.9*memory/sharing - context);
+            double       budget  = std::max(0.0, gpuMemoryFraction*memory/sharing - gpuContextBytes);
             // For developers and tests, the budget in MB
             if (const char *mb = std::getenv("ACT_GPU_MEMORY_BUDGET"))
             {
