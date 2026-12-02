@@ -68,10 +68,10 @@
   </CustomNonbondedForce>
   <NonbondedForce coulomb14scale="1" lj14scale="1">
     <UseAttributeFromResidue name="charge"/>
-    <Atom type="h_1" sigma="0.2672696154421" epsilon="0.25"/>
-    <Atom type="h_2" sigma="0.2672696154421" epsilon="0.25"/>
-    <Atom type="o3_1" sigma="0.3563594872561" epsilon="0.75"/>
-    <Atom type="v3Ow_1" sigma="0" epsilon="0"/>
+    <Atom type="h_1" sigma="1" epsilon="0"/>
+    <Atom type="h_2" sigma="1" epsilon="0"/>
+    <Atom type="o3_1" sigma="1" epsilon="0"/>
+    <Atom type="v3Ow_1" sigma="1" epsilon="0"/>
   </NonbondedForce>
 </ForceField>
 ]]></String>

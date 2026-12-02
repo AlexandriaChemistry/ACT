@@ -1054,10 +1054,10 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
         }
     }
     
-    // This part is added to implement PME and LJPME, i.e. long-range interactions are approximated
-    // by point charge and 12-6 Lennard-Jones (unless LJ_SR is the real potential).
-    // For the different atomtypes it would be good to add optimized sigma and epsilon values
-    // in order to calculate the vdW contribution after the cutoff
+    // The NonbondedForce of OpenMM is always there. Without custom forces
+    // it computes Lennard-Jones and point charges. With custom forces it
+    // computes the reciprocal space part of PME, with point charges, and
+    // of LJPME only.
     auto ljPtr        = add_xml_child(parent, exml_names(xmlEntryOpenMM::NONBONDEDFORCE));
     add_xml_double(ljPtr, "coulomb14scale", 1.0); 
     add_xml_double(ljPtr, "lj14scale", 1.0); 
@@ -1099,113 +1099,31 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
             }
             add_xml_char(nbParamPtr, exml_names(xmlEntryOpenMM::TYPE_RES), type1.c_str());  
             
-            double scaleSigma = std::pow(2.0, -1.0/6.0);
-            double sigma = 0, epsilon = 0;
-            auto pnames = potentialToParameterName(fs.potential());
+            // The parameters of the potential, for the custom force or,
+            // for Lennard-Jones, for the NonbondedForce of OpenMM
             switch (fs.potential())
             {
             case Potential::WANG_BUCKINGHAM:
-                //! \todo: optimize values
-                sigma   = param[pnames[wbhSIGMA]].internalValue();
-                epsilon = param[pnames[wbhEPSILON]].internalValue();
-                for(size_t j = 0; j < param.size(); j++)
-                {
-                    if (Mutability::Dependent != param[pnames[j]].mutability())
-                    {
-                        add_xml_double(nbParamPtr, pnames[j], param[pnames[j]].internalValue());
-                    }
-                }
-                break;
             case Potential::GENERALIZED_BUCKINGHAM:
-                //! \todo: optimize values
-                sigma   = param[pnames[gbhRMIN]].internalValue()/std::pow(2,1.0/6.0);
-                epsilon = param[pnames[gbhEPSILON]].internalValue();
-                for(size_t j = 0; j < param.size(); j++)
-                {
-                    if (Mutability::Dependent != param[pnames[j]].mutability())
-                    {
-                        add_xml_double(nbParamPtr, pnames[j], param[pnames[j]].internalValue());
-                    }
-                }
-                break;
             case Potential::BUCKINGHAM:
-                //! \todo: optimize values
-                sigma   = 0.3;
-                epsilon = 0.5;
-                for(size_t j = 0; j < param.size(); j++)
-                {
-                    if (Mutability::Dependent != param[pnames[j]].mutability())
-                    {
-                        add_xml_double(nbParamPtr, pnames[j], param[pnames[j]].internalValue());
-                    }
-                }
-                break;
             case Potential::LJ14_7:
-                //! \todo: optimize values
-                sigma   = param[pnames[lj14_7SIGMA]].internalValue();
-                epsilon = param[pnames[lj14_7EPSILON]].internalValue();
-                for(size_t j = 0; j < param.size(); j++)
-                {
-                    if (Mutability::Dependent != param[pnames[j]].mutability())
-                    {
-                        add_xml_double(nbParamPtr, pnames[j], param[pnames[j]].internalValue());
-                    }
-                }
-                break;		
             case Potential::LJ8_6:
-                // The sigma of this potential is the position of its
-                // minimum, which scaleSigma converts
-                sigma   = param[pnames[lj8_6SIGMA]].internalValue();
-                epsilon = param[pnames[lj8_6EPSILON]].internalValue();
-                for(size_t j = 0; j < param.size(); j++)
-                {
-                    if (Mutability::Dependent != param[pnames[j]].mutability())
-                    {
-                        add_xml_double(nbParamPtr, pnames[j], param[pnames[j]].internalValue());
-                    }
-                }
-                break;
             case Potential::LJ12_6:
-                sigma   = param[pnames[lj12_6SIGMA]].internalValue();
-                epsilon = param[pnames[lj12_6EPSILON]].internalValue();
-                scaleSigma = 1.0;
-                for(size_t j = 0; j < param.size(); j++)
-                {
-                    if (Mutability::Dependent != param[pnames[j]].mutability())
-                    {
-                        add_xml_double(nbParamPtr, pnames[j], param[pnames[j]].internalValue());
-                    }
-                }
-                break;
             case Potential::LJ12_6_4:
-                sigma   = param[pnames[lj12_6_4SIGMA]].internalValue();
-                epsilon = param[pnames[lj12_6_4EPSILON]].internalValue();
-                scaleSigma = 1.0;
-                for(size_t j = 0; j < param.size(); j++)
-                {
-                    if (Mutability::Dependent != param[pnames[j]].mutability())
-                    {
-                        add_xml_double(nbParamPtr, pnames[j], param[pnames[j]].internalValue());
-                    }
-                }
-                break;
             case Potential::TT2b:
             case Potential::SLATER_ISA_TT:
-                //! \todo Get better values
-                sigma   = 0.3;
-                epsilon = 0.1;
-                scaleSigma = 1.0;
-                for(size_t j = 0; j < param.size(); j++)
-                {
-                    if (Mutability::Dependent != param[pnames[j]].mutability())
-                    {
-                        add_xml_double(nbParamPtr, pnames[j], param[pnames[j]].internalValue());
-                    }
-                }
                 break;
             default:
                 gmx_fatal(FARGS, "The Van der Waals potential %s is not supported for OpenMM\n",
                           potentialToString(fs.potential()).c_str());
+            }
+            auto pnames = potentialToParameterName(fs.potential());
+            for(size_t j = 0; j < param.size(); j++)
+            {
+                if (Mutability::Dependent != param[pnames[j]].mutability())
+                {
+                    add_xml_double(nbParamPtr, pnames[j], param[pnames[j]].internalValue());
+                }
             }
             if (nullptr != customNBPtr)
             {
@@ -1217,18 +1135,20 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
                 {
                     add_xml_double(qParamPtr, "zeta", aType->hasParameter(zetaName) ? aType->zeta() : 0.0);
                 }
-                // Normal Lennard Jones is always needed
+                // The NonbondedForce needs Lennard-Jones parameters for
+                // each particle type, but its direct space part is not
+                // used with custom forces, hence no Lennard-Jones here.
+                // With LJPME the reciprocal space part needs a dispersion
+                // coefficient for each particle. That depends on the
+                // cut-off for most potentials, and the python interface
+                // derives it from the energy expression of the Van der
+                // Waals force when a simulation starts, see
+                // https://github.com/AlexandriaChemistry/ACT/issues/1717
                 {
                     auto ljchild = add_xml_child(ljPtr, exml_names(xmlEntryOpenMM::ATOM_RES));
                     add_xml_char(ljchild, exml_names(xmlEntryOpenMM::TYPE_RES), type1.c_str());
-                    // Convert the sigma to get the correct position of the minimum (only if needed).
-                    std::vector<double> se_param = { sigma*scaleSigma, epsilon };
-                    const char *se_name[] = { "sigma", "epsilon" };
-                    
-                    for(size_t j = 0; j < se_param.size(); j++)
-                    {
-                        add_xml_double(ljchild, se_name[j], se_param[j]);
-                    }
+                    add_xml_double(ljchild, "sigma", 1.0);
+                    add_xml_double(ljchild, "epsilon", 0.0);
                 }
             }
         }  

@@ -63,10 +63,10 @@
   </CustomNonbondedForce>
   <NonbondedForce coulomb14scale="1" lj14scale="1">
     <UseAttributeFromResidue name="charge"/>
-    <Atom type="hw_1" sigma="0" epsilon="0"/>
-    <Atom type="hw_2" sigma="0" epsilon="0"/>
-    <Atom type="ow_1" sigma="0" epsilon="0"/>
-    <Atom type="ow_s_1" sigma="0" epsilon="0"/>
+    <Atom type="hw_1" sigma="1" epsilon="0"/>
+    <Atom type="hw_2" sigma="1" epsilon="0"/>
+    <Atom type="ow_1" sigma="1" epsilon="0"/>
+    <Atom type="ow_s_1" sigma="1" epsilon="0"/>
   </NonbondedForce>
   <CustomNonbondedForce bondCutoff="2" energy="(a2dexp-a1dexp)*exp(-bdexp*r); a1dexp=sqrt(a1dexp1*a1dexp2); a2dexp=sqrt(a2dexp1*a2dexp2); bdexp=0.5*(bdexp1+bdexp2)">
     <GlobalParameter name="pot-MACDANIEL_SCHMIDT" defaultValue="1"/>

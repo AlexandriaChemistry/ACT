@@ -109,12 +109,12 @@
   </CustomNonbondedForce>
   <NonbondedForce coulomb14scale="1" lj14scale="1">
     <UseAttributeFromResidue name="charge"/>
-    <Atom type="c2" sigma="0.1069078461768" epsilon="0.55"/>
-    <Atom type="c2_s" sigma="0" epsilon="0"/>
-    <Atom type="h" sigma="0.2049067051723" epsilon="0.265"/>
-    <Atom type="h_s" sigma="0" epsilon="0"/>
-    <Atom type="o2" sigma="0.1069078461768" epsilon="0.75"/>
-    <Atom type="o2_s" sigma="0" epsilon="0"/>
+    <Atom type="c2" sigma="1" epsilon="0"/>
+    <Atom type="c2_s" sigma="1" epsilon="0"/>
+    <Atom type="h" sigma="1" epsilon="0"/>
+    <Atom type="h_s" sigma="1" epsilon="0"/>
+    <Atom type="o2" sigma="1" epsilon="0"/>
+    <Atom type="o2_s" sigma="1" epsilon="0"/>
   </NonbondedForce>
   <DrudeForce>
     <Particle type1="c2_s" type2="c2" polarizability="0.00145" charge="-1.2" thole="0"/>

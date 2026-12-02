@@ -126,24 +126,24 @@
   </CustomNonbondedForce>
   <NonbondedForce coulomb14scale="1" lj14scale="1">
     <UseAttributeFromResidue name="charge"/>
-    <Atom type="Br-_1" sigma="0.4213469851496" epsilon="0.452035"/>
-    <Atom type="Br-_s_1" sigma="0" epsilon="0"/>
-    <Atom type="Cl-_1" sigma="0.4026176213981" epsilon="0.288439"/>
-    <Atom type="Cl-_s_1" sigma="0" epsilon="0"/>
-    <Atom type="Cs+_1" sigma="0.423314980418" epsilon="0.342742"/>
-    <Atom type="Cs+_s_1" sigma="0" epsilon="0"/>
-    <Atom type="F-_1" sigma="0.3477578601325" epsilon="0.0331175"/>
-    <Atom type="F-_s_1" sigma="0" epsilon="0"/>
-    <Atom type="I-_1" sigma="0.4420300897899" epsilon="0.890773"/>
-    <Atom type="I-_s_1" sigma="0" epsilon="0"/>
-    <Atom type="K+_1" sigma="0.371519019844" epsilon="0.310514"/>
-    <Atom type="K+_s_1" sigma="0" epsilon="0"/>
-    <Atom type="Li+_1" sigma="0.2710657348801" epsilon="0.0378535"/>
-    <Atom type="Li+_s_1" sigma="0" epsilon="0"/>
-    <Atom type="Na+_1" sigma="0.3052566458849" epsilon="0.100134"/>
-    <Atom type="Na+_s_1" sigma="0" epsilon="0"/>
-    <Atom type="Rb+_1" sigma="0.3989114827307" epsilon="0.388274"/>
-    <Atom type="Rb+_s_1" sigma="0" epsilon="0"/>
+    <Atom type="Br-_1" sigma="1" epsilon="0"/>
+    <Atom type="Br-_s_1" sigma="1" epsilon="0"/>
+    <Atom type="Cl-_1" sigma="1" epsilon="0"/>
+    <Atom type="Cl-_s_1" sigma="1" epsilon="0"/>
+    <Atom type="Cs+_1" sigma="1" epsilon="0"/>
+    <Atom type="Cs+_s_1" sigma="1" epsilon="0"/>
+    <Atom type="F-_1" sigma="1" epsilon="0"/>
+    <Atom type="F-_s_1" sigma="1" epsilon="0"/>
+    <Atom type="I-_1" sigma="1" epsilon="0"/>
+    <Atom type="I-_s_1" sigma="1" epsilon="0"/>
+    <Atom type="K+_1" sigma="1" epsilon="0"/>
+    <Atom type="K+_s_1" sigma="1" epsilon="0"/>
+    <Atom type="Li+_1" sigma="1" epsilon="0"/>
+    <Atom type="Li+_s_1" sigma="1" epsilon="0"/>
+    <Atom type="Na+_1" sigma="1" epsilon="0"/>
+    <Atom type="Na+_s_1" sigma="1" epsilon="0"/>
+    <Atom type="Rb+_1" sigma="1" epsilon="0"/>
+    <Atom type="Rb+_s_1" sigma="1" epsilon="0"/>
   </NonbondedForce>
   <DrudeForce>
     <Particle type1="Li+_s_1" type2="Li+_1" polarizability="2.9e-05" charge="-2.391" thole="0"/>
