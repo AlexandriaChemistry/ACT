@@ -545,6 +545,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | the molecules, instead of the GPU computing the forces on the  |
    |                         | atoms and their deviations.                                    |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_MEASURE      | train_ff -lockstep 0 plans the middlemen before the molecules  |
+   |                         | are read, with an estimate of their GPU memory instead of the  |
+   |                         | memory measured on the GPU of the master.                      |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_MULTIPOLES   | The dipoles and quadrupoles are computed on the processor.     |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |

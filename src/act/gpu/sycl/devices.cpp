@@ -390,9 +390,27 @@ std::string gpuOffReason()
     return offReason();
 }
 
+//! Whether the GPU is held, see holdGpu
+static bool &held()
+{
+    static bool hold = false;
+    return hold;
+}
+
+void holdGpu(bool hold)
+{
+    held() = hold;
+}
+
+bool gpuHeld()
+{
+    return held();
+}
+
 bool useGpu()
 {
-    return gpuInUse();
+    // Without starting the GPU while it is held
+    return !held() && gpuInUse();
 }
 
 double deviceMemory()
@@ -403,6 +421,11 @@ double deviceMemory()
 
 bool setUseGpu(bool use)
 {
+    if (held())
+    {
+        // Not started, and not to be started now
+        return false;
+    }
     bool before = gpuInUse();
     gpuInUse()  = use && !gpuOff() && gpuQueue() != nullptr;
     return before;

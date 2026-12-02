@@ -36,6 +36,7 @@
 #define MOLGEN_H
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -452,6 +453,11 @@ public:
      * \param[in] targets   The Fitting Targets
      * \param[in] compR     Compound reader with charge information
      * \param[in] forceComp Force Computer
+     * \param[in] masterRead Called by every process when the master has made
+     *                       its molecules and before they are sent to the
+     *                       others, may be empty. It may set the roles of the
+     *                       processes, see CommunicationRecord::init; a
+     *                       process that is idle after it returns 0.
      * \return number of molecules read and processed correctly
      */
     size_t Read(MsgHandler                          *msghandler,
@@ -460,7 +466,8 @@ public:
                 const MolSelect                     &gms,
                 const std::map<eRMS, FittingTarget> &targets,
                 CompoundReader                      *compR,
-                const ForceComputer                 *forceComp);
+                const ForceComputer                 *forceComp,
+                const std::function<void()>         &masterRead = {});
 
 };
 

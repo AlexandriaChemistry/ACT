@@ -45,6 +45,7 @@
 #include "act/alexandria/acminitializer.h"
 #include "act/alexandria/confighandler.h"
 #include "act/alexandria/molgen.h"
+#include "act/alexandria/queuebalance.h"
 #include "act/alexandria/sensitivity.h"
 #include "act/alexandria/staticindividualinfo.h"
 #include "act/alexandria/train_progress.h"
@@ -111,6 +112,18 @@ private:
 
     //! Pointer to ForceComputer
     ForceComputer           *forceComp_    = nullptr;
+    //! The file options, for finishLayout
+    std::vector<t_filenm>    filenames_;
+    //! The node of each process, see placeRanks
+    std::vector<int>         nodeOfRank_;
+    //! The GPU of each process, numbered from 0 over all nodes
+    std::vector<int>         gpuOfRank_;
+    //! The GPUs that train with -lockstep 0, see countGpus
+    int                      gpus_           = 0;
+    //! What is known about these GPUs and the memory of the molecules on them
+    GpuLimits                gpuLimits_;
+    //! Whether the processes get their tasks in layoutAfterRead
+    bool                     layoutDeferred_ = false;
     //! Pointer to ACMFitnessComputer since it will be initialized later
     ACMFitnessComputer      *fitComp_      = nullptr;
     //! Storing the mutator used
@@ -182,17 +195,39 @@ public:
      */
     bool forcesOnProcessor();
 
+    /*! \brief Count the GPUs that train, for -lockstep 0
+     * The master finds out whether the GPU trains the force field, and
+     * what is known about the GPUs, see GpuLimits, and tells the others.
+     * It also decides whether the processes get their tasks after the
+     * molecules were read, see layoutAfterRead. Called by all processes.
+     * \param[in] filenames The file options, for the force field
+     */
+    void countGpus(const std::vector<t_filenm> &filenames);
+
     /*! \brief Choose -lockstep and the number of processes, for -lockstep 0
-     * See planLockstep. Called by all processes before the roles of the
-     * processes are set, see CommunicationRecord::init.
-     * \param[in]  filenames The file options, for the force field
-     * \param[in]  gpuOfRank The GPU of each process, numbered from 0
+     * See planLockstep. Called by all processes, after countGpus and before
+     * the roles of the processes are set, see CommunicationRecord::init.
      * \param[out] working   Whether each process works, see spreadOverGpus
      * \return the number of processes that work, 0 if all
      */
-    int chooseLockstep(const std::vector<t_filenm> &filenames,
-                       const std::vector<int>       &gpuOfRank,
-                       std::vector<char>            *working);
+    int chooseLockstep(std::vector<char> *working);
+
+    /*! \brief Give the processes their tasks, see CommunicationRecord::init
+     * \param[in] working Whether each process works
+     * \param[in] nactive The number of processes that work, 0 if all
+     */
+    void finishLayout(const std::vector<char> &working, int nactive);
+
+    /*! \brief Give the processes their tasks when the master has read the molecules
+     * With -lockstep 0 on GPUs, the master measures the GPU memory that
+     * the molecules of the training set take, see
+     * ForceComputer::measureGpuMemory, such that the middlemen are planned
+     * for what fits, see planLockstep. Until then the other processes
+     * prepare as middlemen without starting their GPU, which the working
+     * ones do here. Called by all processes from MolGen::Read; does
+     * nothing if the tasks were given in optionsFinished.
+     */
+    void layoutAfterRead();
 
     //! \return the message handler
     MsgHandler *msgHandler() { return &msghandler_; }

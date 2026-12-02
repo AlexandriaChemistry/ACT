@@ -242,6 +242,15 @@ public:
      */
     static bool compactCheck();
 
+    /*! \brief Whether the GPU is to compute the dipoles and quadrupoles
+     * If they are targets with a weight and the ESP is not, which needs the
+     * charges on the processor anyway, see ForceComputer::setGpuMultipoles.
+     * The molecules then take more GPU memory.
+     * \param[in] sii The information with the targets of the training set
+     * \return whether it is
+     */
+    static bool gpuMultipolesWanted(StaticIndividualInfo *sii);
+
     /*! \brief Whether the charge properties of the molecules are needed
      * They are needed for the targets of the ESP and the multipoles that
      * have a weight, if the molecules of the dataset have data for them. A

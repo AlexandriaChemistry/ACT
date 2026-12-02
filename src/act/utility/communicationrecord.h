@@ -136,6 +136,8 @@ private:
     int               nidle_                 = 0;
     //! Check whether init has been called
     bool              initCalled_            = false;
+    //! Whether the processes prepare as middlemen until init is called, see setProvisionalMiddleman
+    bool              provisional_           = false;
     //! Check whether done has been called
     bool              doneCalled_            = false;
     //! Pointer to MsgHandler object
@@ -211,6 +213,26 @@ public:
      * \return Outcome of the initiation.
      */
     CommunicationStatus init(int nmiddleman, int nactive = 0, int active = -1);
+
+    /*! \brief Let the processes other than the master prepare as middlemen, before init
+     * For train_ff -lockstep 0 on GPUs, where the tasks of the processes
+     * are known only when the master has read the molecules: until then
+     * each process reads the force field itself, as a middleman without
+     * helpers does, and all processes may communicate. init gives each
+     * process its task after all. Called by all processes.
+     */
+    void setProvisionalMiddleman()
+    {
+        if (!initCalled_)
+        {
+            provisional_ = true;
+            if (rank_ != 0)
+            {
+                nt_       = NodeType::MiddleMan;
+                superior_ = 0;
+            }
+        }
+    }
 
     /*! \brief Set the number of processes that work on the GPU of this process
      * For the share of the GPU memory of each, see ACTMiddleMan.

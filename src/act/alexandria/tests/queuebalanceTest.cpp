@@ -34,6 +34,7 @@
 #include <array>
 #include <cstddef>
 #include <gtest/gtest.h>
+#include <limits>
 #include <vector>
 
 #include "act/alexandria/queuebalance.h"
@@ -285,6 +286,114 @@ TEST(LockstepPlanTest, GpuProcesses)
     EXPECT_EQ(4u, plan.rounds);
     EXPECT_EQ(GpuLimit::Memory, plan.limit);
     EXPECT_EQ(81u, plan.mostPerGpu);
+}
+
+// Test: The individuals that a process computes at once in its share of the
+// GPU memory, with 73 MB for the molecules and 43 MB for each further
+// individual, on a GPU of 11.7 GB: 9 processes get 1170 MB each, of which
+// 350 MB is for the context
+TEST(LockstepPlanTest, IndividualsInGpuMemory)
+{
+    const GpuLimits limits = { true, 11.7e9, 73e6, 43e6 };
+    EXPECT_EQ(18u, individualsInGpuMemory(limits, 8, 1));
+    EXPECT_EQ(15u, individualsInGpuMemory(limits, 9, 1));
+    // No room for the molecules next to the context
+    EXPECT_EQ(0u, individualsInGpuMemory(limits, 32, 1));
+    // The middlemen and the master are spread over the GPUs
+    EXPECT_EQ(18u, individualsInGpuMemory(limits, 17, 2));
+    // Further individuals that take no memory
+    EXPECT_EQ(std::numeric_limits<size_t>::max(), individualsInGpuMemory({ true, 11.7e9, 73e6, 0 }, 8, 1));
+}
+
+// Test: With the memory of the molecules measured, the middlemen and their
+// groups are those that compute the most individuals at once. On a GPU of
+// 11.7 GB with 73 MB for the molecules and 43 MB for each further
+// individual, 9 middlemen hold 15 each, 135 at once, where 8 hold 16 (128)
+// and 14, which the estimate without measurement allows, hold 7 (98)
+TEST(LockstepPlanTest, MeasuredMemory)
+{
+    auto plan = planLockstep(512, 64, 1, { true, 11.7e9, 73e6, 43e6 });
+    EXPECT_EQ(15u, plan.lockstep);
+    EXPECT_EQ(9u, plan.middlemen);
+    EXPECT_EQ(4u, plan.rounds);
+    EXPECT_EQ(54u, plan.idle);
+    EXPECT_EQ(0u, plan.better);
+    EXPECT_EQ(GpuLimit::Memory, plan.limit);
+    EXPECT_TRUE(plan.fits);
+    // Small molecules: 28 middlemen hold groups of 16, and 16 compute
+    // the 32 groups in as many rounds, two; the estimate allows 14
+    plan = planLockstep(512, 64, 1, { true, 11.7e9, 1e6, 0.5e6 });
+    EXPECT_EQ(16u, plan.lockstep);
+    EXPECT_EQ(16u, plan.middlemen);
+    EXPECT_EQ(2u, plan.rounds);
+    EXPECT_EQ(GpuLimit::Memory, plan.limit);
+    EXPECT_EQ(28u, plan.mostPerGpu);
+    // Any number of processes on a GPU of 64 GB: 52 middlemen hold groups of 16
+    plan = planLockstep(4096, 257, 1, { false, 64e9, 73e6, 43e6 });
+    EXPECT_EQ(16u, plan.lockstep);
+    EXPECT_EQ(52u, plan.middlemen);
+    EXPECT_EQ(5u, plan.rounds);
+    EXPECT_EQ(GpuLimit::Memory, plan.limit);
+    EXPECT_EQ(52u, plan.mostPerGpu);
+    // As measured on dardel with the memory of the GPU set to 3 GB: 54 MB
+    // and 47 MB for each further individual. Two middlemen with 11 each
+    // are more at once than one with 16 or three with 6
+    plan = planLockstep(62, 9, 1, { false, 3e9, 54e6, 47e6 });
+    EXPECT_EQ(11u, plan.lockstep);
+    EXPECT_EQ(2u, plan.middlemen);
+    EXPECT_EQ(3u, plan.rounds);
+    EXPECT_EQ(GpuLimit::Memory, plan.limit);
+    // The benchmarks of the manual are as before
+    plan = planLockstep(128, 129, 8, { false, 64e9, 73e6, 43e6 });
+    EXPECT_EQ(8u, plan.lockstep);
+    EXPECT_EQ(16u, plan.middlemen);
+    EXPECT_EQ(GpuLimit::None, plan.limit);
+    EXPECT_TRUE(plan.fits);
+    plan = planLockstep(128, 129, 4, { true, 96e9, 73e6, 43e6 });
+    EXPECT_EQ(16u, plan.lockstep);
+    EXPECT_EQ(8u, plan.middlemen);
+    EXPECT_EQ(GpuLimit::None, plan.limit);
+    // A small population still gets two middlemen per GPU
+    plan = planLockstep(12, 4, 1, { true, 11.7e9, 73e6, 43e6 });
+    EXPECT_EQ(6u, plan.lockstep);
+    EXPECT_EQ(2u, plan.middlemen);
+    EXPECT_EQ(GpuLimit::None, plan.limit);
+    // Too few processes: as many as hold their groups would do it in one round
+    plan = planLockstep(512, 5, 1, { true, 96e9, 73e6, 43e6 });
+    EXPECT_EQ(4u, plan.middlemen);
+    EXPECT_EQ(8u, plan.rounds);
+    EXPECT_EQ(33u, plan.better);
+    // The limit of the processes of a GPU holds with measured memory as well
+    plan = planLockstep(4096, 257, 1, { true, 96e9, 1e6, 0.5e6 });
+    EXPECT_EQ(37u, plan.middlemen);
+    EXPECT_EQ(7u, plan.rounds);
+    EXPECT_EQ(GpuLimit::Processes, plan.limit);
+    EXPECT_EQ(maxMiddlemenPerGpu, plan.mostPerGpu);
+}
+
+// Test: Molecules that take much memory get small groups, the most
+// individuals at once, and the plan tells if not even one individual fits
+TEST(LockstepPlanTest, MeasuredMemoryTooLarge)
+{
+    // 700 MB for each further individual: 18 middlemen with one each are
+    // more at once than 7 with two, or one with seven
+    auto plan = planLockstep(512, 64, 1, { true, 11.7e9, 200e6, 700e6 });
+    EXPECT_EQ(1u, plan.lockstep);
+    EXPECT_EQ(18u, plan.middlemen);
+    EXPECT_EQ(GpuLimit::Memory, plan.limit);
+    EXPECT_EQ(18u, plan.mostPerGpu);
+    EXPECT_TRUE(plan.fits);
+    // With few processes: 2 middlemen with 5 each are more than one with 7
+    plan = planLockstep(512, 3, 1, { true, 11.7e9, 200e6, 700e6 });
+    EXPECT_EQ(5u, plan.lockstep);
+    EXPECT_EQ(2u, plan.middlemen);
+    EXPECT_TRUE(plan.fits);
+    // Molecules of 6 GB do not fit next to the master
+    plan = planLockstep(512, 64, 1, { true, 11.7e9, 6e9, 1e9 });
+    EXPECT_EQ(1u, plan.lockstep);
+    EXPECT_EQ(1u, plan.middlemen);
+    EXPECT_FALSE(plan.fits);
+    EXPECT_EQ(GpuLimit::Memory, plan.limit);
 }
 
 // Test: Without GPU or with one process nothing is planned

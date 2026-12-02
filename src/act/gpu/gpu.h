@@ -277,6 +277,19 @@ void turnOffGpu(const std::string &reason = "with -nogpu");
 //! \return whether turnOffGpu was called
 bool gpuTurnedOff();
 
+/*! \brief Keep the GPU of this process unstarted for now
+ * While held, useGpu returns false and nothing starts the GPU, such that a
+ * process whose task is not known yet takes no place on the GPU and none
+ * of its memory, see train_ff -lockstep 0. Releasing does not start the
+ * GPU, the next call of useGpu does. Has no effect on a GPU that was
+ * started already.
+ * \param[in] hold Whether to hold the GPU, or to release it
+ */
+void holdGpu(bool hold);
+
+//! \return whether the GPU is held, see holdGpu
+bool gpuHeld();
+
 //! \return the reason given to turnOffGpu
 std::string gpuOffReason();
 
