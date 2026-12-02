@@ -2907,6 +2907,296 @@ TEST_F(PropertyDevComputerTest, GpuResidentFallsBackToProcessor)
     EXPECT_FALSE(residentNonPol.gpuCharges(&nonPolarizable));
 }
 
+/*! \brief Give a force field Slater charges
+ * The particles other than shells get a width, each type its own, since
+ * the cores of the polarizable force fields of the tests are point charges.
+ * In a molecule a shell has the row of its atom, see Topology, whatever
+ * the row of its particle type.
+ * \param[in] pd        The force field
+ * \param[in] atomRow   The row of the charges of the particles other than shells
+ * \param[in] shellRow  The row of the particle types of the shells
+ * \param[in] alternate Whether every second particle type other than a shell
+ *                      gets row 0 instead, a point charge whatever its width
+ * \return the widths of the particles other than shells
+ */
+static std::vector<ForceFieldParameter *> makeSlater(ForceField *pd, int atomRow, int shellRow,
+                                                     bool alternate = false)
+{
+    pd->setChargeDistribution(ChargeDistributionType::Slater);
+    std::vector<ForceFieldParameter *> widths;
+    double                             zeta  = 9;
+    size_t                             natom = 0;
+    for (auto &pt : *pd->particleTypes())
+    {
+        auto &type  = pt.second;
+        bool  shell = type.apType() == ActParticle::Shell;
+        int   row   = shell ? shellRow : ((alternate && natom++ % 2 == 1) ? 0 : atomRow);
+        type.removeOption("row");
+        type.setOption("row", std::to_string(row));
+        if (!shell && type.hasParameter(zetaName))
+        {
+            auto width = type.parameter(zetaName);
+            width->forceSetValue(zeta);
+            widths.push_back(width);
+            zeta += 1.3;
+        }
+    }
+    return widths;
+}
+
+// Test: The GPU can train a force field with Slater charges if they are
+// all of the first row or point charges, see ForceComputer::gpuTrainable
+TEST_F(PropertyDevComputerTest, GpuTrainableSlaterRows)
+{
+    ForceField pd;
+    readForceField(fileManager().getInputFilePath("forcefields/PG-pol-ions.xml"), &pd);
+    EXPECT_TRUE(ForceComputer::gpuTrainable(&pd));
+    EXPECT_FALSE(makeSlater(&pd, 1, 0).empty());
+    EXPECT_TRUE(ForceComputer::gpuTrainable(&pd));
+    // The molecules too: the GPU generates their charges, see FragmentHandler::sqeOnGpu
+    const auto sqeOnGpu = [this](ForceField *ff)
+    {
+        const ForceComputer forceComputer;
+        MsgHandler          msghandler;
+        const auto          mols = prepareMolecules(&msghandler, ff, &forceComputer, {},
+                                                    fileManager().getInputFilePath("molprop/ion-water.xml"));
+        return !mols.empty() && std::all_of(mols.begin(), mols.end(), [ff](const ACTMol &mol)
+                                            { return mol.fragmentHandler()->sqeOnGpu(ff); });
+    };
+    EXPECT_TRUE(sqeOnGpu(&pd));
+    makeSlater(&pd, 1, 0, true);
+    EXPECT_TRUE(sqeOnGpu(&pd));
+    makeSlater(&pd, 2, 0);
+    EXPECT_FALSE(sqeOnGpu(&pd));
+    makeSlater(&pd, 1, 0);
+    makeSlater(&pd, 1, 1);
+    EXPECT_TRUE(ForceComputer::gpuTrainable(&pd));
+    makeSlater(&pd, 2, 0);
+    EXPECT_FALSE(ForceComputer::gpuTrainable(&pd));
+    makeSlater(&pd, 1, 3);
+    EXPECT_FALSE(ForceComputer::gpuTrainable(&pd));
+    // The row of a second charge
+    makeSlater(&pd, 1, 1);
+    const auto type = pd.particleTypes()->begin();
+    type->second.removeOption(rowVSName);
+    type->second.setOption(rowVSName, "2");
+    EXPECT_FALSE(ForceComputer::gpuTrainable(&pd));
+    type->second.removeOption(rowVSName);
+    type->second.setOption(rowVSName, "1");
+    EXPECT_TRUE(ForceComputer::gpuTrainable(&pd));
+}
+
+// Test: With Slater charges of the first row the GPU computes the molecules
+// and gives the energies and the forces of the processor within single
+// precision. After the widths and the electronegativities changed the GPU
+// generates the charges, which are those of the processor, and the energies
+// and forces follow. With all charges of the first row, and with those of
+// every second particle type of row 0, which are point charges whatever
+// their width. With a charge of the second row the GPU does not compute the
+// molecules, and the processor does.
+TEST_F(PropertyDevComputerTest, SlaterFirstRowAsProcessorGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto mpFile     = fileManager().getInputFilePath("molprop/ion-water.xml");
+    const auto allCharges = [](const std::vector<ACTMol> &mols)
+    {
+        std::vector<double> q;
+        for (const auto &mol : mols)
+        {
+            for (const auto &a : mol.atomsConst())
+            {
+                q.push_back(a.charge());
+            }
+        }
+        return q;
+    };
+    const auto allForces = [](std::vector<ACTMol> *mols)
+    {
+        std::vector<double> f;
+        for (auto &mol : *mols)
+        {
+            const auto &tops = mol.fragmentHandler()->topologies();
+            for (size_t what = 0; what < 3; what++)
+            {
+                if ((what < 2 && what >= tops.size()) || (what == 2 && tops.size() < 2))
+                {
+                    continue;
+                }
+                const auto *cdata = mol.conformationData(what);
+                for (size_t c = 0; c < cdata->nconf(); c++)
+                {
+                    const auto fc = cdata->f(c);
+                    for (size_t i = 0; i < fc.size(); i++)
+                    {
+                        for (int m = 0; m < DIM; m++)
+                        {
+                            f.push_back(fc[i][m]);
+                        }
+                    }
+                }
+            }
+        }
+        return f;
+    };
+    for (bool alternate : { false, true })
+    {
+        SCOPED_TRACE(alternate ? "every second particle type of row 0" : "all of the first row");
+        ForceField pd;
+        readForceField(fileManager().getInputFilePath("forcefields/PG-pol-ions.xml"), &pd);
+        ASSERT_TRUE(pd.polarizable());
+        const auto widths = makeSlater(&pd, 1, 1, alternate);
+        ASSERT_FALSE(widths.empty());
+        ASSERT_EQ(Potential::COULOMB_SLATER, pd.potential(InteractionType::ELECTROSTATICS));
+        // The electronegativities, of which the charges follow
+        std::vector<ForceFieldParameter *> chis;
+        for (auto &param : *pd.findForces(InteractionType::ELECTRONEGATIVITYEQUALIZATION)->parametersNoRemoval())
+        {
+            for (auto &pp : param.second)
+            {
+                if (pp.first == "chi")
+                {
+                    chis.push_back(&pp.second);
+                }
+            }
+        }
+        ASSERT_FALSE(chis.empty());
+        // A tight tolerance, such that the shells end at the same positions
+        ForceComputer processor(1e-10, 100, pd.epsilonr());
+        ForceComputer resident(1e-10, 100, pd.epsilonr());
+        processor.setKeepShells(false);
+        resident.setKeepShells(false);
+        resident.setGpuResident(true);
+        resident.setGpuForces(true);
+        MsgHandler msghandler;
+        auto       molsGpu = prepareMolecules(&msghandler, &pd, &resident, {}, mpFile);
+        ASSERT_FALSE(molsGpu.empty());
+        ASSERT_TRUE(resident.prepareGpuResident(&pd, pointers(&molsGpu)))
+            << "The GPU cannot compute these molecules: " << resident.gpuResidentWhyNot();
+        EXPECT_TRUE(resident.gpuCharges(&pd));
+        // The molecules of the processor, which does not use the GPU for
+        // anything, see ProcessorOnly
+        std::vector<ACTMol> molsCpu;
+        {
+            const ProcessorOnly cpu;
+            molsCpu = prepareMolecules(&msghandler, &pd, &processor, {}, mpFile);
+        }
+        ASSERT_EQ(molsCpu.size(), molsGpu.size());
+        // The parameters as they are, and others
+        std::vector<double> qFirst;
+        for (double factor : { 1.0, 1.15 })
+        {
+            SCOPED_TRACE(gmx::formatString("widths times %g", factor));
+            if (factor != 1.0)
+            {
+                for (auto width : widths)
+                {
+                    width->forceSetValue(factor*width->value());
+                }
+                double shift = 0.3;
+                for (auto chi : chis)
+                {
+                    chi->forceSetValue(chi->value() + shift);
+                    shift = -shift;
+                }
+                fillAll(&pd, &molsCpu);
+                fillAll(&pd, &molsGpu);
+                // The processor generates the charges again, with the new widths
+                const ProcessorOnly cpu;
+                for (auto &mol : molsCpu)
+                {
+                    auto                   coords = mol.xOriginal();
+                    std::vector<gmx::RVec> forces(mol.atomsConst().size());
+                    mol.generateCharges(&msghandler, &pd, &processor, pd.chargeGenerationAlgorithm(),
+                                        &coords, &forces, true);
+                }
+            }
+            {
+                const ProcessorOnly cpu;
+                processor.computeRelaxedEnergies(&msghandler, &pd, pointers(&molsCpu), true, false, true);
+            }
+            resident.computeRelaxedEnergies(&msghandler, &pd, pointers(&molsGpu), true, false, true);
+            EXPECT_TRUE(msghandler.ok());
+            const auto eCpu = allEnergies(&molsCpu);
+            const auto eGpu = allEnergies(&molsGpu);
+            ASSERT_EQ(eCpu.size(), eGpu.size());
+            ASSERT_FALSE(eCpu.empty());
+            double worstE = 0;
+            for (size_t i = 0; i < eCpu.size(); i++)
+            {
+                // The energies are sums of terms of thousands of kJ/mol in
+                // single precision, which limits them to some hundredths
+                EXPECT_NEAR(eCpu[i], eGpu[i], 0.02 + 5e-5*std::abs(eCpu[i])) << "energy " << i;
+                worstE = std::max(worstE, std::abs(eCpu[i] - eGpu[i]));
+            }
+            const auto qCpu = allCharges(molsCpu);
+            const auto qGpu = allCharges(molsGpu);
+            ASSERT_EQ(qCpu.size(), qGpu.size());
+            double worstQ = 0, largestQ = 0;
+            for (size_t i = 0; i < qCpu.size(); i++)
+            {
+                EXPECT_NEAR(qCpu[i], qGpu[i], 1e-6) << "charge " << i;
+                worstQ   = std::max(worstQ, std::abs(qCpu[i] - qGpu[i]));
+                largestQ = std::max(largestQ, std::abs(qCpu[i]));
+            }
+            EXPECT_GT(largestQ, 0.1);
+            if (factor == 1.0)
+            {
+                qFirst = qCpu;
+            }
+            else
+            {
+                // The charges changed with the parameters
+                EXPECT_NE(qFirst, qCpu);
+            }
+            const auto fCpu = allForces(&molsCpu);
+            const auto fGpu = allForces(&molsGpu);
+            ASSERT_EQ(fCpu.size(), fGpu.size());
+            double worstF = 0, largestF = 0;
+            for (size_t i = 0; i < fCpu.size(); i++)
+            {
+                // As ResidentForcesAsProcessorGpu, with more room: between
+                // the cores and shells of the ions, with charges of up to
+                // 16 e, the terms are some 100000 kJ/mol nm, of which single
+                // precision leaves some hundredths
+                EXPECT_NEAR(fCpu[i], fGpu[i], 0.1 + 2e-4*std::abs(fCpu[i])) << "force " << i;
+                worstF   = std::max(worstF, std::abs(fCpu[i] - fGpu[i]));
+                largestF = std::max(largestF, std::abs(fCpu[i]));
+            }
+            EXPECT_GT(largestF, 1);
+            fprintf(stderr, "Slater charges on the GPU%s, widths times %g: largest difference "
+                    "of the energies %.2e kJ/mol, of the charges %.2e e, of the forces %.2e kJ/mol nm (largest force %.0f)\n",
+                    alternate ? ", every second type of row 0" : "", factor, worstE, worstQ, worstF, largestF);
+        }
+    }
+    // A charge of the second row
+    ForceField pd;
+    readForceField(fileManager().getInputFilePath("forcefields/PG-pol-ions.xml"), &pd);
+    ASSERT_FALSE(makeSlater(&pd, 2, 0).empty());
+    const ForceComputer processor;
+    ForceComputer       resident;
+    resident.setGpuResident(true);
+    MsgHandler msghandler;
+    auto       molsGpu = prepareMolecules(&msghandler, &pd, &resident, {}, mpFile);
+    auto       molsCpu = prepareMolecules(&msghandler, &pd, &processor, {}, mpFile);
+    EXPECT_FALSE(resident.prepareGpuResident(&pd, pointers(&molsGpu)));
+    EXPECT_NE(std::string::npos, resident.gpuResidentWhyNot().find("Slater charges beyond the first row"))
+        << resident.gpuResidentWhyNot();
+    std::vector<double> reference;
+    {
+        const ProcessorOnly cpu;
+        reference = computeAll(&processor, &pd, &molsCpu, true);
+    }
+    const auto energies = computeAll(&resident, &pd, &molsGpu, true);
+    ASSERT_EQ(reference.size(), energies.size());
+    for (size_t i = 0; i < reference.size(); i++)
+    {
+        EXPECT_NEAR(reference[i], energies[i], 0.02 + 5e-5*std::abs(reference[i])) << "energy " << i;
+    }
+}
+
 // Test: Several sets of parameters computed at once on the GPU, as replicas
 // of the molecules, give the same energies and charges as computing each set
 // by itself. The sets differ in the polarizabilities and in the

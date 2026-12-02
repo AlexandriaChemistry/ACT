@@ -56,6 +56,7 @@
 #include "act/forcefield/setrecipe.h"
 #include "act/gpu/pairrows.h"
 #include "gpu.h"
+#include "slater1s.h"
 #include "sycl/bondedkernels.h"
 #include "sycl/context.h"
 #include "sycl/pairkernels.h"
@@ -577,6 +578,8 @@ public:
     //! The charges and widths of all particles, four each
     double                         *charges_    = nullptr;
     uint64_t                        ncharge_    = 0;
+    //! The rows of the charge and the second charge of all particles, or nullptr, see setChargeRows
+    unsigned char                  *chargeRows_ = nullptr;
     //! The recipes of the rows of the tables, see createRowRecipes
     SetRecipe                      *recipes_       = nullptr;
     RowRecipe                      *rowRecipes_    = nullptr;
@@ -628,6 +631,7 @@ public:
     uint64_t                        nacmAtom_ = 0;
     uint64_t                        nacm_ = 0, nacmBond_ = 0, nacmFragment_ = 0;
     bool                            acmGaussian_ = false;
+    bool                            acmSlater_   = false;
     double                          acmCoulomb_ = 0, acmElectronVolt_ = 1;
     //! The list of each pair and each bonded interaction
     uint32_t                       *pairList_ = nullptr;
@@ -1349,6 +1353,7 @@ void generateAcmCharges(System *sys)
     auto     dB   = sys->blocks_;
     auto     dQ   = sys->charges_;
     bool     gauss = sys->acmGaussian_;
+    bool     slater = sys->acmSlater_;
     double   coul  = sys->acmCoulomb_;
     double   ev    = sys->acmElectronVolt_;
     auto    *queue = sys->queue_;
@@ -1443,7 +1448,8 @@ void generateAcmCharges(System *sys)
                 r2   += dx[d]*dx[d];
             }
             double r    = sycl::sqrt(r2);
-            double eTot = gauss ? coulombGG(r, value(pv[3*i+2]), value(pv[3*j+2])) : 1.0/r;
+            double eTot = gauss ? coulombGG(r, value(pv[3*i+2]), value(pv[3*j+2])) :
+                (slater ? slaterCoulomb<SyclMath>(r, value(pv[3*i+2]), value(pv[3*j+2])) : 1.0/r);
             J[idx]      = 0.5*((coul*eTot)/ev);
         }
         sycl::group_barrier(g);
@@ -1666,6 +1672,7 @@ void createAcm(System *sys, const AcmSystem &acm)
     sys->nacmBond_       = acm.nbond;
     sys->nacmFragment_   = acm.nfragment;
     sys->acmGaussian_    = acm.gaussian;
+    sys->acmSlater_      = acm.slater && !acm.gaussian;
     sys->acmCoulomb_     = acm.coulomb;
     sys->acmElectronVolt_ = acm.electronVolt;
     uint32_t natom = 0;
@@ -1790,17 +1797,6 @@ void downloadCharges(System *sys, double *charges)
     sys->queue_->memcpy(charges, sys->charges_, 4*sys->ncharge_*sizeof(double));
     sys->queue_->wait_and_throw();
 }
-
-//! The mathematical functions of SYCL, for the functions of combinationkernels.h
-struct SyclMath
-{
-    //! \return the square root of x
-    static double sqrt(double x) { return sycl::sqrt(x); }
-    //! \return x to the power y
-    static double pow(double x, double y) { return sycl::pow(x, y); }
-    //! \return the absolute value of x
-    static double abs(double x) { return sycl::fabs(x); }
-};
 
 void createRowRecipes(System *sys, const SetRecipe *recipes, size_t nset, const RowRecipe *rows, size_t nrow,
                       const double *factors, size_t nvalue, size_t nreplica)
@@ -2014,6 +2010,14 @@ static void computeRecipeRows(System *sys, double coulomb)
     sys->recipeValuesChanged_ = false;
 }
 
+void setChargeRows(System *sys, const unsigned char *rows)
+{
+    sys->release(sys->chargeRows_);
+    sys->chargeRows_ = sys->allocate<unsigned char>(2*sys->ncharge_);
+    sys->upload(sys->chargeRows_, rows, 2*sys->ncharge_);
+    sys->queue_->wait_and_throw();
+}
+
 void updateParameters(System *sys, const float *tables, const double *charges,
                       double coulomb, double epsilonr)
 {
@@ -2062,13 +2066,14 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     auto     dP  = sys->pairs_;
     auto     dPa = sys->params_;
     auto     dQ  = sys->charges_;
+    auto     dR  = sys->chargeRows_;
     queue->parallel_for(sycl::range<1>(nparam), [=](sycl::id<1> id)
     {
         uint64_t w = id[0];
         // The last list whose parameters start at or before w is that with
         // them, the lists without own parameters before it start there too
         const DeviceList &l = dL[findRange(dL, nl, w, &DeviceList::paramOffset)];
-        if (l.bonded || l.kernel != static_cast<uint32_t>(PairKernel::Coulomb))
+        if (l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)))
         {
             return;
         }
@@ -2078,13 +2083,25 @@ void updateParameters(System *sys, const float *tables, const double *charges,
         const double     *qi  = dQ + 4*(off + pe.i);
         const double     *qj  = dQ + 4*(off + pe.j);
         float            *p   = dPa + 8*w;
+        bool              slater = l.kernel == static_cast<uint32_t>(PairKernel::CoulombSlater);
         for (int a = 0; a < 2; a++)
         {
             for (int c = 0; c < 2; c++)
             {
                 int k     = 2*a + c;
                 p[k]      = static_cast<float>(coulomb*qi[a]*qj[c]/epsilonr);
-                p[4+k]    = static_cast<float>(combinedWidth(qi[2+a], qj[2+c]));
+                if (!slater)
+                {
+                    p[4+k] = static_cast<float>(combinedWidth(qi[2+a], qj[2+c]));
+                }
+            }
+            if (slater)
+            {
+                // The widths of both particles, zero for the point charges of row 0
+                bool si = !dR || dR[2*(off + pe.i) + a] != 0;
+                bool sj = !dR || dR[2*(off + pe.j) + a] != 0;
+                p[4+a] = si ? static_cast<float>(qi[2+a]) : 0.0f;
+                p[6+a] = sj ? static_cast<float>(qj[2+a]) : 0.0f;
             }
         }
     });

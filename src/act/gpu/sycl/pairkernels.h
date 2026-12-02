@@ -40,6 +40,7 @@
 
 #include "act/forces/ttdamping.h"
 #include "gpu.h"
+#include "slater1s.h"
 
 namespace alexandria
 {
@@ -55,6 +56,21 @@ constexpr double coordinateScaleNm = 72057594037927936.0;
 
 //! 1/sqrt(pi)
 constexpr float invSqrtPi = 0.564189583547756287f;
+
+//! The mathematical functions of SYCL, for the functions of combinationkernels.h and slater1s.h
+struct SyclMath
+{
+    //! \return the square root of x
+    static double sqrt(double x) { return sycl::sqrt(x); }
+    //! \return x to the power y
+    static double pow(double x, double y) { return sycl::pow(x, y); }
+    //! \return the absolute value of x
+    static double abs(double x) { return sycl::fabs(x); }
+    //! \return the exponential function of x
+    static float exp(float x) { return sycl::exp(x); }
+    //! \return the exponential function of x
+    static double exp(double x) { return sycl::exp(x); }
+};
 
 /*! \brief Scalar force divided by r of two Gaussian charges, without charges
  * As gaussianForceOverR in forces_simd.cpp in single precision: below
@@ -188,7 +204,7 @@ inline float pairInteraction(PairKernel kernel, const float *p, float rsq, float
     float fscal = 0;
     // An interaction without parameters, kept such that the lists keep their
     // length, see inactivePair; Coulomb has no such interactions
-    if (kernel != PairKernel::Coulomb && p[7] != 0)
+    if (!chargeKernel(kernel) && p[7] != 0)
     {
         return 0;
     }
@@ -204,6 +220,21 @@ inline float pairInteraction(PairKernel kernel, const float *p, float rsq, float
             if (p[k] != 0)
             {
                 e[0] += coulombTerm(p[k], p[4+k], rsq, rinv, &fscal);
+            }
+        }
+        return rsq > 0 ? fscal : 0.0f;
+    }
+    case PairKernel::CoulombSlater:
+    {
+        // The charge products in p[0..3], the widths of the two charges of
+        // the first particle in p[4..5] and of the second in p[6..7]
+        float rinv = rsq > 0 ? sycl::rsqrt(rsq) : 0.0f;
+        e[0] = slaterTerm<SyclMath>(p[0], p[4], p[6], rsq, rinv, &fscal);
+        for (int k = 1; k < 4; k++)
+        {
+            if (p[k] != 0)
+            {
+                e[0] += slaterTerm<SyclMath>(p[k], p[4+k/2], p[6+k%2], rsq, rinv, &fscal);
             }
         }
         return rsq > 0 ? fscal : 0.0f;

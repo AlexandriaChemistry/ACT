@@ -343,15 +343,27 @@ enum class PairKernel : uint32_t
     //! Quartic bond: length p[0], coefficients p[1..5] of the powers 0 to 4 of r minus the length
     QuarticBond,
     //! Generalized Buckingham: rmin p[0], epsilon p[1], gamma p[2], delta p[3]
-    GeneralizedBuckingham
+    GeneralizedBuckingham,
+    /*! Slater charges of the first row and point charges, with second
+     * charges: charge products p[0..3] as Coulomb, the widths of the charge
+     * and the second charge of the first particle p[4..5] and of the second
+     * particle p[6..7], zero for a point charge, see slater1s.h
+     */
+    CoulombSlater
 };
+
+//! \return whether the parameters of a potential follow from the charges of the particles, see updateParameters
+inline bool chargeKernel(PairKernel kernel)
+{
+    return PairKernel::Coulomb == kernel || PairKernel::CoulombSlater == kernel;
+}
 
 //! Number of energy terms of the pair potentials, at most
 constexpr int pairEnergyTerms = 3;
 
 /*! \brief A pair interaction with prepared parameters, see PairKernel
- * For the potentials other than Coulomb, a nonzero p[7] marks an
- * interaction without parameters, which has no energy and force.
+ * For the potentials other than Coulomb and CoulombSlater, a nonzero p[7]
+ * marks an interaction without parameters, which has no energy and force.
  */
 struct PairEntry
 {
@@ -654,7 +666,7 @@ struct InteractionList
     //! The bonded interactions, if bonded
     const BondedEntry *bonds;
     /*! \brief The row of each interaction in the parameter table of the list, see updateParameters
-     * Not used for Coulomb, of which the parameters follow from the charges.
+     * Not used for Coulomb and CoulombSlater, of which the parameters follow from the charges.
      * May be nullptr if the parameters are only given with the interactions.
      */
     const uint32_t    *index  = nullptr;
@@ -742,9 +754,9 @@ void updateShells(System *system, size_t block, const MovingShell *shells, size_
 /*! \brief Set the parameters of all interactions of a system, with one upload
  *
  * The parameters of each interaction are a row of the table of its list,
- * see InteractionList::index, except for Coulomb, of which they are
- * computed on the device from the charges and widths of the particles,
- * as gpuPairEntry does.
+ * see InteractionList::index, except for Coulomb and CoulombSlater, of
+ * which they are computed on the device from the charges and widths of the
+ * particles, as gpuPairEntry does, see also setChargeRows.
  * \param[in] sys      The system
  * \param[in] tables   The rows of 8 parameters of the tables of all lists
  *                     of all blocks, in the order of createSystem
@@ -756,6 +768,17 @@ void updateShells(System *system, size_t block, const MovingShell *shells, size_
  */
 void updateParameters(System *sys, const float *tables, const double *charges,
                       double coulomb, double epsilonr);
+
+/*! \brief Which charges of the particles are Slater charges, for PairKernel::CoulombSlater
+ * A charge with row 0 is a point charge whatever its width, as in
+ * Coulomb_SS, and the device has the first row only. Without this call
+ * every charge with a width is a Slater charge.
+ * \param[in] sys  The system
+ * \param[in] rows For all particles of all blocks in order, as the charges
+ *                 of updateParameters: the row of the charge and that of
+ *                 the second charge, 2 per particle, each 0 or 1
+ */
+void setChargeRows(System *sys, const unsigned char *rows);
 
 /*! \brief How the device makes a row of a parameter table from the parameters of a recipe
  * See createRowRecipes and SetRecipe in act/forcefield/parameterrecipes.h.
@@ -966,8 +989,10 @@ struct AcmSystem
     size_t             nvalue;
     //! For each particle of each molecule which charges are equal, see apply_symmetrized_charges
     const int32_t     *symmetry;
-    //! Gaussian charges, otherwise point charges
+    //! Gaussian charges, otherwise Slater charges if slater, or point charges
     bool               gaussian;
+    //! Slater charges of the first row, a particle without width in the values is a point charge
+    bool               slater = false;
     //! The Coulomb constant ONE_4PI_EPS0 and the electron volt ELECTRONVOLT, as in QgenAcm::calcJ
     double             coulomb;
     double             electronVolt;

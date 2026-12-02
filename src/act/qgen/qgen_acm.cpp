@@ -736,11 +736,16 @@ bool QgenAcm::sqeOnGpu(const ForceField *pd, const std::vector<Bond> &bonds) con
     {
         return true;
     }
+    // The GPU has Slater charges of the first row only, see slater1s.h;
+    // those of row 0 are point charges, as in calcJ
+    bool qgpu = (ChargeDistributionType_ == ChargeDistributionType::Gaussian ||
+                 ChargeDistributionType_ == ChargeDistributionType::Point ||
+                 (ChargeDistributionType_ == ChargeDistributionType::Slater &&
+                  std::all_of(nonFixed_.begin(), nonFixed_.end(),
+                              [this](int i) { return row_[i] <= 1; })));
     return (eQgen::OK == eQGEN_ &&
             pd->interactionPresent(InteractionType::BONDCORRECTIONS) &&
-            pd->chargeGenerationAlgorithm() == ChargeGenerationAlgorithm::SQE &&
-            (ChargeDistributionType_ == ChargeDistributionType::Gaussian ||
-             ChargeDistributionType_ == ChargeDistributionType::Point) &&
+            pd->chargeGenerationAlgorithm() == ChargeGenerationAlgorithm::SQE && qgpu &&
             (bcc_.empty() || bcc_.size() == bonds.size()));
 }
 

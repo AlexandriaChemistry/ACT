@@ -81,6 +81,7 @@ bool gpuPairKernel(Potential mypot, gpu::PairKernel *kernel)
     {
     case Potential::COULOMB_POINT:
     case Potential::COULOMB_GAUSSIAN: *kernel = gpu::PairKernel::Coulomb; return true;
+    case Potential::COULOMB_SLATER:   *kernel = gpu::PairKernel::CoulombSlater; return true;
     case Potential::POLARIZATION:     *kernel = gpu::PairKernel::Polarization; return true;
     case Potential::LJ12_6:           *kernel = gpu::PairKernel::LJ12_6; return true;
     case Potential::LJ14_7:           *kernel = gpu::PairKernel::LJ14_7; return true;
@@ -102,6 +103,16 @@ bool gpuPairKernel(Potential mypot, gpu::PairKernel *kernel)
     case Potential::HUA_BONDS:        *kernel = gpu::PairKernel::HuaBond; return true;
     default:                          return false;
     }
+}
+
+bool gpuChargeRows(Potential mypot, const std::vector<ActAtom> &atoms)
+{
+    if (Potential::COULOMB_SLATER != mypot)
+    {
+        return true;
+    }
+    return std::all_of(atoms.begin(), atoms.end(),
+                       [](const ActAtom &a) { return a.row() <= 1 && a.rowVS() <= 1; });
 }
 
 /*! \brief The interaction of a pair for the GPU, see gpuPairEntry
@@ -136,6 +147,29 @@ static bool gpuPairEntryT(gpu::PairKernel             kernel,
                 pe->p[k]    = static_cast<float>(ONE_4PI_EPS0*qi[a]*qj[c]/epsilonr);
                 pe->p[4+k]  = static_cast<float>(combinedWidth(zi[a], zj[c]));
             }
+        }
+        return true;
+    }
+    case gpu::PairKernel::CoulombSlater:
+    {
+        // The charge products as Coulomb, and the widths of the charges of
+        // both particles, see gpuChargeRows
+        const auto  &atomi = atoms[ind[0]];
+        const auto  &atomj = atoms[ind[1]];
+        const double qi[2] = { atomi.charge(), atomi.chargeVS() };
+        const double qj[2] = { atomj.charge(), atomj.chargeVS() };
+        const double zi[2] = { gpuSlaterWidth(atomi.row(), atomi.zeta()),
+                               gpuSlaterWidth(atomi.rowVS(), atomi.zetaVS()) };
+        const double zj[2] = { gpuSlaterWidth(atomj.row(), atomj.zeta()),
+                               gpuSlaterWidth(atomj.rowVS(), atomj.zetaVS()) };
+        for (int a = 0; a < 2; a++)
+        {
+            for (int c = 0; c < 2; c++)
+            {
+                pe->p[2*a+c] = static_cast<float>(ONE_4PI_EPS0*qi[a]*qj[c]/epsilonr);
+            }
+            pe->p[4+a] = static_cast<float>(zi[a]);
+            pe->p[6+a] = static_cast<float>(zj[a]);
         }
         return true;
     }
@@ -373,7 +407,7 @@ size_t setGpuMinimumWork(size_t work)
     return before;
 }
 
-bool GpuBatch::canCompute(Potential mypot)
+bool GpuBatch::canCompute(Potential mypot, const std::vector<ActAtom> &atoms)
 {
     // The GPU has kernels for more potentials, see gpuPairKernel, but each
     // potential of each molecule returns its own forces, which are copied
@@ -381,7 +415,8 @@ bool GpuBatch::canCompute(Potential mypot)
     // interactions, that takes longer than the processor needs to compute
     // the potentials, as measured for training with 94 compounds.
     return (gpu::useGpu() &&
-            (Potential::COULOMB_POINT == mypot || Potential::COULOMB_GAUSSIAN == mypot));
+            (Potential::COULOMB_POINT == mypot || Potential::COULOMB_GAUSSIAN == mypot ||
+             (Potential::COULOMB_SLATER == mypot && gpuChargeRows(mypot, atoms))));
 }
 
 void GpuBatch::clear()
@@ -399,7 +434,7 @@ void GpuBatch::addT(Potential                   mypot,
                     size_t                      nslot,
                     const Coordinate           *x)
 {
-    GMX_RELEASE_ASSERT(canCompute(mypot), "The GPU cannot compute this potential");
+    GMX_RELEASE_ASSERT(canCompute(mypot, atoms), "The GPU cannot compute this potential");
     if (ntask_ == tasks_.size())
     {
         tasks_.emplace_back();
@@ -496,7 +531,8 @@ static bool computeGpuT(Potential                   mypot,
                 bool                        forces)
 {
     gpu::PairKernel kernel;
-    if (!gpu::useGpu() || entries.size()*nslot < gpuMinimumWork() || !gpuPairKernel(mypot, &kernel))
+    if (!gpu::useGpu() || entries.size()*nslot < gpuMinimumWork() || !gpuPairKernel(mypot, &kernel) ||
+        !gpuChargeRows(mypot, atoms))
     {
         return false;
     }

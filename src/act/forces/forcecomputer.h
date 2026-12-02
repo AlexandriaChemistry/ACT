@@ -832,9 +832,10 @@ private:
     bool gpuCharges(const ForceField *pd) const;
 
     /*! \brief Whether the GPU can train a force field, as far as the force field goes
-     * A polarizable force field with SQE, bond corrections and Gaussian or
-     * point charges, see gpuCharges, which also needs the GPU, single
-     * precision and setGpuResident.
+     * A polarizable force field with SQE, bond corrections and Gaussian
+     * charges, point charges or Slater charges of the first row, see
+     * gpuCharges, which also needs the GPU, single precision and
+     * setGpuResident.
      * \param[in] pd The force field
      * \return whether it can
      */

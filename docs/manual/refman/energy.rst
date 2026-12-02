@@ -99,6 +99,39 @@ It should be noted that the  arbitrary  precision library significantly increase
 
 .. _CLN: https://www.ginac.de/CLN/
 
+.. index::
+   single: Slater charge; GPU
+   single: GPU; Slater charge
+
+On a GPU, Slater charges of the first row (:math:`n = m = 1`) and point charges are computed, in single precision.
+A charge is a point charge if it has no width or if the row of its particle type is 0.
+For the first row the part of Eqn. :eq:`hentschke` in square brackets, here :math:`r_{ij} J/q_iq_j` without the constant of Coulomb's law, is a difference of large numbers in two cases: for close widths, since it divides by the cube of :math:`\zeta_i - \zeta_j`, and at short distances, where it is one minus a number close to one, while the force is of third order in the distance.
+In single precision nothing would remain of it, therefore the GPU code uses three forms that take no such differences, with :math:`s = (\zeta_i + \zeta_j) r_{ij}`, :math:`\delta = (\zeta_i - \zeta_j)/(\zeta_i + \zeta_j)` and :math:`d = \delta s`:
+
+* For :math:`s < 2` the Taylor series
+
+  .. math:: \frac{r_{ij} J}{q_iq_j} = \sum_{n=1}^{18} s^n p_n(\delta^2), \qquad \frac{r_{ij}^2 F}{q_iq_j} = -\sum_{n=3}^{18} (n-1) s^n p_n(\delta^2)
+     :label: slater1s_series
+
+  in which the :math:`p_n` are polynomials, :math:`p_1 = (1-\delta^2)(5-\delta^2)/16`, :math:`p_3 = -(1-\delta^2)^3/96`, :math:`p_5 = (1-\delta^2)^4/1920`, and :math:`p_2 = p_4 = p_6 = 0`. It also gives the energy of two charges on top of each other.
+
+* Otherwise, for widths that differ less than a factor of two, and for equal widths,
+
+  .. math:: \frac{r_{ij} J}{q_iq_j} = 1 - e^{-s} \left[ k_0(d) \left(1 + c s + K s^2\right) + k_1(d) s^2 \left(\delta^2 (1 + c s) + L s\right) \right]
+     :label: slater1s_bessel
+
+  with :math:`c = (11 + 6\delta^2 - \delta^4)/16`, :math:`K = (1-\delta^2)(3+\delta^2)/16`, :math:`L = (1+\delta^2)(1 - 10\delta^2 + \delta^4)/16`, and :math:`k_n(d) = \sum_j d^{2j}/(2^j j! (2n+2j+1)!!)`, the modified spherical Bessel function of the first kind of order :math:`n` divided by :math:`d^n`, such that :math:`k_0(d) = \sinh(d)/d`. The division by the difference of the widths is in the :math:`k_n`, which are computed from their series for :math:`d < 2`.
+
+* Otherwise the terms of both charges, with :math:`\zeta_i > \zeta_j`, :math:`t = \zeta_j/\zeta_i` and :math:`\tau_k(y) = e^{-y} \sum_{j \ge k} y^j/j!`, of which the series is used for small :math:`y`:
+
+  .. math:: \frac{r_{ij} J}{q_iq_j} = \frac{t^4 (3 - t^2) \tau_2(2\zeta_i r_{ij}) + (1 - 3 t^2) \tau_2(2\zeta_j r_{ij}) + t^4 (5 - t^2) \zeta_i r_{ij} e^{-2\zeta_i r_{ij}} + (1 - 5 t^2) \zeta_j r_{ij} e^{-2\zeta_j r_{ij}}}{(1 - t^2)^3}
+     :label: slater1s_direct
+
+A Slater charge of the first row and a point charge have :math:`r_{ij} J/q_iq_j = \tau_2(y) + y e^{-y}/2` and :math:`r_{ij}^2 F/q_iq_j = \tau_3(y)` with :math:`y = 2 \zeta r_{ij}`.
+The forces of the second and third form follow in the same way.
+Compared to a calculation with 80 digits the relative error is below :math:`4 \times 10^{-7}` for the energy and below :math:`3 \times 10^{-6}` for the force, for all widths and distances.
+A force field with Slater charges of higher rows is computed on the processor.
+
 
 -------------------------------
 Long range Coulomb interactions
