@@ -70,6 +70,182 @@ static std::string coulombEnergy()
                              ONE_4PI_EPS0);
 }
 
+/*! \brief A polynomial for OpenMM
+ * \param[in] coeff The coefficients, that of the lowest power first
+ * \param[in] var   The name of the variable
+ * \return the polynomial in the form of Horner, without parentheses around it
+ */
+static std::string hornerExpression(const std::vector<double> &coeff, const std::string &var)
+{
+    std::string out;
+    for (auto c = coeff.rbegin(); c != coeff.rend(); ++c)
+    {
+        const auto number = gmx::formatString("%.17g", *c);
+        out = out.empty() ? number : number + "+" + var + "*(" + out + ")";
+    }
+    return out;
+}
+
+/*! \brief The series of tau3(y)/y^3 exp(y) for OpenMM
+ * tau3(y) = 1 - exp(-y) (1 + y + y^2/2) = exp(-y) sum_{k>=3} y^k/k!
+ * \param[in] var The name of y
+ * \return sum_{k>=3} y^(k-3)/k!, which has positive terms only
+ */
+static std::string slaterTauSeries(const std::string &var)
+{
+    std::vector<double> coeff;
+    double              factorial = 2;
+    for (int k = 3; k <= 18; k++)
+    {
+        factorial *= k;
+        coeff.push_back(1.0/factorial);
+    }
+    return hornerExpression(coeff, var);
+}
+
+/*! \brief The series of k_n(d) for OpenMM
+ * k_n(d) = sum_j d^2j/(2^j j! (2n+2j+1)!!) is the modified spherical
+ * Bessel function of the first kind of order n divided by d^n.
+ * \param[in] n   The order
+ * \param[in] var The name of d^2
+ * \return the series
+ */
+static std::string slaterBesselSeries(int n, const std::string &var)
+{
+    std::vector<double> coeff;
+    // 2^j j! and (2n+2j+1)!!
+    double              even = 1;
+    double              odd  = 1;
+    for (int q = 3; q <= 2*n+1; q += 2)
+    {
+        odd *= q;
+    }
+    for (int j = 0; j <= 10; j++)
+    {
+        if (j > 0)
+        {
+            even *= 2*j;
+            odd  *= 2*n + 2*j + 1;
+        }
+        coeff.push_back(1.0/(even*odd));
+    }
+    return hornerExpression(coeff, var);
+}
+
+/*! \brief The screening of the Coulomb interaction of 1s Slater charges and point charges for OpenMM
+ *
+ * The definition of screen in the Coulomb energy, see coulombEnergy: the
+ * Coulomb integral of two charge distributions times their distance. A
+ * width zeta of zero is a point charge. The integrals of
+ * slater_integrals.cpp are differences of large numbers for close widths
+ * and at short distances, and OpenMM computes in single precision on
+ * most platforms. The three forms of act/gpu/slater1s.h are used
+ * therefore, see there and the reference manual:
+ * - s = (zi + zj) r < 2: a Taylor series in s, of which the coefficients
+ *   are polynomials in x = delta^2, delta = (zi - zj)/(zi + zj), times a
+ *   power of 1 - x,
+ * - otherwise, for widths that differ a factor of two or more: the terms
+ *   of both charges, with tau3(y) = 1 - exp(-y) (1 + y + y^2/2),
+ * - otherwise, also for equal widths: the form with the functions k_n(d),
+ *   d = delta s, which hold the division by the difference of the widths.
+ * OpenMM derives the force from the expression, and evaluates all forms
+ * for each pair. A form that is not used may not be finite, which the
+ * select function of OpenMM permits.
+ *
+ * Slater charges of the second row and beyond have no expression, the
+ * program that writes the OpenMM force field file has to refuse those.
+ * \return the definitions
+ */
+static std::string slaterScreening()
+{
+    // The polynomials q_n(x) of the terms s^n (1 - x)^4 q_n(x) of the
+    // Taylor series of the integral times the distance, n = 7 to 18, the
+    // lowest power of x first. The terms 1, 3 and 5 are below, the terms
+    // 2, 4 and 6 are zero.
+    const std::vector<std::vector<double>> taylor = {
+        { -1.0/16128.0, 1.0/80640.0 },
+        { 1.0/40320.0 },
+        { -1.0/165888.0, -1.0/414720.0, 1.0/5806080.0 },
+        { 1.0/907200.0, 1.0/907200.0 },
+        { -1.0/6082560.0, -1.0/3379200.0, -1.0/23654400.0, 1.0/638668800.0 },
+        { 1.0/47900160.0, 1.0/17107200.0, 1.0/47900160.0 },
+        { -1.0/431308800.0, -1.0/107827200.0, -1.0/167731200.0, -1.0/2264371200.0, 1.0/99632332800.0 },
+        { 1.0/4358914560.0, 1.0/807206400.0, 1.0/807206400.0, 1.0/4358914560.0 },
+        { -1.0/48771072000.0, -1.0/6967296000.0, -1.0/4877107200.0, -1.0/14631321600.0,
+          -1.0/321889075200.0, 1.0/20922789888000.0 },
+        { 1.0/597793996800.0, 1.0/67931136000.0, 1.0/35223552000.0, 1.0/67931136000.0, 1.0/597793996800.0 },
+        { -1.0/7959438950400.0, -1.0/736985088000.0, -1.0/294794035200.0, -1.0/397971947520.0,
+          -1.0/1945640632320.0, -1.0/63233320550400.0, 1.0/5690998849536000.0 },
+        { 1.0/114328101888000.0, 1.0/8794469376000.0, 1.0/2798240256000.0, 1.0/2798240256000.0,
+          1.0/8794469376000.0, 1.0/114328101888000.0 }
+    };
+    // q7 + s (q8 + s (q9 + ...))
+    std::string series;
+    for (auto q = taylor.rbegin(); q != taylor.rend(); ++q)
+    {
+        const auto poly = "(" + hornerExpression(*q, "x") + ")";
+        series    = series.empty() ? poly : poly + "+s*(" + series + ")";
+    }
+    const std::vector<std::string> definitions = {
+        "screen=select(zeta1*zeta2,scrss,select(zeta1+zeta2,scrsp,1))",
+        // A Slater charge and a point charge, yp = 2 zeta r
+        "scrsp=yp*(yp^2*tp+0.5*ep*(yp+1))",
+        "tp=select(step(1.5-yp),ep*(" + slaterTauSeries("yp") + "),(1-ep*(1+yp*(1+0.5*yp)))/yp^3)",
+        "ep=exp(-yp)",
+        "yp=2*(zeta1+zeta2)*r",
+        // Two Slater charges
+        "scrss=select(step(2-s),sser,select(step(0.5-t),sdir,sbes))",
+        // The Taylor series
+        "sser=s*(yy*(0.3125-0.0625*x)+s^2*(yy^3*(" + gmx::formatString("%.17g", -1.0/96.0) +
+        ")+s^2*yy^4*(" + gmx::formatString("%.17g", 1.0/1920.0) + "+s^2*(" + series + "))))",
+        // The terms of both charges, ya is larger than 8/3 here
+        "sdir=cA*(t3a+2*a^2*ea)+cB*(t3b+2*b^2*eb)+(a*ea*tq^2*(5-tq)+b*eb*(1-5*tq))*inv",
+        "t3a=1-ea*(1+ya*(1+0.5*ya))",
+        "t3b=select(step(1.5-yb),eb*yb^3*(" + slaterTauSeries("yb") + "),1-eb*(1+yb*(1+0.5*yb)))",
+        "cA=tq^2*(3-tq)*inv",
+        "cB=(1-3*tq)*inv",
+        "inv=1/(1-tq)^3",
+        "tq=t^2",
+        // The functions k_n(d) times exp(-s)
+        "sbes=1-(k0*a0+k1*a1)",
+        "k0=select(step(2-d),es*(" + slaterBesselSeries(0, "d2") + "),0.5*(eb-ea)/d)",
+        "k1=select(step(2-d),es*(" + slaterBesselSeries(1, "d2") + "),(0.5*(eb+ea)-0.5*(eb-ea)/d)/d2)",
+        "a0=1+s*(ca+s*kk)",
+        "a1=s^2*(x*(1+s*ca)+s*ll)",
+        "ca=(11+x*(6-x))/16",
+        "kk=(1-x)*(3+x)/16",
+        "ll=(1+x)*(1+x*(x-10))/16",
+        "es=exp(-s)",
+        "d2=d^2",
+        "d=dl*s",
+        // The two charges, zi the larger width
+        "ea=exp(-ya)",
+        "eb=exp(-yb)",
+        "ya=2*a",
+        "yb=2*b",
+        "a=zi*r",
+        "b=zj*r",
+        "yy=4*zi*zj/zs^2",
+        "x=dl^2",
+        "dl=(zi-zj)/zs",
+        "t=zj/zi",
+        "s=zs*r",
+        "zs=zi+zj",
+        "zi=max(zeta1,zeta2)",
+        "zj=min(zeta1,zeta2)"
+    };
+    std::string out;
+    for (const auto &def : definitions)
+    {
+        if (!out.empty())
+        {
+            out += "; ";
+        }
+        out += def;
+    }
+    return out;
+}
+
 std::map<Potential, PotentialProperties> potprops = {
     { Potential::NONE, { "", -1, { }, "0" } },
     { Potential::LJ12_6,
@@ -125,8 +301,9 @@ std::map<Potential, PotentialProperties> potprops = {
       { "COULOMB_GAUSSIAN", -1, {}, coulombEnergy(),
         "screen=select(zeta1*zeta2, erf((zeta1*zeta2*r)/sqrt((zeta1^2)+(zeta2^2))), select(zeta1+zeta2, select(zeta1, erf(zeta1*r), erf(zeta2*r)), 1))" } },
     { Potential::COULOMB_POINT, { "COULOMB_POINT", F_COUL_SR, {}, coulombEnergy(), "screen=1" } },
-    // No expression for OpenMM
-    { Potential::COULOMB_SLATER, { "COULOMB_SLATER", -1, {}, "0", "" } },
+    // Slater charges of the first row and point charges only, a width
+    // of zero is a point charge, see slaterScreening
+    { Potential::COULOMB_SLATER, { "COULOMB_SLATER", -1, {}, coulombEnergy(), slaterScreening() } },
     { Potential::HARMONIC_BONDS, { "HARMONIC_BONDS", F_BONDS, { "kb", "bondlength", "bondenergy" }, "0", "" } },
     // Constant beyond its maximum at (2*rmax+bondlength)/3, as the function
     // of ACT, such that the potential does not go to minus infinity

@@ -132,6 +132,15 @@ The forces of the second and third form follow in the same way.
 Compared to a calculation with 80 digits the relative error is below :math:`4 \times 10^{-7}` for the energy and below :math:`3 \times 10^{-6}` for the force, for all widths and distances.
 A force field with Slater charges of higher rows is computed on the processor.
 
+.. index::
+   single: Slater charge; OpenMM
+   single: OpenMM; Slater charge
+
+The same three forms make up the energy expression for Slater charges in an OpenMM force field file (Section :ref:`sec-openmm`), with 16 terms for the series of :math:`\tau_3` and 11 for those of the :math:`k_n`, such that the expression is as accurate in double precision as it is in single precision outside the Taylor series, which has a relative error of :math:`2 \times 10^{-9}` where it ends.
+OpenMM derives the force from the expression.
+Compared to a calculation with 60 digits the relative error of the energy in single precision is below :math:`3 \times 10^{-7}`, and that of the force below :math:`5 \times 10^{-7}` of the larger of the force and the energy divided by the distance.
+As on the GPU, Slater charges of higher rows are not supported there.
+
 
 -------------------------------
 Long range Coulomb interactions

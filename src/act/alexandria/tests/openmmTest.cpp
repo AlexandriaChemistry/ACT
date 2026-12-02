@@ -586,6 +586,38 @@ TEST_F(OpenMMXmlTest, WaterVsite3FD)
     testOpenMM("ACS-v3fds", "water.sdf", true);
 }
 
+// Test: Slater charges of the first row on the atoms, the shells and the
+// virtual site of hydrogen fluoride, with the expression for their
+// screening
+TEST_F(OpenMMXmlTest, HydrogenFluorideSlater)
+{
+    testOpenMM("ACS-ps", "hydrogen-fluoride.sdf", true);
+}
+
+// Test: The shell of helium has the row of its atom, the first, although
+// the particle type of the shell has row zero: its width is written
+TEST_F(OpenMMXmlTest, HeliumSlater)
+{
+    testOpenMM("ACS-ps", "helium#helium.pdb", true);
+}
+
+// Test: OpenMM has Slater charges of the first row only, hence water,
+// with an oxygen of the second row, cannot be written
+TEST(OpenMMXmlSlaterTest, SecondRowRefused)
+{
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Fatal);
+    auto          ff = getForceField("ACS-ps");
+    ForceComputer fcomp(1e-7, 25, 1.0);
+    std::vector<ACTMol> mps;
+    const auto dataName = gmx::test::TestFileManager::getInputFilePath("molecules/water.sdf");
+    initACTMol(&msghandler, dataName, ff, &fcomp, &mps);
+    ASSERT_TRUE(msghandler.ok());
+    gmx::test::TestFileManager tfm;
+    writeOpenMM(&msghandler, tfm.getTemporaryFilePath("xml"), ff, mps, 0.1, 1, true);
+    EXPECT_FALSE(msghandler.ok());
+}
+
 // Test: OpenMM has no four particle virtual sites, hence the amine of
 // methylamine cannot be written
 TEST(OpenMMXmlVsite4Test, Methylamine)
