@@ -429,12 +429,45 @@ has to be minimized with respect to :math:`C_i` independently for each set of co
 
 Another problem is, that the parameters :math:`C_i` that we need to compute the long-range dispersion interaction now depend on the cut-off, which means they should preferably not be computed beforehand. In summary, the :math:`C_i` should be derived numerically given the potential and combination rules at the start of a simulation.
 
-The ACT python interface to OpenMM does this for pairs of the same particle type, that is, without the minimization of Eqn. :eq:`dispintsum`. For each particle type it integrates the Van der Waals potential :math:`V_{ii}` of the force field, with its combination rules, numerically beyond the cut-off, and uses
+The ACT python interface to OpenMM does this as follows. In reciprocal space OpenMM computes, for all pairs of particles,
 
-.. math:: C_{ii} ~=~ -3\,rc^3 \int_{rc}^{\infty} r^2\, V_{ii}(r)\, {\rm d}r
+.. math:: V_{rec}(r_{ij}) ~=~ -\frac{C_iC_j}{r_{ij}^6}\left[1 - g(\beta r_{ij})\right], \qquad g(x) ~=~ e^{-x^2}\left(1 + x^2 + \frac{x^4}{2}\right)
+   :label: disprec
+
+where :math:`\beta` is the Ewald parameter :cite:p:`Essmann1995a`. For a pure dispersion interaction the remainder, :math:`-C_iC_j\,g(\beta r_{ij})/r_{ij}^6`, is short-ranged and is computed in direct space. That multiplication by :math:`g` cannot be applied to another potential, since its other terms, such as the repulsion, would be changed at short distances. Instead, the direct space part within the cut-off is the potential of the force field minus what reciprocal space gives the pair, as GROMACS does when the combination rules in direct and reciprocal space differ :cite:p:`Wennberg2013a`:
+
+.. math:: V_{dir}(r_{ij}) ~=~ V_{ij}(r_{ij}) + \frac{C_iC_j}{r_{ij}^6}\left[1 - g(\beta r_{ij})\right] + S_{ij} \qquad (r_{ij} < rc)
+   :label: dispdir
+
+such that a pair has the potential of the force field, with its combination rules, up to the cut-off, and Eqn. :eq:`disprec` beyond it. The excluded pairs get the second term as well, since reciprocal space includes them.
+
+The coefficient that a pair of particle types should have follows from the requirement that Eqn. :eq:`disprec` has the same integral over the volume beyond the cut-off as the potential,
+
+.. math:: C_{ij} ~=~ -\int_{rc}^{\infty} r^2\, V_{ij}(r)\, {\rm d}r \left/ \int_{rc}^{\infty} \frac{1 - g(\beta r)}{r^4}\, {\rm d}r \right.
    :label: dispnum
 
-which is the solution of Eqn. :eq:`dispint` for any potential and which contains all terms of the potential beyond the cut-off, for instance the repulsion and higher order dispersion. The coefficient of a pair of particles is the geometric mean :math:`\sqrt{C_{ii}C_{jj}}`. This is exact beyond the cut-off for potentials and combination rules that yield a geometric mean for the dispersion, and an approximation for others: for a potential that does not decay as :math:`r^{-6}`, such as the 14-7 potential, or for an arithmetic mean of :math:`\sigma`, the energy still depends somewhat on the cut-off. A potential that decays as :math:`r^{-3}` or more slowly cannot be integrated and cannot be used with LJ-PME.
+which the interface computes numerically for every pair of particle types when a simulation starts. The second integral is close to :math:`1/(3\,rc^3)`. This is the solution of Eqn. :eq:`dispint` for any potential and any combination rules, and it contains all terms of the potential beyond the cut-off, for instance the repulsion and higher order dispersion. Since reciprocal space can only use the product :math:`C_iC_j`, the :math:`C_i` are then found by minimizing
+
+.. math:: \varepsilon^2 ~=~ \sum_{i \le j} N_{ij} \left( C_iC_j - C_{ij} \right)^2
+   :label: dispfit
+
+where the sum is over the pairs of particle types and :math:`N_{ij}` is the number of pairs of particles of these types in the system. This is the minimization of Eqn. :eq:`dispintsum`, of which the integral is a constant times :math:`C_iC_j - C_{ij}`, starting from :math:`C_i = \sqrt{C_{ii}}`. For combination rules that yield a geometric mean for the dispersion the fit is exact, for others something remains. For a uniform density beyond the cut-off that remainder is an energy that depends on the volume :math:`V` of the box only,
+
+.. math:: V_{res} ~=~ \frac{4\pi}{V} \sum_{i \le j} N_{ij} \left( C_iC_j - C_{ij} \right) \int_{rc}^{\infty} \frac{1 - g(\beta r)}{r^4}\, {\rm d}r
+   :label: dispres
+
+which is added to the energy, such that the pressure has it as well.
+
+Using the whole potential in Eqn. :eq:`dispnum`, and not only its :math:`r^{-6}` term, is a choice. The other terms of a potential are not always short-ranged on the scale of the cut-off. The integral beyond the cut-off of the :math:`r^{-8}` repulsion of the 8-6 potential is :math:`0.45\,(\sigma/rc)^2` times that of its dispersion, which is 15% for :math:`\sigma` = 0.35 nm and a cut-off of 0.6 nm, where the :math:`r^{-12}` repulsion of Lennard-Jones has :math:`(\sigma/rc)^6/3`, about 1%. With the :math:`r^{-6}` term alone such terms would either be cut off, as OpenMM does for its own Lennard-Jones potential, or be in Eqn. :eq:`dispres` only. In tests with a box of water the energy then depends two to seven times more on the cut-off for the 8-6, Tang-Toennies and 14-7 potentials, the last of which has no :math:`r^{-6}` term at all, whereas it makes no difference for the Lennard-Jones, Wang-Buckingham and Buckingham potentials. The price is that the :math:`C_{ij}`, and with them the :math:`C_i`, depend on the cut-off and are no constants of the force field.
+
+At the cut-off the potential of a pair goes from that of the force field to Eqn. :eq:`disprec`. The two are not equal there, since :math:`C_iC_j` matches an integral, not the value at the cut-off. The constant
+
+.. math:: S_{ij} ~=~ -V_{ij}(rc) - \frac{C_iC_j}{rc^6}\left[1 - g(\beta\, rc)\right]
+   :label: dispshift
+
+in Eqn. :eq:`dispdir`, one for each pair of particle types, makes the energy continuous at the cut-off, as the potential shift of GROMACS and that of OpenMM for its own Lennard-Jones potential do. It does not change the forces. With a switching function the direct space part goes to zero at the cut-off by itself and :math:`S_{ij}` is zero.
+
+For a box of water with test parameters, the energy beyond the cut-off that this gives is within 0.5% of a sum over the periodic images for potentials and rules with a geometric mean for the dispersion, and within 1.5% for an 8-6 potential with an arithmetic mean of :math:`\sigma` and for the 14-7 potential, for cut-offs of 0.5 and 0.6 nm. Three things should be kept in mind. For a potential that does not decay as :math:`r^{-6}`, such as the 14-7 potential or the :math:`r^{-4}` term of the 12-6-4 potential, only the integral beyond the cut-off is correct, not the dependence on the distance. The sum of the :math:`S_{ij}` over the pairs within the cut-off is part of the energy; it is small for a cut-off of 1 nm, about 0.03 kJ/mol per molecule or less in these tests, but grows rapidly for shorter cut-offs. Finally, a potential that decays as :math:`r^{-3}` or more slowly cannot be integrated and cannot be used with LJ-PME.
 
 
 ----------------------------------------------
