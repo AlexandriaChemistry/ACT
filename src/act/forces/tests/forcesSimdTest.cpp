@@ -54,6 +54,7 @@
 #include "act/basics/coordinate.h"
 #include "act/basics/interactiontype.h"
 #include "act/coulombintegrals/gaussian_integrals.h"
+#include "act/coulombintegrals/slater_integrals.h"
 #include "act/forcefield/potential.h"
 #include "act/forces/conformationdata.h"
 #include "act/forces/forces_explicit_simd.h"
@@ -502,6 +503,109 @@ protected:
                     << potentialToString(mypot) << " conformation " << c << " energy term " << k
                     << " without forces";
             }
+        }
+    }
+
+    /*! \brief Give the atoms other rows, see ActAtom::row
+     * \param[in] rows The row of the charge of each atom
+     */
+    void setRows(const std::vector<int> &rows)
+    {
+        ASSERT_EQ(atoms_.size(), rows.size());
+        const auto original = atoms_;
+        atoms_.clear();
+        for (size_t k = 0; k < original.size(); k++)
+        {
+            const auto &o = original[k];
+            atoms_.emplace_back(o.name(), o.element(), o.ffType(), o.pType(), o.atomicNumber(),
+                                o.mass(), o.charge(), rows[k]);
+            atoms_.back().setZeta(o.zeta());
+            atoms_.back().setChargeVS(o.chargeVS(), o.zetaVS(), o.rowVS());
+        }
+    }
+
+    /*! \brief Compare COULOMB_SLATER on the GPU with the integrals in double precision for xMany_
+     * There is no explicit SIMD for Slater charges to compare with, see
+     * compareGpu, therefore the energies and forces are summed here from
+     * Coulomb_SS and DCoulomb_SS, as coulombSlaterOne does. Only call
+     * this if gpu::useGpu() returns true, in single precision.
+     * \param[in] entries  The interactions
+     * \param[in] epsilonr Relative dielectric constant
+     */
+    void compareGpuSlater(const TopologyEntryVector &entries, double epsilonr)
+    {
+        size_t              minWork = setGpuMinimumWork(0);
+        size_t              sf;
+        auto                x = manyArrays<float>(&sf);
+        std::vector<float>  ff(x.size(), 0);
+        std::vector<double> ef(explicitSimdEnergyTerms*sf, 0);
+        ASSERT_TRUE(computeGpu(Potential::COULOMB_SLATER, entries, atoms_, epsilonr, sf, sf,
+                               x.data(), ff.data(), ef.data(), true));
+        // Without forces only the energies are computed
+        std::vector<float>  fNone(x.size(), 0);
+        std::vector<double> eNone(explicitSimdEnergyTerms*sf, 0);
+        ASSERT_TRUE(computeGpu(Potential::COULOMB_SLATER, entries, atoms_, epsilonr, sf, sf,
+                               x.data(), fNone.data(), eNone.data(), false));
+        setGpuMinimumWork(minWork);
+        for (size_t c = 0; c < nMany_; c++)
+        {
+            // The coordinates as the GPU has them
+            std::vector<double> fd(DIM*atoms_.size(), 0.0);
+            double              ed = 0;
+            for (const auto &b : entries)
+            {
+                int         ai    = b->atomIndices()[0];
+                int         aj    = b->atomIndices()[1];
+                const auto &atomi = atoms_[ai];
+                const auto &atomj = atoms_[aj];
+                const double qi[2]   = { atomi.charge(), atomi.chargeVS() };
+                const double qj[2]   = { atomj.charge(), atomj.chargeVS() };
+                const double zi[2]   = { atomi.zeta(), atomi.zetaVS() };
+                const double zj[2]   = { atomj.zeta(), atomj.zetaVS() };
+                const int    rowi[2] = { atomi.row(), atomi.rowVS() };
+                const int    rowj[2] = { atomj.row(), atomj.rowVS() };
+                double dx[DIM], r2 = 0;
+                for (int m = 0; m < DIM; m++)
+                {
+                    dx[m] = fromCoordinate(x[(DIM*ai+m)*sf + c]) - fromCoordinate(x[(DIM*aj+m)*sf + c]);
+                    r2   += dx[m]*dx[m];
+                }
+                double r     = std::sqrt(r2);
+                double felec = 0;
+                for (int a = 0; a < 2; a++)
+                {
+                    for (int k = 0; k < 2; k++)
+                    {
+                        if (a + k > 0 && qi[a]*qj[k] == 0)
+                        {
+                            continue;
+                        }
+                        double qq = ONE_4PI_EPS0*qi[a]*qj[k]/epsilonr;
+                        ed    += qq*Coulomb_SS(r, rowi[a], rowj[k], zi[a], zj[k]);
+                        felec -= qq*DCoulomb_SS(r, rowi[a], rowj[k], zi[a], zj[k]);
+                    }
+                }
+                if (r > 0)
+                {
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        fd[DIM*ai+m] += felec*dx[m]/r;
+                        fd[DIM*aj+m] -= felec*dx[m]/r;
+                    }
+                }
+            }
+            double fmax = 0;
+            for (double f : fd)
+            {
+                fmax = std::max(fmax, std::abs(f));
+            }
+            for (size_t i = 0; i < DIM*atoms_.size(); i++)
+            {
+                EXPECT_NEAR(fd[i], ff[i*sf + c], 1e-4*(1 + fmax)) << "conformation " << c << " force " << i;
+                EXPECT_EQ(0, fNone[i*sf + c]) << "force " << i << " without forces";
+            }
+            EXPECT_NEAR(ed, ef[c], 2e-5*(1 + std::abs(ed))) << "conformation " << c;
+            EXPECT_NEAR(ed, eNone[c], 2e-5*(1 + std::abs(ed))) << "conformation " << c << " without forces";
         }
     }
 
@@ -1086,6 +1190,131 @@ TEST_F(ForcesSimdTest, CoulombGaussianOverlapGpu)
     }
     setWidths(pairs({ 12, 9 }));
     compareGpu(Potential::COULOMB_GAUSSIAN, makeEntries(pairs({ 12, 9 })), 1);
+}
+
+// Test: Slater charges of the first row on the GPU give the integrals of
+// the processor, for different, equal and close widths, with point charges
+// that have no width or row 0, and with a dielectric constant
+TEST_F(ForcesSimdTest, CoulombSlaterGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto inter = pairs({ 25, 20 });
+    setWidths(inter);
+    setRows({ 1, 1, 1, 1, 1, 1, 1 });
+    compareGpuSlater(makeEntries(inter), 1);
+    compareGpuSlater(makeEntries(inter), 2.5);
+    // Other widths: equal and close ones, wide and narrow ones and none
+    const std::vector<std::vector<double>> widths = {
+        { 12, 12, 12, 12, 12, 12, 12 },
+        { 20, 20.5, 19.6, 20, 21, 20.2, 20 },
+        { 6, 45, 0, 31, 9, 0, 14 }
+    };
+    for (const auto &w : widths)
+    {
+        for (size_t k = 0; k < atoms_.size(); k++)
+        {
+            atoms_[k].setZeta(w[k]);
+        }
+        compareGpuSlater(makeEntries(inter), 1);
+    }
+    // Point charges of row 0, whatever their width
+    setRows({ 1, 0, 1, 0, 0, 1, 1 });
+    compareGpuSlater(makeEntries(inter), 1);
+}
+
+// Test: Slater charges with second charges on the GPU, of the first row or point charges
+TEST_F(ForcesSimdTest, CoulombSlaterSecondChargesGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    const std::vector<double> qvs   = { -0.8, 0.6, 0.0, -0.4, -1.1, 0.9, 0.0 };
+    const std::vector<double> zvs   = { 8.0, 11.0, 0.0, 7.0, 9.0, 10.0, 0.0 };
+    const std::vector<int>    rowvs = { 1, 0, 1, 1, 0, 1, 1 };
+    const auto inter = pairs({ 25, 20 });
+    setWidths(inter);
+    setRows({ 1, 1, 0, 1, 1, 1, 1 });
+    for (size_t i = 0; i < atoms_.size(); i++)
+    {
+        atoms_[i].setChargeVS(qvs[i], zvs[i], rowvs[i]);
+    }
+    compareGpuSlater(makeEntries(inter), 1);
+}
+
+// Test: Slater charges on top of each other, as shells on their cores, and
+// nearly so, where the series of slater1s.h is used
+TEST_F(ForcesSimdTest, CoulombSlaterOverlapGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    for (size_t c = 0; c < nMany_; c++)
+    {
+        // The same position, or at up to 0.03 nm
+        auto &xc = xMany_[c];
+        xc[4]    = xc[0];
+        xc[4][XX] += 0.001*(c % 31);
+    }
+    const auto inter = pairs({ 25, 20 });
+    setWidths(inter);
+    setRows({ 1, 1, 1, 1, 1, 1, 1 });
+    compareGpuSlater(makeEntries(inter), 1);
+    // A Slater charge on a point charge
+    setRows({ 1, 1, 1, 1, 0, 1, 1 });
+    compareGpuSlater(makeEntries(inter), 1);
+}
+
+// Test: the GPU has Slater charges of the first row only, the others are
+// left to the processor
+TEST_F(ForcesSimdTest, CoulombSlaterRows)
+{
+    const auto inter   = pairs({ 25, 20 });
+    const auto entries = makeEntries(inter);
+    setWidths(inter);
+    // The rows of the atoms of this test go up to 3
+    EXPECT_FALSE(gpuChargeRows(Potential::COULOMB_SLATER, atoms_));
+    EXPECT_TRUE(gpuChargeRows(Potential::COULOMB_GAUSSIAN, atoms_));
+    EXPECT_FALSE(GpuBatch::canCompute(Potential::COULOMB_SLATER, atoms_));
+    size_t              minWork = setGpuMinimumWork(0);
+    size_t              sf;
+    auto                x = manyArrays<float>(&sf);
+    std::vector<float>  f(x.size(), 0);
+    std::vector<double> e(explicitSimdEnergyTerms*sf, 0);
+    EXPECT_FALSE(computeGpu(Potential::COULOMB_SLATER, entries, atoms_, 1, sf, sf, x.data(), f.data(), e.data(), true));
+    setRows({ 1, 0, 1, 1, 0, 1, 1 });
+    EXPECT_TRUE(gpuChargeRows(Potential::COULOMB_SLATER, atoms_));
+    EXPECT_EQ(gpu::useGpu(), GpuBatch::canCompute(Potential::COULOMB_SLATER, atoms_));
+    // A second charge of the second row
+    atoms_[3].setChargeVS(-0.4, 7.0, 2);
+    EXPECT_FALSE(gpuChargeRows(Potential::COULOMB_SLATER, atoms_));
+    setGpuMinimumWork(minWork);
+    // The widths of the GPU kernel: none for row 0
+    EXPECT_EQ(0, gpuSlaterWidth(0, 25));
+    EXPECT_EQ(25, gpuSlaterWidth(1, 25));
+    gpu::PairKernel kernel;
+    ASSERT_TRUE(gpuPairKernel(Potential::COULOMB_SLATER, &kernel));
+    EXPECT_EQ(gpu::PairKernel::CoulombSlater, kernel);
+    EXPECT_TRUE(gpu::chargeKernel(kernel));
+    EXPECT_TRUE(gpu::chargeKernel(gpu::PairKernel::Coulomb));
+    EXPECT_FALSE(gpu::chargeKernel(gpu::PairKernel::LJ12_6));
+    atoms_[3].setChargeVS(-0.4, 7.0, 0);
+    gpu::PairEntry pe;
+    ASSERT_TRUE(gpuPairEntry(kernel, *entries[0].operator->(), atoms_, 2, &pe));
+    const auto &ai = atoms_[entries[0]->atomIndices()[0]];
+    const auto &aj = atoms_[entries[0]->atomIndices()[1]];
+    EXPECT_FLOAT_EQ(ONE_4PI_EPS0*ai.charge()*aj.charge()/2, pe.p[0]);
+    EXPECT_FLOAT_EQ(ONE_4PI_EPS0*ai.charge()*aj.chargeVS()/2, pe.p[1]);
+    EXPECT_FLOAT_EQ(ONE_4PI_EPS0*ai.chargeVS()*aj.charge()/2, pe.p[2]);
+    EXPECT_FLOAT_EQ(ONE_4PI_EPS0*ai.chargeVS()*aj.chargeVS()/2, pe.p[3]);
+    EXPECT_FLOAT_EQ(gpuSlaterWidth(ai.row(), ai.zeta()), pe.p[4]);
+    EXPECT_FLOAT_EQ(gpuSlaterWidth(ai.rowVS(), ai.zetaVS()), pe.p[5]);
+    EXPECT_FLOAT_EQ(gpuSlaterWidth(aj.row(), aj.zeta()), pe.p[6]);
+    EXPECT_FLOAT_EQ(gpuSlaterWidth(aj.rowVS(), aj.zetaVS()), pe.p[7]);
 }
 
 TEST_F(ForcesSimdTest, CoulombSlater)

@@ -33,5 +33,6 @@ gmx_add_unit_test(
     ${testname}
     ${exename}
     gpuinfoTest.cpp
+    slater1sTest.cpp
     )
 target_link_libraries(${exename} actLib ${GMX_EXE_LINKER_FLAGS})

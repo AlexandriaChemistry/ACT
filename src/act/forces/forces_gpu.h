@@ -114,6 +114,27 @@ bool computeGpu(Potential                   mypot,
  */
 bool gpuPairKernel(Potential mypot, gpu::PairKernel *kernel);
 
+/*! \brief Whether the GPU has the charge distributions of the particles for a potential
+ * The GPU computes COULOMB_SLATER for Slater charges of the first row
+ * and point charges only, see gpu::PairKernel::CoulombSlater. A charge
+ * with row 0 is a point charge whatever its width, as in Coulomb_SS.
+ * \param[in] mypot The potential
+ * \param[in] atoms The particles
+ * \return false for COULOMB_SLATER if a charge or a second charge of a
+ *         particle has a row beyond the first
+ */
+bool gpuChargeRows(Potential mypot, const std::vector<ActAtom> &atoms);
+
+/*! \brief The width of a charge that the GPU uses for COULOMB_SLATER
+ * \param[in] row  The row of the charge
+ * \param[in] zeta Its width
+ * \return the width, zero for the point charge of row 0
+ */
+inline double gpuSlaterWidth(int row, double zeta)
+{
+    return row > 0 ? zeta : 0.0;
+}
+
 /*! \brief The parameters of a pair interaction for the GPU
  * As the prepare functions of the explicit SIMD kernels in
  * forces_explicit_simd.cpp, rounded to single precision.
@@ -187,9 +208,10 @@ class GpuBatch
 public:
     /*! \brief Whether the GPU can compute a potential
      * \param[in] mypot The potential
+     * \param[in] atoms The particles, see gpuChargeRows
      * \return true if it can, for Coulomb with a GPU in use
      */
-    static bool canCompute(Potential mypot);
+    static bool canCompute(Potential mypot, const std::vector<ActAtom> &atoms);
 
     //! Remove all tasks, but keep the memory
     void clear();

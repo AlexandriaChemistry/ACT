@@ -80,6 +80,7 @@ inline bool pairRow(PairKernel kernel, const double *params, double qshell, doub
     switch (kernel)
     {
     case PairKernel::Coulomb:
+    case PairKernel::CoulombSlater:
         // From the charges, see gpuPairEntry
         return false;
     case PairKernel::Polarization:

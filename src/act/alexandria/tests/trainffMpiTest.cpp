@@ -45,6 +45,10 @@
 #include <utility>
 #include <vector>
 
+#include "act/basics/chargemodel.h"
+#include "act/forcefield/forcefield.h"
+#include "act/forcefield/forcefield_xml.h"
+#include "act/forces/forcecomputer.h"
 #include "act/gpu/gpu.h"
 #include "config.h"
 #include "gromacs/utility/basenetwork.h"
@@ -727,6 +731,73 @@ TEST_F(TrainFFMpiTest, LockstepCompoundChargesGpu)
     oneByOne.emplace_back("-lockstep", "1");
     compareGpuTrainings(&fileManager(), "lockstep-compound", together, oneByOne, nullptr,
                         "water_hyperpol2.xml", selFile);
+}
+
+// Test: A polarizable model with Slater charges of the first row is trained
+// on the GPU, which generates the charges too: -lockstep gives the same as
+// one individual at a time, and the processor finds the same deviation for
+// the first parameters, within single precision.
+TEST_F(TrainFFMpiTest, SlaterFirstRowGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // The alcohol model with all its charges Slater charges of the first row
+    const auto ffFile = fileManager().getTemporaryFilePath("alc-pol-slater.xml");
+    if (gmx_node_rank() == 0)
+    {
+        ForceField pd;
+        readForceField(fileManager().getInputFilePath("forcefields/alc-pol-wbh.xml"), &pd);
+        pd.setChargeDistribution(ChargeDistributionType::Slater);
+        for (auto &pt : *pd.particleTypes())
+        {
+            pt.second.removeOption("row");
+            pt.second.setOption("row", "1");
+        }
+        ASSERT_TRUE(ForceComputer::gpuTrainable(&pd));
+        writeForceField(ffFile, &pd, false);
+        ForceField written;
+        readForceField(ffFile, &written);
+        ASSERT_EQ(ChargeDistributionType::Slater, written.chargeDistribution());
+        ASSERT_TRUE(ForceComputer::gpuTrainable(&written));
+    }
+    trainfftest::barrier();
+    auto options = polarizableOptions(12, 2, "chi eta");
+    options.emplace_back("-noshell_keep", "");
+    auto together = options, oneByOne = options;
+    together.emplace_back("-lockstep", "4");
+    oneByOne.emplace_back("-lockstep", "1");
+    const auto train = [this, &ffFile](const std::string &label, const Options &opts)
+    {
+        return trainfftest::runTrainFF(&fileManager(), label, "", "booze-inter", opts, "", "", ffFile);
+    };
+    const auto first     = train("slater-1", together);
+    const auto second    = train("slater-2", oneByOne);
+    const bool gpuBefore = gpu::setUseGpu(false);
+    const auto processor = train("slater-3", oneByOne);
+    (void) gpu::setUseGpu(gpuBefore);
+    EXPECT_EQ(0, first.status);
+    EXPECT_EQ(0, second.status);
+    EXPECT_EQ(0, processor.status);
+    if (gmx_node_rank() == 0)
+    {
+        const auto gpuTrained = [](const TrainOutput &output)
+        {
+            return std::any_of(output.log.begin(), output.log.end(), [](const std::string &line)
+                               { return line.find("GPU resident relaxation") != std::string::npos; });
+        };
+        EXPECT_TRUE(gpuTrained(first)) << "The GPU did not train";
+        EXPECT_TRUE(gpuTrained(second)) << "The GPU did not train";
+        EXPECT_FALSE(gpuTrained(processor));
+        ASSERT_GT(first.finalChi2, 0);
+        // The log has six significant digits
+        EXPECT_NEAR(first.finalChi2, second.finalChi2, 2e-5*first.finalChi2);
+        ASSERT_GT(processor.initialChi2, 0);
+        EXPECT_NEAR(processor.initialChi2, first.initialChi2, 1e-4*processor.initialChi2);
+        EXPECT_NEAR(processor.initialChi2, second.initialChi2, 1e-4*processor.initialChi2);
+    }
+    trainfftest::barrier();
 }
 
 // Test: -lockstep 0 chooses groups of 6 on 2 middlemen for 12 individuals

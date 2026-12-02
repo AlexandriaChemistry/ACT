@@ -3315,7 +3315,7 @@ static void lowComputeEnergiesT(MsgHandler                *msghandler,
         // On the GPU together with the other molecules, without the
         // energies of the previous call, see gpuBatch
         bool onGpu = (std::is_same_v<T, float> && gpuBatch && useArrays && !(reuse && !forces) &&
-                      GpuBatch::canCompute(mypot));
+                      GpuBatch::canCompute(mypot, top->atoms()));
         if (collect)
         {
             if (onGpu)
@@ -3651,7 +3651,7 @@ void computeEnergies(MsgHandler                  *msghandler,
             for(auto itype : top->interactionTypes())
             {
                 Potential mypot = pd->potential(itype);
-                if (GpuBatch::canCompute(mypot))
+                if (GpuBatch::canCompute(mypot, top->atoms()))
                 {
                     size_t n = top->nonBondedPairs().hasType(itype) ?
                         top->nonBondedPairs().range(itype).size() : top->entry(itype).size();
@@ -3845,7 +3845,7 @@ bool addShellEntries(const ForceField *pd, double epsilonr, GpuRelaxMolecule *m)
             continue;
         }
         gpu::PairKernel kernel;
-        if (!gpuPairKernel(mypot, &kernel) ||
+        if (!gpuPairKernel(mypot, &kernel) || !gpuChargeRows(mypot, top.atoms()) ||
             energyTypes(mypot, itype).size() > static_cast<size_t>(gpu::pairEnergyTerms))
         {
             return false;
@@ -4189,6 +4189,15 @@ bool describeGpuTopology(const ForceField *pd, const Topology *top, Conformation
             }
             return false;
         }
+        if (pair && !gpuChargeRows(mypot, top->atoms()))
+        {
+            if (why)
+            {
+                *why = gmx::formatString("%s has Slater charges beyond the first row",
+                                         potentialToString(mypot).c_str());
+            }
+            return false;
+        }
         uint32_t energyIndex = t->potentials.size();
         t->potentials.push_back(mypot);
         t->itypes.push_back(itype);
@@ -4217,7 +4226,7 @@ bool describeGpuTopology(const ForceField *pd, const Topology *top, Conformation
                 std::map<std::string, uint32_t> rowOfKey;
                 for (const auto &b : entries)
                 {
-                    if (!(pair && pk == gpu::PairKernel::Coulomb))
+                    if (!(pair && gpu::chargeKernel(pk)))
                     {
                         // A non-bonded pair has the type pair as key, which
                         // stands for the same as the identifier and the
@@ -4746,7 +4755,7 @@ public:
                     else
                     {
                         auto kernel = d.pairKernels[l];
-                        if (gpu::PairKernel::Coulomb == kernel)
+                        if (gpu::chargeKernel(kernel))
                         {
                             // From the charges, see gpu::updateParameters
                             continue;
@@ -5564,6 +5573,22 @@ bool GpuTrainingSystem::prepare(const ForceField *pd, const std::vector<ACTMol *
         sblocks.push_back(sb);
     }
     im.system = gpu::createSystem(sblocks.data(), sblocks.size());
+    bool slater = pd->chargeDistribution() == ChargeDistributionType::Slater;
+    if (im.system && slater)
+    {
+        // Which charges are Slater charges, the others are point charges
+        // whatever their width, see gpuSlaterWidth
+        std::vector<unsigned char> rows;
+        for (const auto &bl : im.blocks)
+        {
+            for (const auto &a : blockTopology(im.mols[bl.mol], bl.what)->atoms())
+            {
+                rows.push_back(a.row() > 0 ? 1 : 0);
+                rows.push_back(a.rowVS() > 0 ? 1 : 0);
+            }
+        }
+        gpu::setChargeRows(im.system, rows.data());
+    }
     im.chain  = false;
     im.multipolesReady = false;
     im.recipeUploaded = false;
@@ -5653,7 +5678,9 @@ bool GpuTrainingSystem::prepare(const ForceField *pd, const std::vector<ACTMol *
                     {
                         pv.push_back(valueOf(src.chi[i]));
                         pv.push_back(valueOf(src.eta[i]));
-                        pv.push_back(valueOf(src.zeta[i]));
+                        // A Slater charge of row 0 is a point charge, as in QgenAcm::calcJ
+                        bool point = slater && tops[f].atoms()[acm[i]].row() == 0;
+                        pv.push_back(point ? gpu::noValue : valueOf(src.zeta[i]));
                     }
                     const auto &bonds = fh->bonds()[f];
                     for (size_t b = 0; b < bonds.size(); b++)
@@ -5715,6 +5742,7 @@ bool GpuTrainingSystem::prepare(const ForceField *pd, const std::vector<ACTMol *
         acm.nvalue         = nreplica*im.acmValues.size();
         acm.symmetry       = sym.data();
         acm.gaussian       = pd->chargeDistribution() == ChargeDistributionType::Gaussian;
+        acm.slater         = slater;
         acm.coulomb        = ONE_4PI_EPS0;
         acm.electronVolt   = ELECTRONVOLT;
         gpu::createAcm(im.system, acm);

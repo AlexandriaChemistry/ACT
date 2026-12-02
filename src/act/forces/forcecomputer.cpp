@@ -2041,10 +2041,17 @@ bool ForceComputer::prepareGpuResident(const ForceField *pd, const std::vector<A
 bool ForceComputer::gpuTrainable(const ForceField *pd)
 {
     auto qdist = pd->chargeDistribution();
+    bool qgpu  = qdist == ChargeDistributionType::Gaussian || qdist == ChargeDistributionType::Point;
+    if (qdist == ChargeDistributionType::Slater)
+    {
+        // The GPU has Slater charges of the first row only, see gpuChargeRows
+        const auto &ptypes = pd->particleTypesConst();
+        qgpu = std::all_of(ptypes.begin(), ptypes.end(),
+                           [](const auto &pt) { return pt.second.row() <= 1 && pt.second.rowVS() <= 1; });
+    }
     return (pd->polarizable() &&
             pd->interactionPresent(InteractionType::BONDCORRECTIONS) &&
-            pd->chargeGenerationAlgorithm() == ChargeGenerationAlgorithm::SQE &&
-            (qdist == ChargeDistributionType::Gaussian || qdist == ChargeDistributionType::Point));
+            pd->chargeGenerationAlgorithm() == ChargeGenerationAlgorithm::SQE && qgpu);
 }
 
 bool ForceComputer::gpuCharges(const ForceField *pd) const

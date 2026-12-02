@@ -130,7 +130,8 @@ public:
     void setQtotal(int qtotal) { qtotal_ = qtotal; }
 
     /*! \brief Whether generateCharges would use SQE with bond corrections
-     * and Gaussian or point charges, as the GPU supports it
+     * and Gaussian charges, point charges or Slater charges of the first
+     * row, as the GPU supports it
      * \param[in] pd    Force field information
      * \param[in] bonds The bonds of this compound
      * \return true if so, also for compounds without charges to generate
