@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
+<ReferenceData>
+  <Real Name="PROPER_DIHEDRALS-0">2.1087632127838223</Real>
+  <Real Name="EPOT-0">2.1087632127838223</Real>
+  <Real Name="PROPER_DIHEDRALS-1">1.2388248430623179</Real>
+  <Real Name="EPOT-1">1.2388248430623179</Real>
+  <Real Name="PROPER_DIHEDRALS-2">0.85866134224536284</Real>
+  <Real Name="EPOT-2">0.85866134224536284</Real>
+  <Real Name="PROPER_DIHEDRALS-3">0.039470522798019658</Real>
+  <Real Name="EPOT-3">0.039470522798019658</Real>
+  <Real Name="PROPER_DIHEDRALS-4">1.4179496376099108</Real>
+  <Real Name="EPOT-4">1.4179496376099108</Real>
+  <Real Name="PROPER_DIHEDRALS-5">1.4426365703562949</Real>
+  <Real Name="EPOT-5">1.4426365703562949</Real>
+  <Real Name="PROPER_DIHEDRALS-6">0.24110870113306948</Real>
+  <Real Name="EPOT-6">0.24110870113306948</Real>
+</ReferenceData>

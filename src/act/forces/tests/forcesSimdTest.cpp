@@ -1586,6 +1586,25 @@ TEST_F(ForcesSimdTest, ProperDihedrals)
     test(Potential::PROPER_DIHEDRALS, dihedrals({ 0.3, 5, 3 }));
 }
 
+// Test: proper dihedrals of other multiplicities, which the explicit SIMD
+// kernel computes with a recurrence of the cosine and sine of the angle
+TEST_F(ForcesSimdTest, ProperDihedralsMultiplicity1)
+{
+    test(Potential::PROPER_DIHEDRALS, dihedrals({ 2.5, 3, 1 }));
+}
+
+TEST_F(ForcesSimdTest, ProperDihedralsMultiplicity6)
+{
+    test(Potential::PROPER_DIHEDRALS, dihedrals({ -1.2, 4, 6 }));
+}
+
+// Test: a multiplicity that is not an integer is left to the code that
+// computes one conformation at a time
+TEST_F(ForcesSimdTest, ProperDihedralsRealMultiplicity)
+{
+    test(Potential::PROPER_DIHEDRALS, dihedrals({ 0.3, 5, 2.5 }));
+}
+
 TEST_F(ForcesSimdTest, ImproperDihedrals)
 {
     test(Potential::HARMONIC_DIHEDRALS, dihedrals({ 50 }));

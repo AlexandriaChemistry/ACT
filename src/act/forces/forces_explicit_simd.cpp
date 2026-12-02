@@ -1662,25 +1662,38 @@ void computePairs(const Range                &entries,
     }
 }
 
-//! A harmonic or quartic angle with prepared parameters
+//! The angle potentials of computeAngles
+enum class AngleKind
+{
+    //! Harmonic in the angle
+    Harmonic,
+    //! A polynomial of the fourth order in the deviation of the angle
+    Quartic,
+    //! Harmonic in the angle and in the distance of the outer atoms
+    UreyBradley
+};
+
+//! A harmonic, quartic or Urey-Bradley angle with prepared parameters
 struct AngleParams
 {
     //! Offsets of the coordinates of the three atoms
     size_t i, j, k;
     //! The reference angle
     double theta0;
-    //! The force constant of a harmonic angle
+    //! The force constant of a harmonic or Urey-Bradley angle
     double kt;
     //! The coefficients of a quartic angle, that of the constant term first
     double c[5];
+    //! The reference distance and the force constant of the outer atoms of a Urey-Bradley angle
+    double r13, kub;
 };
 
-/*! \brief Compute harmonic or quartic angles for all conformations
+/*! \brief Compute harmonic, quartic or Urey-Bradley angles for all conformations
  * As angles_simd in GROMACS, the cosine of the angle is computed from the
  * vectors and the angle with a SIMD arc cosine. The formulas are those of
- * angleOne and quarticAngleOne in forces_simd.cpp.
+ * angleOne, quarticAngleOne and ureyBradleyOne in forces_simd.cpp.
  * \tparam       Forces   Whether to compute forces
- * \tparam       Quartic  Whether the angles are quartic instead of harmonic
+ * \tparam       Kind     The potential
  * \param[in]    entries  The interactions
  * \param[in]    stride   Distance between the rows of the arrays
  * \param[in]    nslot    Number of slots to compute, a multiple of the SIMD width, at most stride
@@ -1688,7 +1701,7 @@ struct AngleParams
  * \param[inout] f        Forces, not used if Forces is false
  * \param[inout] energies Energies
  */
-template <bool Forces, bool Quartic, typename T>
+template <bool Forces, AngleKind Kind, typename T>
 void computeAngles(TopologyEntryRange         entries,
                    size_t                     stride,
                    size_t                     nslot,
@@ -1705,21 +1718,28 @@ void computeAngles(TopologyEntryRange         entries,
         const TopologyEntry &entry   = *b.operator->();
         auto                &indices = entry.atomIndices();
         auto                &params  = entry.params();
-        if constexpr (Quartic)
+        if constexpr (Kind == AngleKind::Quartic)
         {
             angles.push_back({ DIM*indices[0]*stride, DIM*indices[1]*stride, DIM*indices[2]*stride,
                                params[qaANGLE], 0.0,
-                               { params[qaC0], params[qaC1], params[qaC2], params[qaC3], params[qaC4] } });
+                               { params[qaC0], params[qaC1], params[qaC2], params[qaC3], params[qaC4] }, 0.0, 0.0 });
+        }
+        else if constexpr (Kind == AngleKind::UreyBradley)
+        {
+            angles.push_back({ DIM*indices[0]*stride, DIM*indices[1]*stride, DIM*indices[2]*stride,
+                               params[ubANGLE], params[ubKT], { 0.0, 0.0, 0.0, 0.0, 0.0 },
+                               params[ubR13], params[ubKUB] });
         }
         else
         {
             angles.push_back({ DIM*indices[0]*stride, DIM*indices[1]*stride, DIM*indices[2]*stride,
-                               params[angleANGLE], params[angleKT], { 0.0, 0.0, 0.0, 0.0, 0.0 } });
+                               params[angleANGLE], params[angleKT], { 0.0, 0.0, 0.0, 0.0, 0.0 }, 0.0, 0.0 });
         }
     }
     for (const auto &a : angles)
     {
-        [[maybe_unused]] double halfk = 0.5*a.kt;
+        [[maybe_unused]] double halfk   = 0.5*a.kt;
+        [[maybe_unused]] double halfkub = 0.5*a.kub;
         for (size_t c = 0; c < nslot; c += simd::SimdTraits<T>::width)
         {
             S rij[DIM], rkj[DIM];
@@ -1737,7 +1757,7 @@ void computeAngles(TopologyEntryRange         entries,
             S costh = simd::select(ipab > 0.0, ip*simd::invsqrt(ipab), 1.0);
             costh            = simd::min(simd::max(costh, -1.0), 1.0);
             const S dth   = simd::acos(costh) - a.theta0;
-            if constexpr (Quartic)
+            if constexpr (Kind == AngleKind::Quartic)
             {
                 addEnergy(energies + c, a.c[0] + dth*(a.c[1] + dth*(a.c[2] + dth*(a.c[3] + dth*a.c[4]))));
             }
@@ -1745,11 +1765,40 @@ void computeAngles(TopologyEntryRange         entries,
             {
                 fmaEnergy(energies + c, S(halfk), dth*dth);
             }
+            if constexpr (Kind == AngleKind::UreyBradley)
+            {
+                // The distance of the outer atoms, from their coordinates
+                // as in ureyBradleyOne, a harmonic bond
+                S rik[DIM] = { S(0.0), S(0.0), S(0.0) };
+                S rik2     = 0.0;
+                for (int m = 0; m < DIM; m++)
+                {
+                    rik[m] = loadDifference<T>(x + a.i + m*stride + c, x + a.k + m*stride + c);
+                    rik2   = simd::fma(rik[m], rik[m], rik2);
+                }
+                const auto overlap = !(rik2 > 0.0);
+                const S    rikinv  = simd::select(overlap, 0.0, simd::invsqrt(rik2));
+                const S    dr      = rik2*rikinv - a.r13;
+                fmaEnergy(energies + c, S(halfkub), dr*dr);
+                if constexpr (Forces)
+                {
+                    // The scalar force divided by the distance, none for
+                    // atoms on top of each other
+                    const S fub = -a.kub*dr*rikinv;
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        T *fi = f + a.i + m*stride + c;
+                        T *fk = f + a.k + m*stride + c;
+                        simd::store(fi, simd::fma(fub, rik[m], simd::load(fi)));
+                        simd::store(fk, simd::load(fk) - fub*rik[m]);
+                    }
+                }
+            }
             if constexpr (Forces)
             {
                 // Minus the derivative of the energy to the angle
                 S fangle;
-                if constexpr (Quartic)
+                if constexpr (Kind == AngleKind::Quartic)
                 {
                     fangle = -(a.c[1] + dth*(2*a.c[2] + dth*(3*a.c[3] + dth*(4*a.c[4]))));
                 }
@@ -1769,9 +1818,9 @@ void computeAngles(TopologyEntryRange         entries,
                 const S ckk    = sth*nrkj_1*nrkj_1;
                 for (int m = 0; m < DIM; m++)
                 {
-                    const S f_im = -(cik*rkj[m] - cii*rij[m]);
-                    const S f_km = -(cik*rij[m] - ckk*rkj[m]);
-                    const S f_jm = -f_im - f_km;
+                    const S    f_im = -(cik*rkj[m] - cii*rij[m]);
+                    const S    f_km = -(cik*rij[m] - ckk*rkj[m]);
+                    const S    f_jm = -f_im - f_km;
                     T         *fi   = f + a.i + m*stride + c;
                     T         *fj   = f + a.j + m*stride + c;
                     T         *fk   = f + a.k + m*stride + c;
@@ -2000,6 +2049,88 @@ void computeFourierDihedrals(TopologyEntryRange         entries,
     }
 }
 
+/*! \brief The largest multiplicity of a proper dihedral of computeProperDihedrals
+ * The cosine and sine of n phi are computed with a recurrence of n steps.
+ */
+constexpr int properMaxMultiplicity = 12;
+
+/*! \brief Whether computeProperDihedrals can compute these proper dihedrals
+ * \param[in] entries The interactions
+ * \return whether all multiplicities are integers from 0 to properMaxMultiplicity
+ */
+static bool properMultiplicities(TopologyEntryRange entries)
+{
+    return std::all_of(entries.begin(), entries.end(), [](const auto &b)
+                       {
+                           const double mult = b->params()[pdihMULT];
+                           return mult >= 0 && mult <= properMaxMultiplicity && mult == std::round(mult);
+                       });
+}
+
+/*! \brief Compute proper dihedrals for all conformations
+ * The energy is kphi (1 + cos(n phi - phi0)), as properOne in
+ * forces_simd.cpp. The cosine and sine of phi are computed from the
+ * vectors, as for the Fourier dihedrals, cos(phi) = m.n/(|m| |n|) and
+ * sin(phi) = |r_kj| (r_ij.n)/(|m| |n|), with the sign of the angle of
+ * dih_angle, and those of n phi from these with the recurrence of
+ * cos((k + 1) phi) + i sin((k + 1) phi) = (cos(k phi) + i sin(k phi))
+ * (cos(phi) + i sin(phi)). If one of the planes is not defined phi is
+ * zero, as with atan2(0, 0). The multiplicities have to be integers, see
+ * properMultiplicities.
+ * \tparam       Forces   Whether to compute forces
+ * \param[in]    entries  The interactions
+ * \param[in]    stride   Distance between the rows of the arrays
+ * \param[in]    nslot    Number of slots to compute, a multiple of the SIMD width, at most stride
+ * \param[in]    x        Coordinates
+ * \param[inout] f        Forces, not used if Forces is false
+ * \param[inout] energies Energies
+ */
+template <bool Forces, typename T>
+void computeProperDihedrals(TopologyEntryRange         entries,
+                            size_t                     stride,
+                            size_t                     nslot,
+                            const Coordinate          *x,
+                            T                         *f,
+                            double                    *energies)
+{
+    using S = simd::Simd<T>;
+    for (const auto &d : prepareDihedrals(entries, stride))
+    {
+        const double phi0 = d.c[pdihANGLE];
+        const double kphi = d.c[pdihKP];
+        const int    mult = static_cast<int>(d.c[pdihMULT]);
+        const double cos0 = std::cos(phi0);
+        const double sin0 = std::sin(phi0);
+        for (size_t c = 0; c < nslot; c += simd::SimdTraits<T>::width)
+        {
+            DihedralVectors<S> v;
+            dihedralVectors<T>(d, stride, c, x, &v);
+            const S    s       = invNormProduct(v);
+            const S    nrkj    = simd::sqrt(v.nrkj2);
+            const auto defined = v.iprm*v.iprn > 0.0;
+            const S    cphi    = simd::select(defined, v.mn*s, 1.0);
+            const S    sphi    = simd::select(defined, nrkj*v.ipr*s, 0.0);
+            // cos(n phi) and sin(n phi)
+            S cn = 1.0;
+            S sn = 0.0;
+            for (int k = 0; k < mult; k++)
+            {
+                const S cnext = cn*cphi - sn*sphi;
+                sn = sn*cphi + cn*sphi;
+                cn = cnext;
+            }
+            // cos(n phi - phi0) and sin(n phi - phi0)
+            const S cd = cn*cos0 + sn*sin0;
+            const S sd = sn*cos0 - cn*sin0;
+            addEnergy(energies + c, kphi*(1.0 + cd));
+            if constexpr (Forces)
+            {
+                dihedralForces(d, stride, c, v, nrkj, s, (-kphi*mult)*sd, f);
+            }
+        }
+    }
+}
+
 /*! \brief Compute harmonic improper dihedrals for all conformations
  * The angle is computed with a SIMD arc tangent, as in GROMACS. With
  * m x n = r_kj (r_ij.n), atan2(|r_kj| (r_ij.n), m.n) is the angle with
@@ -2107,21 +2238,46 @@ bool computeExplicitSimdT(Potential                   mypot,
         case Potential::HARMONIC_ANGLES:
             if (forces)
             {
-                computeAngles<true, false>(entries, stride, nslot, x, f, energies);
+                computeAngles<true, AngleKind::Harmonic>(entries, stride, nslot, x, f, energies);
             }
             else
             {
-                computeAngles<false, false>(entries, stride, nslot, x, f, energies);
+                computeAngles<false, AngleKind::Harmonic>(entries, stride, nslot, x, f, energies);
             }
             return true;
         case Potential::QUARTIC_ANGLES:
             if (forces)
             {
-                computeAngles<true, true>(entries, stride, nslot, x, f, energies);
+                computeAngles<true, AngleKind::Quartic>(entries, stride, nslot, x, f, energies);
             }
             else
             {
-                computeAngles<false, true>(entries, stride, nslot, x, f, energies);
+                computeAngles<false, AngleKind::Quartic>(entries, stride, nslot, x, f, energies);
+            }
+            return true;
+        case Potential::UREY_BRADLEY_ANGLES:
+            if (forces)
+            {
+                computeAngles<true, AngleKind::UreyBradley>(entries, stride, nslot, x, f, energies);
+            }
+            else
+            {
+                computeAngles<false, AngleKind::UreyBradley>(entries, stride, nslot, x, f, energies);
+            }
+            return true;
+        case Potential::PROPER_DIHEDRALS:
+            // Multiplicities that are not integers are left to properOne
+            if (!properMultiplicities(entries))
+            {
+                return false;
+            }
+            if (forces)
+            {
+                computeProperDihedrals<true>(entries, stride, nslot, x, f, energies);
+            }
+            else
+            {
+                computeProperDihedrals<false>(entries, stride, nslot, x, f, energies);
             }
             return true;
         case Potential::FOURIER_DIHEDRALS:
