@@ -891,6 +891,68 @@ struct CoulombSlater
         return simd::select(y < C::tauMax, (*ey)*horner(y, series), closed);
     }
 
+    /*! \brief Prepare one term
+     * \param[in]  qq The charge product, with the constant of Coulomb's law
+     * \param[in]  wi The width of the first charge, zero for a point charge
+     * \param[in]  wj The width of the second charge, zero for a point charge
+     * \param[out] t  The term, nterm numbers
+     */
+    static void prepareTerm(double qq, double wi, double wj, double *t)
+    {
+        t[QQ]     = qq;
+        double zi = std::max(wi, wj);
+        double zj = std::min(wi, wj);
+        t[ZI]     = zi;
+        t[ZJ]     = zj;
+        if (zi == 0)
+        {
+            setForm(t, Point);
+            return;
+        }
+        if (zj == 0)
+        {
+            setForm(t, SlaterPoint);
+            t[C0]   = 2*zi;
+            return;
+        }
+        double zs = zi + zj;
+        double dl = (zi - zj)/zs;
+        double x  = dl*dl;
+        double tq = zj/zi;
+        t[ZS]     = zs;
+        if (tq < 0.5)
+        {
+            double t2  = tq*tq;
+            double t4  = t2*t2;
+            double om  = 1 - t2;
+            double inv = 1/(om*om*om);
+            setForm(t, Direct);
+            t[C0]   = t4*(3 - t2)*inv;
+            t[C1]   = (1 - 3*t2)*inv;
+            t[C2]   = t4*(5 - t2)*inv;
+            t[C3]   = (1 - 5*t2)*inv;
+            t[C4]   = 4*t4*inv;
+        }
+        else
+        {
+            setForm(t, Bessel);
+            t[C0]   = dl;
+            t[C1]   = x;
+            t[C2]   = (11 + x*(6 - x))*0.0625;
+            t[C3]   = (1 - x)*(3 + x)*0.0625;
+            t[C4]   = (1 + x)*(1 + x*(x - 10))*0.0625;
+        }
+        // The Taylor series, J = sum_n zs s^(n-1) p_n and
+        // F/r = -sum_n zs^3 (n-1) s^(n-3) p_n
+        double pn[slaterTaylorMax + 1];
+        slaterTaylor(x, 4*zi*zj/(zs*zs), pn);
+        for (int n = 1; n <= slaterTaylorMax; n++)
+        {
+            t[EN + n - 1]                   = zs*pn[n];
+            t[EN + slaterTaylorMax + n - 1] = -zs*zs*zs*(n - 1)*pn[n];
+        }
+    }
+
     /*! \copydoc LJ12_6::prepare
      * Each particle may have a second charge with its own width and row,
      * see ActAtom::chargeVS, such that there are up to four terms. Terms
@@ -912,63 +974,15 @@ struct CoulombSlater
         {
             for(int c = 0; c < 2; c++)
             {
-                double *t = p + nterm*(2*a + c);
-                t[QQ]     = ONE_4PI_EPS0*qi[a]*qj[c]/epsilonr;
-                if (a + c > 0 && t[QQ] == 0)
+                double *t  = p + nterm*(2*a + c);
+                double  qq = ONE_4PI_EPS0*qi[a]*qj[c]/epsilonr;
+                if (a + c > 0 && qq == 0)
                 {
                     setForm(t, None);
-                    continue;
-                }
-                double zi = std::max(wi[a], wj[c]);
-                double zj = std::min(wi[a], wj[c]);
-                t[ZI]     = zi;
-                t[ZJ]     = zj;
-                if (zi == 0)
-                {
-                    setForm(t, Point);
-                    continue;
-                }
-                if (zj == 0)
-                {
-                    setForm(t, SlaterPoint);
-                    t[C0]   = 2*zi;
-                    continue;
-                }
-                double zs = zi + zj;
-                double dl = (zi - zj)/zs;
-                double x  = dl*dl;
-                double tq = zj/zi;
-                t[ZS]     = zs;
-                if (tq < 0.5)
-                {
-                    double t2  = tq*tq;
-                    double t4  = t2*t2;
-                    double om  = 1 - t2;
-                    double inv = 1/(om*om*om);
-                    setForm(t, Direct);
-                    t[C0]   = t4*(3 - t2)*inv;
-                    t[C1]   = (1 - 3*t2)*inv;
-                    t[C2]   = t4*(5 - t2)*inv;
-                    t[C3]   = (1 - 5*t2)*inv;
-                    t[C4]   = 4*t4*inv;
                 }
                 else
                 {
-                    setForm(t, Bessel);
-                    t[C0]   = dl;
-                    t[C1]   = x;
-                    t[C2]   = (11 + x*(6 - x))*0.0625;
-                    t[C3]   = (1 - x)*(3 + x)*0.0625;
-                    t[C4]   = (1 + x)*(1 + x*(x - 10))*0.0625;
-                }
-                // The Taylor series, J = sum_n zs s^(n-1) p_n and
-                // F/r = -sum_n zs^3 (n-1) s^(n-3) p_n
-                double pn[slaterTaylorMax + 1];
-                slaterTaylor(x, 4*zi*zj/(zs*zs), pn);
-                for (int n = 1; n <= slaterTaylorMax; n++)
-                {
-                    t[EN + n - 1]                   = zs*pn[n];
-                    t[EN + slaterTaylorMax + n - 1] = -zs*zs*zs*(n - 1)*pn[n];
+                    prepareTerm(qq, wi[a], wj[c], t);
                 }
             }
         }
@@ -1097,6 +1111,33 @@ struct CoulombSlater
         }
     }
 
+    /*! \brief The Coulomb integral of one term, see term
+     * \param[in] t    The term
+     * \param[in] r    The distance
+     * \param[in] rinv The inverse distance, zero for particles on top of each other
+     * \return the integral, zero for a term without charge
+     */
+    template <typename S>
+    static S integral(const double *t, S r, S rinv)
+    {
+        S fr;
+        switch (form(t))
+        {
+        case Point:       return term<Point>(t, r, rinv, &fr);
+        case SlaterPoint: return term<SlaterPoint>(t, r, rinv, &fr);
+        case Direct:      return term<Direct>(t, r, rinv, &fr);
+        case Bessel:      return term<Bessel>(t, r, rinv, &fr);
+        default:          return S(0.0);
+        }
+    }
+
+    //! \return the inverse distance, zero for particles on top of each other
+    template <typename S>
+    static S inverseDistance(S rsq)
+    {
+        return simd::select(!(rsq > 0.0), 0.0, simd::invsqrt(rsq));
+    }
+
     //! Add one term of form F to the energy and the scalar force over r
     template <int F, typename S>
     static void addTerm(const double *t, S r, S rinv, S *e, S *fscal, bool first)
@@ -1115,8 +1156,7 @@ struct CoulombSlater
     {
         // Particles on top of each other only have an energy if one of
         // the charges has a width
-        const auto overlap = !(rsq > 0.0);
-        S rinv = simd::select(overlap, 0.0, simd::invsqrt(rsq));
+        S rinv = inverseDistance(rsq);
         S r    = rsq*rinv;
         if constexpr (V > 0)
         {
@@ -2055,11 +2095,70 @@ bool computeExplicitSimdT(Potential                   mypot,
 }
 
 
+/*! \brief The Coulomb integrals of Slater charges of the first row and point charges, see coulombKernelsExplicitSimdT
+ * \return false if there are charges of other rows
+ */
+template <typename Range, typename T>
+static bool slaterKernels(const Range                &entries,
+                          const std::vector<ActAtom> &atoms,
+                          size_t                      stride,
+                          size_t                      nslot,
+                          const Coordinate           *x,
+                          const unsigned char        *terms,
+                          T                          *kernel)
+{
+    using S = simd::Simd<T>;
+    if (!slaterFirstRow(atoms))
+    {
+        return false;
+    }
+    std::vector<double> t(4*CoulombSlater::nterm);
+    size_t              e = 0;
+    for (const auto &b : entries)
+    {
+        const auto   &entry = *b.operator->();
+        const auto   &ind   = entry.atomIndices();
+        const auto   &atomi = atoms[ind[0]];
+        const auto   &atomj = atoms[ind[1]];
+        // As CoulombSlater::prepare, with charges of one
+        const double  wi[2] = { atomi.row() > 0 ? atomi.zeta() : 0.0, atomi.rowVS() > 0 ? atomi.zetaVS() : 0.0 };
+        const double  wj[2] = { atomj.row() > 0 ? atomj.zeta() : 0.0, atomj.rowVS() > 0 ? atomj.zetaVS() : 0.0 };
+        for (int k = 0; k < 4; k++)
+        {
+            CoulombSlater::prepareTerm(1.0, wi[k/2], wj[k%2], t.data() + k*CoulombSlater::nterm);
+        }
+        const Coordinate *xi = x + DIM*ind[0]*stride;
+        const Coordinate *xj = x + DIM*ind[1]*stride;
+        for (size_t c = 0; c < nslot; c += simd::SimdTraits<T>::width)
+        {
+            S rsq = 0.0;
+            for (int m = 0; m < DIM; m++)
+            {
+                const S dx = loadDifference<T>(xi + m*stride + c, xj + m*stride + c);
+                rsq = simd::fma(dx, dx, rsq);
+            }
+            const S rinv = CoulombSlater::inverseDistance(rsq);
+            const S r    = rsq*rinv;
+            for (int k = 0; k < 4; k++)
+            {
+                if (terms[e] & (1 << k))
+                {
+                    simd::store(kernel + (4*e + k)*stride + c,
+                                CoulombSlater::integral(t.data() + k*CoulombSlater::nterm, r, rinv));
+                }
+            }
+        }
+        e++;
+    }
+    return true;
+}
+
 /*! \brief The Coulomb energies for charges of one, see coulombKernelsExplicitSimd
  * \tparam T The floating point type of the coordinates and the energies
  */
 template <typename Range, typename T>
-bool coulombKernelsExplicitSimdT(const Range                &entries,
+bool coulombKernelsExplicitSimdT(Potential                   mypot,
+                                 const Range                &entries,
                                  const std::vector<ActAtom> &atoms,
                                  size_t                      stride,
                                  size_t                      nslot,
@@ -2068,6 +2167,14 @@ bool coulombKernelsExplicitSimdT(const Range                &entries,
                                  T                          *kernel)
 {
     using S = simd::Simd<T>;
+    if (Potential::COULOMB_SLATER == mypot)
+    {
+        return slaterKernels(entries, atoms, stride, nslot, x, terms, kernel);
+    }
+    if (!(Potential::COULOMB_POINT == mypot || Potential::COULOMB_GAUSSIAN == mypot))
+    {
+        return false;
+    }
     size_t e = 0;
     for (const auto &b : entries)
     {
@@ -2177,7 +2284,8 @@ bool computeExplicitSimd(Potential                   mypot,
     return computeExplicitSimdT(mypot, entries, atoms, epsilonr, stride, nslot, x, f, energies, forces);
 }
 
-bool coulombKernelsExplicitSimd(TopologyEntryRange          entries,
+bool coulombKernelsExplicitSimd(Potential                   mypot,
+                                TopologyEntryRange          entries,
                                 const std::vector<ActAtom> &atoms,
                                 size_t                      stride,
                                 size_t                      nslot,
@@ -2185,10 +2293,11 @@ bool coulombKernelsExplicitSimd(TopologyEntryRange          entries,
                                 const unsigned char        *terms,
                                 double                     *kernel)
 {
-    return coulombKernelsExplicitSimdT(entries, atoms, stride, nslot, x, terms, kernel);
+    return coulombKernelsExplicitSimdT(mypot, entries, atoms, stride, nslot, x, terms, kernel);
 }
 
-bool coulombKernelsExplicitSimd(TopologyEntryRange          entries,
+bool coulombKernelsExplicitSimd(Potential                   mypot,
+                                TopologyEntryRange          entries,
                                 const std::vector<ActAtom> &atoms,
                                 size_t                      stride,
                                 size_t                      nslot,
@@ -2196,7 +2305,7 @@ bool coulombKernelsExplicitSimd(TopologyEntryRange          entries,
                                 const unsigned char        *terms,
                                 float                      *kernel)
 {
-    return coulombKernelsExplicitSimdT(entries, atoms, stride, nslot, x, terms, kernel);
+    return coulombKernelsExplicitSimdT(mypot, entries, atoms, stride, nslot, x, terms, kernel);
 }
 
 bool computeExplicitSimd(Potential                   mypot,
@@ -2227,7 +2336,8 @@ bool computeExplicitSimd(Potential                   mypot,
     return computeExplicitSimdT(mypot, entries, atoms, epsilonr, stride, nslot, x, f, energies, forces);
 }
 
-bool coulombKernelsExplicitSimd(const PairRange            &entries,
+bool coulombKernelsExplicitSimd(Potential                   mypot,
+                                const PairRange            &entries,
                                 const std::vector<ActAtom> &atoms,
                                 size_t                      stride,
                                 size_t                      nslot,
@@ -2235,10 +2345,11 @@ bool coulombKernelsExplicitSimd(const PairRange            &entries,
                                 const unsigned char        *terms,
                                 double                     *kernel)
 {
-    return coulombKernelsExplicitSimdT(entries, atoms, stride, nslot, x, terms, kernel);
+    return coulombKernelsExplicitSimdT(mypot, entries, atoms, stride, nslot, x, terms, kernel);
 }
 
-bool coulombKernelsExplicitSimd(const PairRange            &entries,
+bool coulombKernelsExplicitSimd(Potential                   mypot,
+                                const PairRange            &entries,
                                 const std::vector<ActAtom> &atoms,
                                 size_t                      stride,
                                 size_t                      nslot,
@@ -2246,7 +2357,7 @@ bool coulombKernelsExplicitSimd(const PairRange            &entries,
                                 const unsigned char        *terms,
                                 float                      *kernel)
 {
-    return coulombKernelsExplicitSimdT(entries, atoms, stride, nslot, x, terms, kernel);
+    return coulombKernelsExplicitSimdT(mypot, entries, atoms, stride, nslot, x, terms, kernel);
 }
 
 bool addB2TermsExplicitSimd(size_t        nT,
@@ -2337,13 +2448,13 @@ bool addB2TermsExplicitSimd(size_t, const double *, double, bool, double, const 
     return false;
 }
 
-bool coulombKernelsExplicitSimd(TopologyEntryRange, const std::vector<ActAtom> &, size_t, size_t,
+bool coulombKernelsExplicitSimd(Potential, TopologyEntryRange, const std::vector<ActAtom> &, size_t, size_t,
                                 const Coordinate *, const unsigned char *, double *)
 {
     return false;
 }
 
-bool coulombKernelsExplicitSimd(TopologyEntryRange, const std::vector<ActAtom> &, size_t, size_t,
+bool coulombKernelsExplicitSimd(Potential, TopologyEntryRange, const std::vector<ActAtom> &, size_t, size_t,
                                 const Coordinate *, const unsigned char *, float *)
 {
     return false;
@@ -2361,13 +2472,13 @@ bool computeExplicitSimd(Potential, const PairRange &, const std::vector<ActAtom
     return false;
 }
 
-bool coulombKernelsExplicitSimd(const PairRange &, const std::vector<ActAtom> &, size_t, size_t,
+bool coulombKernelsExplicitSimd(Potential, const PairRange &, const std::vector<ActAtom> &, size_t, size_t,
                                 const Coordinate *, const unsigned char *, double *)
 {
     return false;
 }
 
-bool coulombKernelsExplicitSimd(const PairRange &, const std::vector<ActAtom> &, size_t, size_t,
+bool coulombKernelsExplicitSimd(Potential, const PairRange &, const std::vector<ActAtom> &, size_t, size_t,
                                 const Coordinate *, const unsigned char *, float *)
 {
     return false;

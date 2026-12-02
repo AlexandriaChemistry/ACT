@@ -423,14 +423,15 @@ protected:
                     << potentialToString(mypot) << " conformation " << c << " energy term " << k;
             }
         }
-        if (Potential::COULOMB_POINT == mypot || Potential::COULOMB_GAUSSIAN == mypot)
+        if (Potential::COULOMB_POINT == mypot || Potential::COULOMB_GAUSSIAN == mypot ||
+            (Potential::COULOMB_SLATER == mypot && gpuChargeRows(mypot, atoms_)))
         {
             // The energies for charges of one, all four terms of each interaction
             std::vector<double>        kd;
             std::vector<float>         kf;
             const std::vector<unsigned char> terms(entries.size(), 0xf);
-            coulombKernels(entries, terms, &sd, &kd);
-            coulombKernels(entries, terms, &sf, &kf);
+            coulombKernels(mypot, entries, terms, &sd, &kd);
+            coulombKernels(mypot, entries, terms, &sf, &kf);
             for (size_t row = 0; row < 4*entries.size(); row++)
             {
                 for (size_t c = 0; c < nMany_; c++)
@@ -613,20 +614,22 @@ protected:
 
     /*! \brief The Coulomb energies for charges of one of xMany_ with explicit SIMD
      * \tparam    T       The floating point type of the kernel
+     * \param[in]  mypot   The potential
      * \param[in]  entries The interactions
      * \param[in]  terms   The terms to compute, see coulombKernelsExplicitSimd
      * \param[out] stride  The stride of the arrays
      * \param[out] kernel  The energies
      */
     template <typename T>
-    void coulombKernels(const TopologyEntryVector        &entries,
+    void coulombKernels(Potential                         mypot,
+                        const TopologyEntryVector        &entries,
                         const std::vector<unsigned char> &terms,
                         size_t                           *stride,
                         std::vector<T>                   *kernel)
     {
         auto x = manyArrays<T>(stride);
         kernel->assign(4*entries.size()*(*stride), 0);
-        ASSERT_TRUE(coulombKernelsExplicitSimd(entries, atoms_, *stride, *stride, x.data(), terms.data(),
+        ASSERT_TRUE(coulombKernelsExplicitSimd(mypot, entries, atoms_, *stride, *stride, x.data(), terms.data(),
                                                kernel->data()));
     }
 
