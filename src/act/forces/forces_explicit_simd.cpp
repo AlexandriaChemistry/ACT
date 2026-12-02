@@ -1032,7 +1032,7 @@ struct CoulombSlater
         {
             const double z2 = t[C0];
             S y = z2*r;
-            S ey;
+            S ey(0.0);
             S t3 = tau3(y, &ey);
             *fr  = (z2*z2*z2)*t3;
             return z2*(y*y*t3 + 0.5*ey*(y + 1.0));
@@ -1056,12 +1056,14 @@ struct CoulombSlater
             }
             S a = zi*r;
             S b = zj*r;
-            S jr, frr;
+            S jr(0.0);
+            S frr(0.0);
             if constexpr (F == Direct)
             {
                 S ya = 2.0*a;
                 S yb = 2.0*b;
-                S ea, eb;
+                S ea(0.0);
+                S eb(0.0);
                 S t3a = ya*ya*ya*tau3(ya, &ea);
                 S t3b = yb*yb*yb*tau3(yb, &eb);
                 S t2a = t3a + 2.0*a*a*ea;
@@ -1120,7 +1122,7 @@ struct CoulombSlater
     template <typename S>
     static S integral(const double *t, S r, S rinv)
     {
-        S fr;
+        S fr(0.0);
         switch (form(t))
         {
         case Point:       return term<Point>(t, r, rinv, &fr);
@@ -1140,12 +1142,12 @@ struct CoulombSlater
 
     //! Add one term of form F to the energy and the scalar force over r
     template <int F, typename S>
-    static void addTerm(const double *t, S r, S rinv, S *e, S *fscal, bool first)
+    static void addTerm(const double *t, S r, S rinv, S *e, S *fscal)
     {
-        S fr;
+        S fr(0.0);
         S j  = term<F>(t, r, rinv, &fr);
         e[0] += t[QQ]*j;
-        *fscal = first ? t[QQ]*fr : simd::fma(S(t[QQ]), fr, *fscal);
+        *fscal = simd::fma(S(t[QQ]), fr, *fscal);
     }
 
     /*! \copydoc LJ12_6::compute
@@ -1158,9 +1160,10 @@ struct CoulombSlater
         // the charges has a width
         S rinv = inverseDistance(rsq);
         S r    = rsq*rinv;
+        *fscal = 0.0;
         if constexpr (V > 0)
         {
-            addTerm<V - 1>(p, r, rinv, e, fscal, true);
+            addTerm<V - 1>(p, r, rinv, e, fscal);
             return;
         }
         for (int k = 0; k < 4; k++)
@@ -1168,10 +1171,10 @@ struct CoulombSlater
             const double *t = p + nterm*k;
             switch (form(t))
             {
-            case Point:       addTerm<Point>(t, r, rinv, e, fscal, k == 0); break;
-            case SlaterPoint: addTerm<SlaterPoint>(t, r, rinv, e, fscal, k == 0); break;
-            case Direct:      addTerm<Direct>(t, r, rinv, e, fscal, k == 0); break;
-            case Bessel:      addTerm<Bessel>(t, r, rinv, e, fscal, k == 0); break;
+            case Point:       addTerm<Point>(t, r, rinv, e, fscal); break;
+            case SlaterPoint: addTerm<SlaterPoint>(t, r, rinv, e, fscal); break;
+            case Direct:      addTerm<Direct>(t, r, rinv, e, fscal); break;
+            case Bessel:      addTerm<Bessel>(t, r, rinv, e, fscal); break;
             default:          break;
             }
         }
