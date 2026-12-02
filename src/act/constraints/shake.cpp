@@ -131,6 +131,40 @@ static int parameterIndex(MsgHandler                     *msghandler,
     return pi->second;
 }
 
+/*! \brief The reference angle of an angle
+ *
+ * For CROSS_BOND_ANGLES, which has no angle parameter, the angle
+ * follows from the reference lengths of the two bonds and the
+ * reference distance of the outer atoms, by the law of cosines.
+ * \param[in] msghandler For errors
+ * \param[in] pot        The angle potential
+ * \param[in] thIndex    The index of the angle parameter, if any
+ * \param[in] params     The parameters of the angle
+ * \return the reference angle in radians
+ */
+static double referenceAngle(MsgHandler                *msghandler,
+                             Potential                  pot,
+                             int                        thIndex,
+                             const std::vector<double> &params)
+{
+    if (Potential::CROSS_BOND_ANGLES != pot)
+    {
+        return params[thIndex];
+    }
+    double r1e = params[cbaR1E];
+    double r2e = params[cbaR2E];
+    double r3e = params[cbaR3E];
+    if (r1e <= 0 || r2e <= 0 || r3e < std::abs(r1e - r2e) || r3e > r1e + r2e)
+    {
+        constraintError(msghandler,
+                        gmx::formatString("No angle for CROSS_BOND_ANGLES with r1e = %g, r2e = %g and r3e = %g nm in Constrainer",
+                                          r1e, r2e, r3e));
+        return 0;
+    }
+    double cosTheta = (r1e*r1e + r2e*r2e - r3e*r3e)/(2*r1e*r2e);
+    return std::acos(std::clamp(cosTheta, -1.0, 1.0));
+}
+
 void Constrainer::addConstraint(int ai, int aj, double length)
 {
     pairs_.push_back({ ai, aj });
@@ -255,12 +289,20 @@ void Constrainer::makeConstraintList(MsgHandler                   *msghandler,
     {
         return;
     }
-    auto thIndex = parameterIndex(msghandler,
-                                  pd->findForcesConst(InteractionType::ANGLES).potential(),
-                                  { { Potential::HARMONIC_ANGLES, angleANGLE },
-                                    { Potential::UREY_BRADLEY_ANGLES, ubANGLE },
-                                    { Potential::QUARTIC_ANGLES, qaANGLE } });
+    auto anglePot = pd->findForcesConst(InteractionType::ANGLES).potential();
+    // CROSS_BOND_ANGLES has no angle parameter, see referenceAngle
+    auto thIndex  = parameterIndex(msghandler, anglePot,
+                                   { { Potential::HARMONIC_ANGLES, angleANGLE },
+                                     { Potential::UREY_BRADLEY_ANGLES, ubANGLE },
+                                     { Potential::CROSS_BOND_ANGLES, -1 },
+                                     { Potential::QUARTIC_ANGLES, qaANGLE } });
     auto &angles = top->entry(InteractionType::ANGLES);
+    // The reference angle of each angle, in radians
+    std::vector<double> theta;
+    for (const auto &a : angles)
+    {
+        theta.push_back(referenceAngle(msghandler, anglePot, thIndex, a->params()));
+    }
     // Number of bonded neighbours and sum of the reference angles per central atom
     std::vector<int>    nbonded(invmass_.size(), 0);
     std::vector<double> angleSum(invmass_.size(), 0.0);
@@ -269,15 +311,15 @@ void Constrainer::makeConstraintList(MsgHandler                   *msghandler,
         nbonded[b.first.first]  += 1;
         nbonded[b.first.second] += 1;
     }
-    for (const auto &a : angles)
+    for (size_t i = 0; i < angles.size(); i++)
     {
-        angleSum[a->atomIndices()[1]] += a->params()[thIndex];
+        angleSum[angles[i]->atomIndices()[1]] += theta[i];
     }
     // Number of angle constraints per central atom so far
     std::vector<int> nconstrained(invmass_.size(), 0);
-    for (const auto &a : angles)
+    for (size_t i = 0; i < angles.size(); i++)
     {
-        auto &indices = a->atomIndices();
+        auto &indices = angles[i]->atomIndices();
         auto  aj      = indices[1];
         // With n neighbours, 2n-3 angles fix the positions of the
         // neighbours with respect to each other, except for a planar
@@ -288,7 +330,7 @@ void Constrainer::makeConstraintList(MsgHandler                   *msghandler,
         {
             nmax = 2;
         }
-        if (nconstrained[aj] >= nmax || a->params()[thIndex] > 175*DEG2RAD)
+        if (nconstrained[aj] >= nmax || theta[i] > 175*DEG2RAD)
         {
             nredundant_ += 1;
             continue;
@@ -311,9 +353,8 @@ void Constrainer::makeConstraintList(MsgHandler                   *msghandler,
         // Law of cosines, the angle is in radians
         double rij   = bij->second;
         double rjk   = bjk->second;
-        double theta = a->params()[thIndex];
         addConstraint(indices[0], indices[2],
-                      std::sqrt(rij*rij + rjk*rjk - 2*rij*rjk*std::cos(theta)));
+                      std::sqrt(rij*rij + rjk*rjk - 2*rij*rjk*std::cos(theta[i])));
     }
 }
 
