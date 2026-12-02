@@ -209,7 +209,7 @@ static inline S log(S x)
     const double ln2Lo = -2.121944400546905827679E-4;
     S            e;
     S            m     = frexp(x, &e);
-    auto         small = m < 0.70710678118654752440;
+    const auto   small = m < 0.70710678118654752440;
     e     = select(small, e - 1.0, e);
     S f   = select(small, m + m, m) - 1.0;
     S z   = f*f;
