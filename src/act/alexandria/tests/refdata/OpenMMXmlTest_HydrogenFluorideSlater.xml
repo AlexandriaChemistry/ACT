@@ -1,0 +1,83 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
+<ReferenceData>
+  <String Name="Contents"><![CDATA[
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<!DOCTYPE ForceField.dtd PUBLIC "ForceField.dtd" "ForceField.dtd">
+<ForceField>
+  <Info>
+    <Source>Alexandria Chemistry Toolkit</Source>
+    <ActOpenMMFormat>3</ActOpenMMFormat>
+  </Info>
+  <AtomTypes>
+    <Type name="f_1" class="f_b" element="F" mass="18.8984"/>
+    <Type name="f_s_1" class="f_s" mass="0.1"/>
+    <Type name="hf_1" class="h_b" element="H" mass="0.9079"/>
+    <Type name="hf_s_1" class="hf_s" mass="0.1"/>
+    <Type name="v2f1_1" class="v2f1" mass="0"/>
+  </AtomTypes>
+  <Residues>
+    <Residue name="FLU">
+      <Atom name="F1" type="f_1" charge="1.331133479779"/>
+      <Atom name="f_s_1" type="f_s_1" charge="-1"/>
+      <Atom name="H2" type="hf_1" charge="1.397510520221"/>
+      <Atom name="hf_s_2" type="hf_s_1" charge="-1"/>
+      <Atom name="v2f13" type="v2f1_1" charge="-0.728644"/>
+      <VirtualSite type="average2" siteName="v2f13" atomName1="F1" atomName2="H2" weight1="1.27895700" weight2="-0.27895700"/>
+      <Bond atomName1="v2f13" atomName2="F1"/>
+      <Bond atomName1="v2f13" atomName2="H2"/>
+      <Bond atomName1="F1" atomName2="H2"/>
+    </Residue>
+  </Residues>
+  <CustomBondForce energy="(De*((1 - exp(-beta*(r-bondlength)))^2-1)+D0)">
+    <GlobalParameter name="pot-MORSE-BONDS" defaultValue="1"/>
+    <PerBondParameter name="beta"/>
+    <PerBondParameter name="De"/>
+    <PerBondParameter name="D0"/>
+    <PerBondParameter name="bondlength"/>
+    <Bond class1="f_b" class2="h_b" beta="17.2386" De="600.14" D0="0" bondlength="0.0926017"/>
+  </CustomBondForce>
+  <HarmonicAngleForce energy="0"/>
+  <RBTorsionForce energy="0"/>
+  <CustomNonbondedForce energy="select(epsilon*rmin*gamma,( epsilon*((delta + 2*gamma + 6)/(2*gamma)) * (1/(1+((r/rmin)^6))) * (  ((6+delta)/(delta + 2*gamma + 6)) * exp(gamma*(1-(r/rmin))) -1 ) - (epsilon/(1+(r/rmin)^delta)) ),0); rmin=select(rmin1^2+rmin2^2,(rmin1^3+rmin2^3)/(rmin1^2+rmin2^2),0); epsilon=select(rmin1^6+rmin2^6,sqrt(epsilon1*epsilon2)*2*rmin1^3*rmin2^3/(rmin1^6+rmin2^6),0); gamma=select(gamma1*gamma2,gamma1*gamma2*(gamma1+gamma2)/(gamma1^2+gamma2^2),0); delta=0.5*(delta1+delta2)" bondCutoff="0">
+    <GlobalParameter name="pot-GENERALIZED_BUCKINGHAM" defaultValue="1"/>
+    <GlobalParameter name="nexcl" defaultValue="1"/>
+    <PerParticleParameter name="rmin"/>
+    <PerParticleParameter name="epsilon"/>
+    <PerParticleParameter name="gamma"/>
+    <PerParticleParameter name="delta"/>
+    <Atom type="f_1" rmin="0.405394" epsilon="0.2" gamma="16.8275" delta="5"/>
+    <Atom type="f_s_1" rmin="0" epsilon="0" gamma="0" delta="0"/>
+    <Atom type="hf_1" rmin="0.129845" epsilon="0.156878" gamma="8.51836" delta="7.18626"/>
+    <Atom type="hf_s_1" rmin="0" epsilon="0" gamma="0" delta="0"/>
+    <Atom type="v2f1_1" rmin="0.305479" epsilon="0.012696" gamma="0.469455" delta="5.6282"/>
+  </CustomNonbondedForce>
+  <CustomNonbondedForce energy="138.93545764*charge1*charge2*((screen-erf(act_ewald_alpha*r))/r-act_rf_shift); screen=select(zeta1*zeta2,scrss,select(zeta1+zeta2,scrsp,1)); scrsp=yp*(yp^2*tp+0.5*ep*(yp+1)); tp=select(step(1.5-yp),ep*(0.16666666666666666+yp*(0.041666666666666664+yp*(0.0083333333333333332+yp*(0.0013888888888888889+yp*(0.00019841269841269841+yp*(2.4801587301587302e-05+yp*(2.7557319223985893e-06+yp*(2.7557319223985888e-07+yp*(2.505210838544172e-08+yp*(2.08767569878681e-09+yp*(1.6059043836821613e-10+yp*(1.1470745597729725e-11+yp*(7.6471637318198164e-13+yp*(4.7794773323873853e-14+yp*(2.8114572543455206e-15+yp*(1.5619206968586225e-16)))))))))))))))),(1-ep*(1+yp*(1+0.5*yp)))/yp^3); ep=exp(-yp); yp=2*(zeta1+zeta2)*r; scrss=select(step(2-s),sser,select(step(0.5-t),sdir,sbes)); sser=s*(yy*(0.3125-0.0625*x)+s^2*(yy^3*(-0.010416666666666666)+s^2*yy^4*(0.00052083333333333333+s^2*((-6.2003968253968251e-05+x*(1.2400793650793651e-05))+s*((2.4801587301587302e-05)+s*((-6.0281635802469132e-06+x*(-2.4112654320987654e-06+x*(1.7223324514991183e-07)))+s*((1.1022927689594355e-06+x*(1.1022927689594355e-06))+s*((-1.6440446127946129e-07+x*(-2.959280303030303e-07+x*(-4.22754329004329e-08+x*(1.5657567740901075e-09))))+s*((2.08767569878681e-08+x*(5.8454919566030674e-08+x*(2.08767569878681e-08)))+s*((-2.3185244539411208e-09+x*(-9.2740978157644832e-09+x*(-5.9619200244200244e-09+x*(-4.416237055125944e-10+x*(1.0036902398013508e-11)))))+s*((2.2941491195459448e-10+x*(1.2388405245548104e-09+x*(1.2388405245548104e-09+x*(2.2941491195459448e-10))))+s*((-2.0503957755941883e-11+x*(-1.4352770429159317e-10+x*(-2.0503957755941884e-10+x*(-6.8346525853139614e-11+x*(-3.1066602660518006e-12+x*(4.7794773323873853e-14))))))+s*((1.6728170663355849e-12+x*(1.4720790183753148e-11+x*(2.8390095354381069e-11+x*(1.4720790183753148e-11+x*(1.6728170663355849e-12)))))+s*((-1.2563699605356547e-13+x*(-1.3568795573785069e-12+x*(-3.3921988934462676e-12+x*(-2.5127399210713093e-12+x*(-5.1396952931004054e-13+x*(-1.5814447055693553e-14+x*(1.7571607839659504e-16)))))))+s*((8.7467559024082875e-15+x*(1.1370782673130774e-13+x*(3.5736745544125285e-13+x*(3.5736745544125285e-13+x*(1.1370782673130774e-13+x*(8.7467559024082875e-15))))))))))))))))))))); sdir=cA*(t3a+2*a^2*ea)+cB*(t3b+2*b^2*eb)+(a*ea*tq^2*(5-tq)+b*eb*(1-5*tq))*inv; t3a=1-ea*(1+ya*(1+0.5*ya)); t3b=select(step(1.5-yb),eb*yb^3*(0.16666666666666666+yb*(0.041666666666666664+yb*(0.0083333333333333332+yb*(0.0013888888888888889+yb*(0.00019841269841269841+yb*(2.4801587301587302e-05+yb*(2.7557319223985893e-06+yb*(2.7557319223985888e-07+yb*(2.505210838544172e-08+yb*(2.08767569878681e-09+yb*(1.6059043836821613e-10+yb*(1.1470745597729725e-11+yb*(7.6471637318198164e-13+yb*(4.7794773323873853e-14+yb*(2.8114572543455206e-15+yb*(1.5619206968586225e-16)))))))))))))))),1-eb*(1+yb*(1+0.5*yb))); cA=tq^2*(3-tq)*inv; cB=(1-3*tq)*inv; inv=1/(1-tq)^3; tq=t^2; sbes=1-(k0*a0+k1*a1); k0=select(step(2-d),es*(1+d2*(0.16666666666666666+d2*(0.0083333333333333332+d2*(0.00019841269841269841+d2*(2.7557319223985893e-06+d2*(2.505210838544172e-08+d2*(1.6059043836821613e-10+d2*(7.6471637318198164e-13+d2*(2.8114572543455206e-15+d2*(8.2206352466243295e-18+d2*(1.9572941063391263e-20))))))))))),0.5*(eb-ea)/d); k1=select(step(2-d),es*(0.33333333333333331+d2*(0.033333333333333333+d2*(0.0011904761904761906+d2*(2.2045855379188714e-05+d2*(2.5052108385441718e-07+d2*(1.9270852604185937e-09+d2*(1.0706029224547743e-11+d2*(4.498331606952833e-14+d2*(1.4797143443923793e-16+d2*(3.9145882126782523e-19+d2*(8.5099743753875053e-22))))))))))),(0.5*(eb+ea)-0.5*(eb-ea)/d)/d2); a0=1+s*(ca+s*kk); a1=s^2*(x*(1+s*ca)+s*ll); ca=(11+x*(6-x))/16; kk=(1-x)*(3+x)/16; ll=(1+x)*(1+x*(x-10))/16; es=exp(-s); d2=d^2; d=dl*s; ea=exp(-ya); eb=exp(-yb); ya=2*a; yb=2*b; a=zi*r; b=zj*r; yy=4*zi*zj/zs^2; x=dl^2; dl=(zi-zj)/zs; t=zj/zi; s=zs*r; zs=zi+zj; zi=max(zeta1,zeta2); zj=min(zeta1,zeta2)" bondCutoff="0">
+    <GlobalParameter name="pot-COULOMB_SLATER" defaultValue="1"/>
+    <GlobalParameter name="nexcl" defaultValue="1"/>
+    <GlobalParameter name="act_ewald_alpha" defaultValue="0"/>
+    <GlobalParameter name="act_rf_shift" defaultValue="0"/>
+    <UseAttributeFromResidue name="charge"/>
+    <PerParticleParameter name="charge"/>
+    <PerParticleParameter name="zeta"/>
+    <Atom type="f_1" zeta="16.4273"/>
+    <Atom type="f_s_1" zeta="13.8246"/>
+    <Atom type="hf_1" zeta="15.5845"/>
+    <Atom type="hf_s_1" zeta="16.8181"/>
+    <Atom type="v2f1_1" zeta="19.828"/>
+  </CustomNonbondedForce>
+  <NonbondedForce coulomb14scale="1" lj14scale="1">
+    <UseAttributeFromResidue name="charge"/>
+    <Atom type="f_1" sigma="1" epsilon="0"/>
+    <Atom type="f_s_1" sigma="1" epsilon="0"/>
+    <Atom type="hf_1" sigma="1" epsilon="0"/>
+    <Atom type="hf_s_1" sigma="1" epsilon="0"/>
+    <Atom type="v2f1_1" sigma="1" epsilon="0"/>
+  </NonbondedForce>
+  <DrudeForce>
+    <Particle type1="f_s_1" type2="f_1" polarizability="0.00125918" charge="-1" thole="0"/>
+    <Particle type1="hf_s_1" type2="hf_1" polarizability="0.000172793" charge="-1" thole="0"/>
+  </DrudeForce>
+</ForceField>
+]]></String>
+</ReferenceData>

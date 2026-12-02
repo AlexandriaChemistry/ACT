@@ -339,6 +339,19 @@ private:
     xmlNodePtr                            bondEnergyPtr_ = nullptr;
     //! The OpenMM class of each OpenMM atom type
     std::map<std::string, std::string>    typeClass_;
+    /*! The row of the charge of each OpenMM atom type, for Slater charges.
+     * It is the row of the particles in the molecules, in which a shell
+     * has the row of its atom, whatever the row of its particle type.
+     */
+    std::map<std::string, int>            chargeRow_;
+    /*! \brief Store the row of the charge of an OpenMM atom type
+     * \param[in] msghandler For an error if the type has another row already
+     * \param[in] openMMtype The OpenMM atom type
+     * \param[in] row        The row of a particle of that type
+     */
+    void setChargeRow(MsgHandler        *msghandler,
+                      const std::string &openMMtype,
+                      int                row);
     /*! The classes of the angles with an energy expression that are not
      * the same in both directions, in the order of their parameters, for
      * each potential
@@ -983,6 +996,19 @@ void OpenMMWriter::addXmlSpecial(xmlNodePtr                       parent,
     }
 }
   
+void OpenMMWriter::setChargeRow(MsgHandler        *msghandler,
+                                const std::string &openMMtype,
+                                int                row)
+{
+    const auto known = chargeRow_.insert({ openMMtype, row });
+    if (!known.second && known.first->second != row)
+    {
+        msghandler->msg(ACTStatus::Error,
+                        gmx::formatString("The particles of OpenMM type %s have charges of rows %d and %d, which OpenMM cannot distinguish.",
+                                          openMMtype.c_str(), known.first->second, row));
+    }
+}
+
 void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
                                    xmlNodePtr                       parent,
                                    const ForceField                *pd,
@@ -1133,7 +1159,27 @@ void OpenMMWriter::addXmlNonbonded(MsgHandler                      *msghandler,
                 add_xml_char(qParamPtr, exml_names(xmlEntryOpenMM::TYPE_RES), type1.c_str());
                 if (!pointCharge)
                 {
-                    add_xml_double(qParamPtr, "zeta", aType->hasParameter(zetaName) ? aType->zeta() : 0.0);
+                    double zeta = aType->hasParameter(zetaName) ? aType->zeta() : 0.0;
+                    if (Potential::COULOMB_SLATER == coulombPotential)
+                    {
+                        // As Coulomb_SS: a charge of row zero is a point
+                        // charge, whatever its width. OpenMM has an
+                        // expression for the first row only, see
+                        // slaterScreening in potential.cpp.
+                        const auto known = chargeRow_.find(type1);
+                        const int  row   = chargeRow_.end() != known ? known->second : aType->row();
+                        if (row > 1)
+                        {
+                            msghandler->msg(ACTStatus::Error,
+                                            gmx::formatString("Slater charges of row %d are not supported for OpenMM, only those of the first row and point charges (row 0): particle type %s. A shell has the row of its atom.",
+                                                              row, fft.first.c_str()));
+                        }
+                        else if (row == 0)
+                        {
+                            zeta = 0;
+                        }
+                    }
+                    add_xml_double(qParamPtr, "zeta", zeta);
                 }
                 // The NonbondedForce needs Lennard-Jones parameters for
                 // each particle type, but its direct space part is not
@@ -1706,6 +1752,7 @@ void OpenMMWriter::addXmlForceField(MsgHandler                *msghandler,
                     typeClass_[openMMtype] = openMMclass;
                 }
                 int reali = tellme_RealAtom(i, myatoms);
+                setChargeRow(msghandler, openMMtype, myatoms[i].row());
 
                 if (myatoms[i].pType() == ActParticle::Atom || myatoms[i].pType() == ActParticle::Vsite)
                 {
@@ -1777,6 +1824,7 @@ void OpenMMWriter::addXmlForceField(MsgHandler                *msghandler,
                             drudeParticles.push_back({ ffType, openMMtype, shellType });
                         }
                         const auto &shellType = known->second;
+                        setChargeRow(msghandler, shellType, myatoms[shell].row());
                         add_xml_char(baby, exml_names(xmlEntryOpenMM::NAME), shellName.c_str());
                         add_xml_char(baby, exml_names(xmlEntryOpenMM::TYPE_RES), shellType.c_str());
                         add_xml_double(baby, exml_names(xmlEntryOpenMM::CHARGE_RES), myatoms[shell].charge()*epsr_fac);
