@@ -132,6 +132,11 @@ The forces of the second and third form follow in the same way.
 Compared to a calculation with 80 digits the relative error is below :math:`4 \times 10^{-7}` for the energy and below :math:`3 \times 10^{-6}` for the force, for all widths and distances.
 A force field with Slater charges of higher rows is computed on the processor.
 
+On the processor, charges of the first row and point charges are computed with the same three forms in an explicit SIMD kernel, for all conformations of a molecule at once.
+In single precision it uses the series and thresholds of the GPU.
+In double precision it uses the Taylor series to :math:`s^{22}` for :math:`s < 1`, 11 terms of the series of the :math:`k_n` and 18 terms of the series of :math:`\tau_3`, which gives a relative error of about :math:`2 \times 10^{-15}` for the energy and the force, also for close widths, where the integrals of Eqn. :eq:`hentschke` lose digits.
+Charges of higher rows are computed from those integrals, one pair at a time.
+
 .. index::
    single: Slater charge; OpenMM
    single: OpenMM; Slater charge

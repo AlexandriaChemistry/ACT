@@ -62,6 +62,7 @@
 #include "act/forces/simd_information.h"
 #include "act/forces/ttdamping.h"
 #include "act/gpu/gpu.h"
+#include "act/gpu/tests/slater1sreferences.h"
 #include "act/molprop/topologyentry.h"
 #include "act/topology/actatom.h"
 #include "act/topology/coords_energy.h"
@@ -525,9 +526,10 @@ protected:
     }
 
     /*! \brief Compare COULOMB_SLATER on the GPU with the integrals in double precision for xMany_
-     * There is no explicit SIMD for Slater charges to compare with, see
-     * compareGpu, therefore the energies and forces are summed here from
-     * Coulomb_SS and DCoulomb_SS, as coulombSlaterOne does. Only call
+     * The explicit SIMD kernel for Slater charges uses the same forms as the
+     * GPU, see CoulombSlater in forces_explicit_simd.cpp, therefore the
+     * energies and forces are summed here from Coulomb_SS and DCoulomb_SS,
+     * as coulombSlaterOne does, instead of compareGpu. Only call
      * this if gpu::useGpu() returns true, in single precision.
      * \param[in] entries  The interactions
      * \param[in] epsilonr Relative dielectric constant
@@ -1321,6 +1323,129 @@ TEST_F(ForcesSimdTest, CoulombSlater)
 {
     setWidths(pairs({ 25, 20 }));
     test(Potential::COULOMB_SLATER, pairs({ 25, 20 }));
+}
+
+// Test: Slater charges of the first row and point charges, which the
+// explicit SIMD kernel computes, as the code that computes them one
+// conformation at a time and with finite differences of the energy
+TEST_F(ForcesSimdTest, CoulombSlaterFirstRow)
+{
+    setWidths(pairs({ 25, 20 }));
+    setRows({ 1, 1, 0, 1, 1, 0, 1 });
+    test(Potential::COULOMB_SLATER, pairs({ 25, 20 }));
+}
+
+// Test: as CoulombSlaterFirstRow, with second charges of the first row and
+// point charges
+TEST_F(ForcesSimdTest, CoulombSlaterFirstRowSecondCharges)
+{
+    setWidths(pairs({ 25, 20 }));
+    setRows({ 1, 1, 0, 1, 1, 0, 1 });
+    const auto original = atoms_;
+    testSecondCharges(Potential::COULOMB_SLATER, pairs({ 25, 20 }));
+    atoms_ = original;
+}
+
+/*! \brief Energy and the force on the second particle of two particles with charges of one at distance r along x
+ * \param[in]  atoms     The two particles
+ * \param[in]  distances The distances, one conformation each
+ * \param[out] energies  The energy of each conformation
+ * \param[out] forces    The force along x on the second particle of each conformation
+ */
+static void slaterPair(const std::vector<ActAtom> &atoms, const std::vector<float> &distances,
+                       std::vector<double> *energies, std::vector<double> *forces)
+{
+    TopologyEntryVector entries;
+    TopologyEntry       te;
+    te.addAtom(0);
+    te.addAtom(1);
+    entries.emplace_back(std::move(te));
+    ConformationData coords;
+    coords.confs.resize(distances.size());
+    for (size_t c = 0; c < distances.size(); c++)
+    {
+        coords.setX(c, { { 0, 0, 0 }, { distances[c], 0, 0 } });
+    }
+    computePotential(nullptr, Potential::COULOMB_SLATER, entries, atoms, &coords, 1, true);
+    energies->clear();
+    forces->clear();
+    for (size_t c = 0; c < distances.size(); c++)
+    {
+        energies->push_back(coords.energies.energies(c).at(InteractionType::EPOT));
+        forces->push_back(coords.f(c)[1][XX]);
+    }
+}
+
+// Test: the explicit SIMD kernel for Slater charges of the first row gives
+// the integral and its derivative computed with 80 digits, for equal, close
+// and very different widths and for a Slater and a point charge, at all its
+// forms and close to where it changes from one to the other. In double
+// precision it has double precision, the code it replaces has not, for
+// close widths.
+TEST_F(ForcesSimdTest, CoulombSlaterFirstRowReferences)
+{
+    if (!useExplicitSimd())
+    {
+        std::printf("CoulombSlaterFirstRowReferences skipped: no explicit SIMD on this processor\n");
+        return;
+    }
+#if GMX_DOUBLE
+    const double energyTolerance = 2e-14;
+    const double forceTolerance  = 2e-13;
+#else
+    const double energyTolerance = 1e-6;
+    const double forceTolerance  = 5e-6;
+#endif
+    // The references, grouped by their widths: as two Slater charges, and
+    // as a Slater charge with a point charge of row 0 or without width
+    std::map<std::pair<float, float>, std::vector<std::pair<float, std::pair<double, double>>>> groups;
+    for (const auto &ref : slater1s::slaterReferences)
+    {
+        groups[{ ref.zi, ref.zj }].push_back({ ref.r, { ref.energy, ref.force } });
+    }
+    for (const auto &ref : slater1s::nuclearReferences)
+    {
+        groups[{ ref.zeta, 0.0f }].push_back({ ref.r, { ref.energy, ref.force } });
+    }
+    size_t checked = 0;
+    for (const auto &g : groups)
+    {
+        for (int pointRow : { 0, 1 })
+        {
+            if (g.first.second != 0 && pointRow == 0)
+            {
+                continue;
+            }
+            std::vector<ActAtom> atoms;
+            atoms.emplace_back("A", "C", "c", ActParticle::Atom, 6, 12.0, 1.0, 1);
+            atoms.emplace_back("B", "C", "c", ActParticle::Atom, 6, 12.0, 1.0, g.first.second == 0 ? pointRow : 1);
+            atoms[0].setZeta(g.first.first);
+            // A point charge of row 0 has a width, which is not used
+            atoms[1].setZeta(g.first.second == 0 && pointRow == 0 ? 17.0 : g.first.second);
+            std::vector<float> distances;
+            for (const auto &v : g.second)
+            {
+                distances.push_back(v.first);
+            }
+            std::vector<double> e, f;
+            slaterPair(atoms, distances, &e, &f);
+            for (size_t c = 0; c < distances.size(); c++)
+            {
+                const double r    = distances[c];
+                const double eRef = ONE_4PI_EPS0*g.second[c].second.first;
+                const double fRef = ONE_4PI_EPS0*g.second[c].second.second*r;
+                SCOPED_TRACE(gmx::formatString("r %g widths %g %g, point charge of row %d",
+                                               r, g.first.first, g.first.second, pointRow));
+                EXPECT_NEAR(eRef, e[c], energyTolerance*std::abs(eRef));
+                // The force goes to zero with the distance, the energy over the
+                // distance is the scale there
+                const double scale = (r > 0) ? std::max(std::abs(fRef), std::abs(eRef)/r) : 1;
+                EXPECT_NEAR(fRef, f[c], forceTolerance*scale);
+                checked += 1;
+            }
+        }
+    }
+    EXPECT_EQ(slater1s::slaterReferences.size() + 2*slater1s::nuclearReferences.size(), checked);
 }
 
 TEST_F(ForcesSimdTest, CoulombPointSecondCharges)

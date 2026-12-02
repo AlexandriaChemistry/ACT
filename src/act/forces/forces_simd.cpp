@@ -2358,7 +2358,9 @@ static bool dispatchPotential(Potential                   mypot,
                                                       ONE_INTERACTION_ATOMS_EPSR(coulombGaussianOne) });
         break;
     case Potential::COULOMB_SLATER:
-        // The Slater integrals are not inlined, so this cannot be vectorized
+        // The Slater integrals are not inlined, so this cannot be vectorized.
+        // Charges of the rows 0 and 1 have an explicit SIMD kernel, see
+        // CoulombSlater in forces_explicit_simd.cpp.
         func.template operator()<2, false>(ONE_INTERACTION_ATOMS_EPSR(coulombSlaterOne));
         break;
     case Potential::POLARIZATION:
