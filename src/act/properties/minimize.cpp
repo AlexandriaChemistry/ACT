@@ -69,16 +69,24 @@
 namespace alexandria
 {
 
-//! \brief Add energies to a json tree
-static void addEnergies(JsonTree                                *jtree,
-                        const char                              *name,
-                        const std::map<InteractionType, double> &energies)
+int energyDecimals()
+{
+#if GMX_DOUBLE
+    return 5;
+#else
+    return 4;
+#endif
+}
+
+void addEnergies(JsonTree                                *jtree,
+                 const char                              *name,
+                 const std::map<InteractionType, double> &energies)
 {
     JsonTree    jtener(name);
     const std::string unit("kJ/mol");
     for (const auto &ener : energies)
     {
-        const auto val = gmx::formatString("%.4f", ener.second);
+        const auto val = gmx::formatString("%.*f", energyDecimals(), ener.second);
         jtener.addValueUnit(interactionTypeToString(ener.first),
                             val, unit);
     }

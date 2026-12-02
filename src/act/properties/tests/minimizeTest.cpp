@@ -41,7 +41,9 @@
 #include <gtest/gtest.h>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <regex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -55,6 +57,7 @@
 #include "act/testutils/output_checks.h"
 #include "act/topology/actmol.h"
 #include "gromacs/utility/exceptions.h"
+#include "gromacs/utility/real.h"
 #include "testutils/cmdlinetest.h"
 #include "testutils/refdata.h"
 #include "testutils/testfilemanager.h"
@@ -249,6 +252,46 @@ TEST_F(MinimizeTest, JsonHasStatusRmsdAndEnergies)
     ASSERT_TRUE(after["value"].is_number());
     EXPECT_EQ("kJ/mol", after["unit"].get<std::string>());
     EXPECT_LT(after["value"].get<double>(), before["value"].get<double>());
+}
+
+// Test: The energies are written with five decimals in double precision,
+// and with four in single precision, where a fifth has no meaning
+TEST_F(MinimizeTest, EnergyDecimals)
+{
+#if GMX_DOUBLE
+    EXPECT_EQ(5, energyDecimals());
+#else
+    EXPECT_EQ(4, energyDecimals());
+#endif
+    const auto jsonFile = fileManager().getTemporaryFilePath("decimals.json");
+    ASSERT_EQ(0, runMinimize("acetone.sdf", "ACS-g1.xml", "decimals", {}, jsonFile));
+    const std::ifstream in(jsonFile);
+    ASSERT_TRUE(in.good()) << "Cannot open " << jsonFile;
+    std::stringstream text;
+    text << in.rdbuf();
+    const std::string json = text.str();
+    // The energy terms before the minimization. Zeros at the end of a
+    // number are not written, hence no term has more decimals and at least
+    // one has all of them.
+    const auto begin = json.find("\"Energies before\"");
+    const auto end   = json.find("\"status\"");
+    ASSERT_NE(std::string::npos, begin);
+    ASSERT_NE(std::string::npos, end);
+    ASSERT_LT(begin, end);
+    const std::string energies = json.substr(begin, end - begin);
+    const std::regex  value("\"value\"\\s*:\\s*-?[0-9]+\\.([0-9]+)");
+    int               count = 0;
+    size_t            most  = 0;
+    for (auto found = std::sregex_iterator(energies.begin(), energies.end(), value);
+         found != std::sregex_iterator(); ++found)
+    {
+        const auto decimals = (*found)[1].str().size();
+        EXPECT_LE(decimals, static_cast<size_t>(energyDecimals())) << found->str();
+        most   = std::max(most, decimals);
+        count += 1;
+    }
+    EXPECT_GT(count, 3);
+    EXPECT_EQ(static_cast<size_t>(energyDecimals()), most);
 }
 
 TEST_F(MinimizeTest, JsonDescribesTheMolecule)

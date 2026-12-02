@@ -368,15 +368,7 @@ int runSimulate(MsgHandler                *msghandler,
             std::map<InteractionType, double> energies;
             std::vector<gmx::RVec> forces(actmol.atomsConst().size());
             forceComp.compute(msghandler, &pd, actmol.topology(), &xmin, &forces, &energies);
-            JsonTree jtener("Energies before");
-            const std::string unit("kJ/mol");
-            for (const auto &ener : energies)
-            {
-                const auto val = gmx::formatString("%.4f", ener.second);
-                jtener.addValueUnit(interactionTypeToString(ener.first),
-                                    val, unit);
-            }
-            jtree.addObject(jtener);
+            addEnergies(&jtree, "Energies before", energies);
             if (nfrag == 2)
             {
                 // Make a copy to keep the correct shell coordinates when saving the structure.
