@@ -149,6 +149,25 @@ static inline SimdDouble pow2(SimdDouble n)
     return SimdDouble(_mm512_castsi512_pd(bits));
 }
 
+/*! \brief Split a number into its mantissa and exponent, as std::frexp
+ * \param[in]  a A positive normal number
+ * \param[out] e The exponent
+ * \return the mantissa m, with a = m 2^e and 1/2 <= m < 1
+ */
+static inline SimdDouble frexp(SimdDouble a, SimdDouble *e)
+{
+    const __m512i bits  = _mm512_castpd_si512(a.v);
+    // The biased exponent as the mantissa of 2^52, which is then subtracted,
+    // since converting 64-bit integers needs AVX512DQ
+    const __m512i magic = _mm512_set1_epi64(0x4330000000000000LL);
+    const __m512d ex    = _mm512_sub_pd(_mm512_castsi512_pd(_mm512_or_si512(_mm512_srli_epi64(bits, 52), magic)),
+                                        _mm512_set1_pd(4503599627370496.0 + 1022.0));
+    *e = SimdDouble(ex);
+    const __m512i m = _mm512_or_si512(_mm512_and_si512(bits, _mm512_set1_epi64(0x000fffffffffffffLL)),
+                                      _mm512_set1_epi64(0x3fe0000000000000LL));
+    return SimdDouble(_mm512_castsi512_pd(m));
+}
+
 //! Number of floats in a SimdFloat
 constexpr size_t simdFloatWidth = 16;
 
@@ -296,6 +315,16 @@ static inline SimdFloat pow2(SimdFloat n)
 {
     __m512i bits = _mm512_slli_epi32(_mm512_add_epi32(_mm512_cvtps_epi32(n.v), _mm512_set1_epi32(127)), 23);
     return SimdFloat(_mm512_castsi512_ps(bits));
+}
+
+//! \copydoc frexp(SimdDouble, SimdDouble *)
+static inline SimdFloat frexp(SimdFloat a, SimdFloat *e)
+{
+    const __m512i bits = _mm512_castps_si512(a.v);
+    *e = SimdFloat(_mm512_sub_ps(_mm512_cvtepi32_ps(_mm512_srli_epi32(bits, 23)), _mm512_set1_ps(126.0f)));
+    const __m512i m = _mm512_or_si512(_mm512_and_si512(bits, _mm512_set1_epi32(0x007fffff)),
+                                      _mm512_set1_epi32(0x3f000000));
+    return SimdFloat(_mm512_castsi512_ps(m));
 }
 
 } // namespace simd

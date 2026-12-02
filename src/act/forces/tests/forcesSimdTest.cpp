@@ -966,6 +966,17 @@ TEST_F(ForcesSimdTest, GeneralizedBuckingham)
     test(Potential::GENERALIZED_BUCKINGHAM, inter);
 }
 
+// Test: generalized Buckingham with a delta that is not an integer, such
+// as the small ones of the force fields of ACT, for which the explicit SIMD
+// kernel computes the power with simd::pow
+TEST_F(ForcesSimdTest, GeneralizedBuckinghamRealDelta)
+{
+    auto inter = pairs({ 0.35, 0.5, 12, 0.39 });
+    inter[2].params = { 0.30, 0.8, 10, 4.5 };
+    inter[4].params = { 0.40, 0.2, 14, 0.07 };
+    test(Potential::GENERALIZED_BUCKINGHAM, inter);
+}
+
 TEST_F(ForcesSimdTest, CoulombPoint)
 {
     setWidths(pairs({ 0, 0 }));

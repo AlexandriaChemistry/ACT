@@ -478,6 +478,59 @@ struct WangBuckingham
     }
 };
 
+/*! \brief Generalized Buckingham
+ * As generalizedBhamOne in forces_simd.cpp, Werhahn et al. Chem. Phys.
+ * Lett. 619 (2015) 133-138, Eqn. 6, with the power of the real exponent
+ * delta from simd::pow.
+ */
+struct GeneralizedBuckingham
+{
+    //! \copydoc LJ12_6::prepare
+    template <typename E>
+    static bool prepare(const E &b, const std::vector<ActAtom> &, double, double *p)
+    {
+        auto &params  = b.params();
+        auto  rmin    = params[gbhRMIN];
+        auto  epsilon = params[gbhEPSILON];
+        auto  gamma   = params[gbhGAMMA];
+        auto  delta   = params[gbhDELTA];
+        p[0] = 1/rmin;
+        p[1] = epsilon;
+        p[2] = gamma;
+        p[3] = delta;
+        // 6 + delta and 6 + delta + 2 gamma
+        p[4] = 6 + delta;
+        p[5] = 6 + delta + 2*gamma;
+        return epsilon > 0 && gamma > 0 && rmin > 0 && delta > 0;
+    }
+    //! \copydoc LJ12_6::compute
+    template <typename S>
+    static void compute(const double *p, S rsq, S *e, S *fscal)
+    {
+        const double epsilon = p[1];
+        const double gamma   = p[2];
+        const double delta   = p[3];
+        const double delta6  = p[4];
+        S rinv       = simd::invsqrt(rsq);
+        S rstar      = rsq*rinv*p[0];
+        S rstar2     = rstar*rstar;
+        S rstar5     = rstar2*rstar2*rstar;
+        S rstardelta = simd::pow(rstar, delta);
+        S sixterm    = 1.0 + rstar5*rstar;
+        S delterm    = 1.0 + rstardelta;
+        S expterm    = simd::exp(gamma*(1.0 - rstar));
+        S sixinv     = 1.0/sixterm;
+        S delinv     = 1.0/delterm;
+        S sixdenom   = sixinv*(0.5/gamma);
+        e[0] += (epsilon*delta6)*expterm*sixdenom;
+        e[1] += -epsilon*(p[5]*sixdenom + delinv);
+        S fgbham = (epsilon*0.5*p[0])*
+            ((-6.0/gamma)*(delta6*(1.0 - expterm) + 2*gamma)*rstar5*sixinv*sixinv +
+             delta6*expterm*sixinv - (2*delta)*rstardelta*delinv*delinv/rstar);
+        *fscal = fgbham*rinv;
+    }
+};
+
 //! Buckingham
 struct Buckingham
 {
@@ -2025,6 +2078,7 @@ bool computeExplicitSimdT(Potential                   mypot,
     case Potential::MACDANIEL_SCHMIDT:    return pairs(DoubleExponential{});
     case Potential::WANG_BUCKINGHAM:      return pairs(WangBuckingham{});
     case Potential::BUCKINGHAM:           return pairs(Buckingham{});
+    case Potential::GENERALIZED_BUCKINGHAM: return pairs(GeneralizedBuckingham{});
     case Potential::TANG_TOENNIES:        return pairs(TangToennies{});
     case Potential::TT2b:                 return pairs(TT2b{});
     case Potential::SLATER_ISA_TT:        return pairs(SlaterISATT{});

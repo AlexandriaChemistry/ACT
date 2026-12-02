@@ -144,6 +144,20 @@ static inline SimdDouble pow2(SimdDouble n)
     return SimdDouble(vreinterpretq_f64_s64(bits));
 }
 
+/*! \brief Split a number into its mantissa and exponent, as std::frexp
+ * \param[in]  a A positive normal number
+ * \param[out] e The exponent
+ * \return the mantissa m, with a = m 2^e and 1/2 <= m < 1
+ */
+static inline SimdDouble frexp(SimdDouble a, SimdDouble *e)
+{
+    const int64x2_t bits = vreinterpretq_s64_f64(a.v);
+    *e = SimdDouble(vcvtq_f64_s64(vsubq_s64(vshrq_n_s64(bits, 52), vdupq_n_s64(1022))));
+    const int64x2_t m = vorrq_s64(vandq_s64(bits, vdupq_n_s64(0x000fffffffffffffLL)),
+                                  vdupq_n_s64(0x3fe0000000000000LL));
+    return SimdDouble(vreinterpretq_f64_s64(m));
+}
+
 //! Number of floats in a SimdFloat
 constexpr size_t simdFloatWidth = 4;
 
@@ -267,6 +281,15 @@ static inline SimdFloat pow2(SimdFloat n)
 {
     const int32x4_t bits = vshlq_n_s32(vaddq_s32(vcvtq_s32_f32(n.v), vdupq_n_s32(127)), 23);
     return SimdFloat(vreinterpretq_f32_s32(bits));
+}
+
+//! \copydoc frexp(SimdDouble, SimdDouble *)
+static inline SimdFloat frexp(SimdFloat a, SimdFloat *e)
+{
+    const int32x4_t bits = vreinterpretq_s32_f32(a.v);
+    *e = SimdFloat(vcvtq_f32_s32(vsubq_s32(vshrq_n_s32(bits, 23), vdupq_n_s32(126))));
+    const int32x4_t m = vorrq_s32(vandq_s32(bits, vdupq_n_s32(0x007fffff)), vdupq_n_s32(0x3f000000));
+    return SimdFloat(vreinterpretq_f32_s32(m));
 }
 
 } // namespace simd
