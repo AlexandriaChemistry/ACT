@@ -33,6 +33,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -435,11 +436,18 @@ private:
                           xmlNodePtr                 parent,
                           const ForceField          *pd,
                           const std::vector<ACTMol> &actmols);
-    //! Add topology entries
+    /*! \brief Add topology entries
+     * \param[in]    msghandler    For errors, about what OpenMM does not support
+     * \param[in]    pd            The force field
+     * \param[inout] BondClassUsed The bond classes written so far
+     * \param[in]    topology      The topology of the molecule
+     * \param[in]    molname       The name of the molecule, for errors
+     */
     void addTopologyEntries(MsgHandler                                        *msghandler,
                             const ForceField                                  *pd,
                             std::map<InteractionType, std::set<std::string> > *BondClassUsed,
-                            const Topology                                    *topology);
+                            const Topology                                    *topology,
+                            const std::string                                 &molname);
     //! Generate internal structures
     void makeXmlMap(xmlNodePtr        parent,
                     const ForceField *pd);
@@ -1413,7 +1421,8 @@ void OpenMMWriter::makeXmlMap(xmlNodePtr        parent,
 void OpenMMWriter::addTopologyEntries(MsgHandler                                        *msghandler,
                                       const ForceField                                  *pd,
                                       std::map<InteractionType, std::set<std::string> > *BondClassUsed,
-                                      const Topology                                    *topology)
+                                      const Topology                                    *topology,
+                                      const std::string                                 &molname)
 {
     for (auto &fs : pd->forcesConst())
     {
@@ -1569,15 +1578,29 @@ void OpenMMWriter::addTopologyEntries(MsgHandler                                
                 case Potential::VSITE3OUT:
                 case Potential::VSITE3S:
                 case Potential::VSITE3FD:
+                case Potential::VSITE3FAD:
                 case Potential::VSITE3:
                 case Potential::VSITE2:
+                case Potential::VSITE2FD:
                 case Potential::VSITE1:
+                case Potential::VSITE4:
+                case Potential::VSITE4S:
+                case Potential::VSITE4S3:
                     break;
                 default:
-                    msghandler->msg(ACTStatus::Error,
-                                    gmx::formatString("No OpenMM support for %s (%s) is present or implemented.",
-                                                      interactionTypeToString(fs.first).c_str(),
-                                                      potentialToString(fs.second.potential()).c_str()));
+                    {
+                        // The potential of a virtual site has the name of its
+                        // interaction type
+                        auto       itype = interactionTypeToString(fs.first);
+                        const auto pot   = potentialToString(fs.second.potential());
+                        if (pot != itype)
+                        {
+                            itype += " with potential " + pot;
+                        }
+                        msghandler->msg(ACTStatus::Error,
+                                        gmx::formatString("%s (%s) of %s cannot be written for OpenMM, since the interface of ACT does not support it. A force field without it is needed for OpenMM, while alexandria simulate can use this one. See the section on the ACT-OpenMM interface in the manual for what is supported.",
+                                                          itype.c_str(), bondId.c_str(), molname.c_str()));
+                    }
                 }
             }
         }
@@ -1591,6 +1614,103 @@ static void add_xml_weight(xmlNodePtr  parent,
 {
     const auto w1 = gmx::formatString("%.8f", w);
     add_xml_char(parent, wname, w1.c_str());
+}
+
+/*! \brief The weights of a virtual site that is a local coordinate site in OpenMM
+ *
+ * OpenMM puts a local coordinate site at
+ * origin + p1 x + p2 y + p3 z, where the origin is the sum of the
+ * positions of the atoms with the weights wo, which add up to one, and
+ * x, y and z are an orthonormal frame: x is the normalized sum of the
+ * positions with the weights wx, z the normalized cross product of x and
+ * the sum with the weights wy, and y = z x x. The weights wx and wy add
+ * up to zero. A direction of length zero is left zero by OpenMM, hence
+ * a site that only needs x can have zero weights wy. The sites of ACT
+ * are those of VsiteHandler, with the atoms in the order of the entry:
+ * - VSITE2FD: at the distance a from atom i along the bond to j,
+ * - VSITE3FD: at the distance b from the central atom j along
+ *   r_ji + a r_jk,
+ * - VSITE3FAD: at the distance d from atom i, at the angle theta with
+ *   the bond from i to j, in the plane of i, j and k, on the side of k,
+ * - VSITE4, VSITE4S and VSITE4S3: linear combinations of the positions
+ *   of four atoms, with the weights as origin and p = 0. The frame
+ *   does not matter then.
+ * \param[in]  itype   The type of virtual site
+ * \param[in]  indices The atoms of the entry, the site last
+ * \param[in]  params  The parameters of the site
+ * \param[out] weights The weights wo, wx and wy of each atom
+ * \param[out] local   The local position p
+ * \return whether the site is a local coordinate site
+ */
+static bool localCoordinates(InteractionType                         itype,
+                             const std::vector<int>                 &indices,
+                             const std::vector<double>              &params,
+                             std::map<int, std::array<double, 3>>   *weights,
+                             std::array<double, 3>                  *local)
+{
+    weights->clear();
+    *local = { 0, 0, 0 };
+    switch (itype)
+    {
+    case InteractionType::VSITE2FD:
+        *weights = { { indices[0], { 1, -1, 0 } },
+                     { indices[1], { 0,  1, 0 } } };
+        *local   = { params[vsite2fdA], 0, 0 };
+        break;
+    case InteractionType::VSITE3FD:
+        {
+            // The y axis, from i to k, only completes the frame
+            double a = params[vsite3fdA];
+            *weights = { { indices[0], { 0,  1,  -1 } },
+                         { indices[1], { 1, -1-a, 0 } },
+                         { indices[2], { 0,  a,   1 } } };
+            *local   = { params[vsite3fdB], 0, 0 };
+        }
+        break;
+    case InteractionType::VSITE3FAD:
+        {
+            // The part of r_jk perpendicular to r_ij is the y axis
+            double theta = params[vsite3fadA];
+            double d     = params[vsite3fadB];
+            *weights = { { indices[0], { 1, -1,  0 } },
+                         { indices[1], { 0,  1, -1 } },
+                         { indices[2], { 0,  0,  1 } } };
+            *local   = { d*std::cos(theta), d*std::sin(theta), 0 };
+        }
+        break;
+    case InteractionType::VSITE4:
+    case InteractionType::VSITE4S:
+    case InteractionType::VSITE4S3:
+        {
+            // The weights of the atoms in the order of the entry
+            std::array<double, 4> wo;
+            if (InteractionType::VSITE4 == itype)
+            {
+                wo = { params[vsite4A], 1 - params[vsite4A] - params[vsite4B] - params[vsite4C],
+                       params[vsite4B], params[vsite4C] };
+            }
+            else if (InteractionType::VSITE4S == itype)
+            {
+                wo = { params[vsite4sA], 1 - params[vsite4sA] - 2*params[vsite4sB],
+                       params[vsite4sB], params[vsite4sB] };
+            }
+            else
+            {
+                // The central atom comes first
+                double a = params[vsite4s3A];
+                wo = { 1 - 3*a, a, a, a };
+            }
+            // Any frame will do, since the site is at its origin
+            *weights = { { indices[0], { wo[0], -1, -1 } },
+                         { indices[1], { wo[1],  1,  0 } },
+                         { indices[2], { wo[2],  0,  1 } },
+                         { indices[3], { wo[3],  0,  0 } } };
+        }
+        break;
+    default:
+        return false;
+    }
+    return true;
 }
 
 void OpenMMWriter::addXmlForceField(MsgHandler                *msghandler,
@@ -1841,7 +1961,12 @@ void OpenMMWriter::addXmlForceField(MsgHandler                *msghandler,
                             { InteractionType::VSITE3OUTS, "outOfPlane" },
                             { InteractionType::VSITE3,     "average3"   },
                             { InteractionType::VSITE3S,    "average3"   },
-                            { InteractionType::VSITE3FD,   "localCoords" }
+                            { InteractionType::VSITE2FD,   "localCoords" },
+                            { InteractionType::VSITE3FD,   "localCoords" },
+                            { InteractionType::VSITE3FAD,  "localCoords" },
+                            { InteractionType::VSITE4,     "localCoords" },
+                            { InteractionType::VSITE4S,    "localCoords" },
+                            { InteractionType::VSITE4S3,   "localCoords" }
                         };
                         for(const auto &itp : itypes)
                         {
@@ -1939,23 +2064,17 @@ void OpenMMWriter::addXmlForceField(MsgHandler                *msghandler,
                                             add_xml_weight(baby, "weightCross", sign*p[2]);
                                         }
                                         break;
+                                    case InteractionType::VSITE2FD:
                                     case InteractionType::VSITE3FD:
+                                    case InteractionType::VSITE3FAD:
+                                    case InteractionType::VSITE4:
+                                    case InteractionType::VSITE4S:
+                                    case InteractionType::VSITE4S3:
                                         {
-                                            // ACT puts the site at the distance b from the
-                                            // central atom j, along r_ji + a r_jk, see
-                                            // VsiteHandler. OpenMM normalizes the x axis of a
-                                            // local coordinate site, whose origin is atom j,
-                                            // so the site is at (b, 0, 0). The y axis, from i
-                                            // to k, only completes the frame.
-                                            auto       p  = ee->params();
-                                            const int  ai = indices[0];
-                                            const int  aj = indices[1];
-                                            const int  ak = indices[2];
-                                            std::map<int, std::vector<double>> w = {
-                                                { ai, { 0, 1, -1 } },
-                                                { aj, { 1, -1-p[0], 0 } },
-                                                { ak, { 0, p[0], 1 } }
-                                            };
+                                            // A local coordinate site, see localCoordinates
+                                            std::map<int, std::array<double, 3>> w;
+                                            std::array<double, 3>                local;
+                                            localCoordinates(itp.first, indices, ee->params(), &w, &local);
                                             int nw = 1;
                                             for (const auto &parent : cores)
                                             {
@@ -1965,9 +2084,9 @@ void OpenMMWriter::addXmlForceField(MsgHandler                *msghandler,
                                                 add_xml_weight(baby, gmx::formatString("wy%d", nw).c_str(), wp[2]);
                                                 nw += 1;
                                             }
-                                            add_xml_weight(baby, "p1", p[1]);
-                                            add_xml_weight(baby, "p2", 0);
-                                            add_xml_weight(baby, "p3", 0);
+                                            add_xml_weight(baby, "p1", local[0]);
+                                            add_xml_weight(baby, "p2", local[1]);
+                                            add_xml_weight(baby, "p3", local[2]);
                                         }
                                         break;
                                     case InteractionType::VSITE3OUTS:
@@ -1994,7 +2113,7 @@ void OpenMMWriter::addXmlForceField(MsgHandler                *msghandler,
             // Add bonds
             addXmlResidueBonds(residuePtr, pd, &topologies[fff]);
             // Add bond types.
-            addTopologyEntries(msghandler, pd, &BondClassUsed, actmol.topology());
+            addTopologyEntries(msghandler, pd, &BondClassUsed, actmol.topology(), actmol.getMolname());
         }
     }
     // The angle forces are complete now

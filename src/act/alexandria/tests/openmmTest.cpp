@@ -586,6 +586,35 @@ TEST_F(OpenMMXmlTest, WaterVsite3FD)
     testOpenMM("ACS-v3fds", "water.sdf", true);
 }
 
+// Test: VSITE2FD on hydrogen fluoride, a site at a fixed distance along
+// the bond, which is a local coordinate site in OpenMM with only an x axis
+TEST_F(OpenMMXmlTest, HydrogenFluorideVsite2FD)
+{
+    testOpenMM("HF-vsite2fd", "hydrogen-fluoride.sdf", true);
+}
+
+// Test: VSITE3FAD on water, a site at a fixed distance and angle, which
+// is a local coordinate site in OpenMM
+TEST_F(OpenMMXmlTest, WaterVsite3FAD)
+{
+    testOpenMM("ACS-v3fad", "water.sdf", true);
+}
+
+// Test: the four particle virtual sites VSITE4 and VSITE4S of the amine of
+// methylamine, which are local coordinate sites in OpenMM with the site at
+// the origin
+TEST_F(OpenMMXmlTest, MethylamineVsite4)
+{
+    testOpenMM("ACS-pg-vs3", "methylamine.sdf", true);
+}
+
+// Test: the four particle virtual site of ammonia, with three symmetric
+// atoms
+TEST_F(OpenMMXmlTest, AmmoniaVsite4S3)
+{
+    testOpenMM("ACS-pg-vs3", "ammonia.sdf", true);
+}
+
 // Test: Slater charges of the first row on the atoms, the shells and the
 // virtual site of hydrogen fluoride, with the expression for their
 // screening
@@ -611,23 +640,6 @@ TEST(OpenMMXmlSlaterTest, SecondRowRefused)
     ForceComputer fcomp(1e-7, 25, 1.0);
     std::vector<ACTMol> mps;
     const auto dataName = gmx::test::TestFileManager::getInputFilePath("molecules/water.sdf");
-    initACTMol(&msghandler, dataName, ff, &fcomp, &mps);
-    ASSERT_TRUE(msghandler.ok());
-    gmx::test::TestFileManager tfm;
-    writeOpenMM(&msghandler, tfm.getTemporaryFilePath("xml"), ff, mps, 0.1, 1, true);
-    EXPECT_FALSE(msghandler.ok());
-}
-
-// Test: OpenMM has no four particle virtual sites, hence the amine of
-// methylamine cannot be written
-TEST(OpenMMXmlVsite4Test, Methylamine)
-{
-    MsgHandler msghandler;
-    msghandler.setPrintLevel(ACTStatus::Fatal);
-    auto          ff = getForceField("ACS-pg-vs3");
-    ForceComputer fcomp(1e-7, 25, 1.0);
-    std::vector<ACTMol> mps;
-    const auto dataName = gmx::test::TestFileManager::getInputFilePath("molecules/methylamine.sdf");
     initACTMol(&msghandler, dataName, ff, &fcomp, &mps);
     ASSERT_TRUE(msghandler.ok());
     gmx::test::TestFileManager tfm;
