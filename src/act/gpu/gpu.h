@@ -1463,6 +1463,8 @@ struct ChainMolecule
     uint32_t skippable   = 0;
     //! Whether it has deviations of the multipoles, see computeMultipoles
     uint32_t multipole   = 0;
+    //! Its reference forces among DeviationSystem::forces, -1 if none
+    int32_t  force       = -1;
     //! The replica, whose parameters it has, see ChainSystem::nreplica
     uint32_t replica     = 0;
     //! Its blocks of the two monomers and the dimer, -1 if none, whose
@@ -1496,7 +1498,9 @@ enum ChainTermKind : int32_t
     //! The bounds of the charges
     chainTermBounds = 2,
     //! The multipoles, ChainTerm::index 0 for the dipole, 1 for the quadrupole
-    chainTermMultipole = 3
+    chainTermMultipole = 3,
+    //! The forces on the atoms
+    chainTermForce  = 4
 };
 
 //! A term of the total chi squared, in the order of the fitting targets
@@ -1565,7 +1569,7 @@ void createChain(System *system, const ChainSystem &chain);
  * In this order: the values of its parameters, the sums of its dimer
  * (two per target), the terms of its potential energy (two per
  * conformation), the deviations of its multipoles (four, see
- * computeMultipoles) and its bound.
+ * computeMultipoles), the sums of its forces (two) and its bound.
  * \param[in] system The system
  * \param[in] mol    The molecule
  * \return The number of values of one set
