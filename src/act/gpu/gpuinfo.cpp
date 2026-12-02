@@ -139,6 +139,20 @@ int amdGpusOfNode(const std::string &topology)
     return gpus;
 }
 
+GpuVendor vendorOfNode(const std::string &dev)
+{
+    const std::filesystem::path directory(dev);
+    std::error_code             error;
+    const bool nvidia = (std::filesystem::exists(directory / "nvidiactl", error) ||
+                         std::filesystem::exists(directory / "nvidia0", error));
+    const bool amd    = std::filesystem::exists(directory / "kfd", error);
+    if (nvidia != amd)
+    {
+        return nvidia ? GpuVendor::Nvidia : GpuVendor::Amd;
+    }
+    return GpuVendor::Unknown;
+}
+
 //! The processes and GPUs of this node, see setNodeLayout
 static std::pair<int, int> &nodeLayout()
 {

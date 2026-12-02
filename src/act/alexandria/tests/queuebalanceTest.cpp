@@ -194,6 +194,99 @@ TEST(LockstepPlanTest, ManyIndividualsPerGpu)
     EXPECT_EQ(7u, plan.rounds);
 }
 
+// Test: The most middlemen on a GPU: as many as its memory holds, each
+// process with twice the memory of a context and one of them the master,
+// and at most maxMiddlemenPerGpu on GPUs that take a limited number of
+// processes or of which the memory is not known
+TEST(LockstepPlanTest, MiddlemenOnGpu)
+{
+    GpuLimit limit = GpuLimit::None;
+    // Nothing known
+    EXPECT_EQ(maxMiddlemenPerGpu, middlemenOnGpu(GpuLimits(), &limit));
+    EXPECT_EQ(GpuLimit::Processes, limit);
+    // Any number of processes, but the memory is not known
+    EXPECT_EQ(maxMiddlemenPerGpu, middlemenOnGpu({ false, 0 }, &limit));
+    EXPECT_EQ(GpuLimit::Processes, limit);
+    // 11.7 GB (GTX 1080 Ti): 15 processes of 700 MB in 90% of it
+    EXPECT_EQ(14u, middlemenOnGpu({ true, 11.7e9 }, &limit));
+    EXPECT_EQ(GpuLimit::Memory, limit);
+    // 96 GB with a limited number of processes: the memory would hold 122
+    EXPECT_EQ(maxMiddlemenPerGpu, middlemenOnGpu({ true, 96e9 }, &limit));
+    EXPECT_EQ(GpuLimit::Processes, limit);
+    // 64 GB (a GCD of an MI250X) with any number of processes
+    EXPECT_EQ(81u, middlemenOnGpu({ false, 64e9 }, &limit));
+    EXPECT_EQ(GpuLimit::Memory, limit);
+    // A GPU with little memory still gets one
+    EXPECT_EQ(2u, middlemenOnGpu({ true, 2.4e9 }));
+    EXPECT_EQ(1u, middlemenOnGpu({ true, 2e9 }));
+    EXPECT_EQ(1u, middlemenOnGpu({ false, 1e8 }, &limit));
+    EXPECT_EQ(GpuLimit::Memory, limit);
+    EXPECT_EQ(middlemenOnGpu({ true, 0 }), middlemenOnGpu({ true, -1 }));
+}
+
+// Test: The memory of the GPU limits the middlemen: 512 individuals on one
+// GPU of 11.7 GB are 32 groups of 16 for at most 14 middlemen, which take 3
+// rounds, as 11 do; with 40 as before, the contexts alone would not fit
+TEST(LockstepPlanTest, GpuMemory)
+{
+    auto plan = planLockstep(512, 64, 1, { true, 11.7e9 });
+    EXPECT_EQ(16u, plan.lockstep);
+    EXPECT_EQ(11u, plan.middlemen);
+    EXPECT_EQ(3u, plan.rounds);
+    EXPECT_EQ(52u, plan.idle);
+    EXPECT_EQ(0u, plan.better);
+    EXPECT_EQ(GpuLimit::Memory, plan.limit);
+    EXPECT_EQ(14u, plan.mostPerGpu);
+    // The same GPU with a small population: the two middlemen fit
+    plan = planLockstep(12, 4, 1, { true, 11.7e9 });
+    EXPECT_EQ(6u, plan.lockstep);
+    EXPECT_EQ(2u, plan.middlemen);
+    EXPECT_EQ(GpuLimit::None, plan.limit);
+    EXPECT_EQ(0u, plan.mostPerGpu);
+    // A GPU that holds one middleman only gets one, not the two aimed for
+    plan = planLockstep(12, 4, 1, { true, 1e9 });
+    EXPECT_EQ(12u, plan.lockstep);
+    EXPECT_EQ(1u, plan.middlemen);
+    EXPECT_EQ(2u, plan.idle);
+    EXPECT_EQ(GpuLimit::Memory, plan.limit);
+    EXPECT_EQ(1u, plan.mostPerGpu);
+    // The benchmarks of the manual are as before with the memory of their GPUs
+    plan = planLockstep(128, 129, 4, { true, 96e9 });
+    EXPECT_EQ(16u, plan.lockstep);
+    EXPECT_EQ(8u, plan.middlemen);
+    EXPECT_EQ(GpuLimit::None, plan.limit);
+    plan = planLockstep(128, 129, 8, { false, 64e9 });
+    EXPECT_EQ(8u, plan.lockstep);
+    EXPECT_EQ(16u, plan.middlemen);
+    EXPECT_EQ(GpuLimit::None, plan.limit);
+}
+
+// Test: GPUs that take any number of processes get as many middlemen as
+// their memory holds: 1024 individuals on one GPU of 64 GB are 64 groups
+// for 64 middlemen in one round, where a GPU with a limited number of
+// processes gets 32 middlemen that take two rounds
+TEST(LockstepPlanTest, GpuProcesses)
+{
+    auto plan = planLockstep(1024, 100, 1, { false, 64e9 });
+    EXPECT_EQ(16u, plan.lockstep);
+    EXPECT_EQ(64u, plan.middlemen);
+    EXPECT_EQ(1u, plan.rounds);
+    EXPECT_EQ(GpuLimit::None, plan.limit);
+    plan = planLockstep(1024, 100, 1, { true, 64e9 });
+    EXPECT_EQ(16u, plan.lockstep);
+    EXPECT_EQ(32u, plan.middlemen);
+    EXPECT_EQ(2u, plan.rounds);
+    EXPECT_EQ(GpuLimit::Processes, plan.limit);
+    EXPECT_EQ(maxMiddlemenPerGpu, plan.mostPerGpu);
+    // And the memory limits those in turn: 4096 individuals are 256 groups
+    // for at most 81 middlemen, which take 4 rounds, as 64 do
+    plan = planLockstep(4096, 257, 1, { false, 64e9 });
+    EXPECT_EQ(64u, plan.middlemen);
+    EXPECT_EQ(4u, plan.rounds);
+    EXPECT_EQ(GpuLimit::Memory, plan.limit);
+    EXPECT_EQ(81u, plan.mostPerGpu);
+}
+
 // Test: Without GPU or with one process nothing is planned
 TEST(LockstepPlanTest, NoGpu)
 {

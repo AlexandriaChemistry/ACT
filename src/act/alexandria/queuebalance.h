@@ -35,7 +35,9 @@
 #define ACT_ALEXANDRIA_QUEUEBALANCE_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace alexandria
@@ -109,6 +111,17 @@ inline QueueBalance queueBalance(size_t population, size_t lockstep, size_t nmid
     return qb;
 }
 
+//! What limits the number of middlemen on a GPU with -lockstep 0, see middlemenOnGpu
+enum class GpuLimit
+{
+    //! Nothing
+    None,
+    //! The number of processes that a GPU takes, see GpuLimits::limitedProcesses
+    Processes,
+    //! The memory of the GPU
+    Memory
+};
+
 //! The settings that -lockstep 0 chooses, see planLockstep
 struct LockstepPlan
 {
@@ -124,6 +137,10 @@ struct LockstepPlan
     size_t rounds     = 0;
     //! The number of processes with which each middleman would compute one group, 0 if that is the plan
     size_t better     = 0;
+    //! What kept the middlemen below the number that the population asks for, see middlemenOnGpu
+    GpuLimit limit    = GpuLimit::None;
+    //! The most middlemen on a GPU if something limited them, see limit
+    size_t mostPerGpu = 0;
 };
 
 //! The largest number of individuals that a middleman computes at once with -lockstep 0
@@ -132,14 +149,71 @@ constexpr size_t maxAutoLockstep = 16;
 //! The number of middlemen per GPU that -lockstep 0 aims for at least
 constexpr size_t minMiddlemenPerGpu = 2;
 
-//! The number of middlemen per GPU that -lockstep 0 never exceeds, below the 48 processes that the NVIDIA multi-process service takes
+/*! \brief The number of middlemen per GPU that -lockstep 0 never exceeds on GPUs that take a limited number of processes
+ * Below the 48 processes that the NVIDIA multi-process service takes. Used
+ * for all GPUs as long as their memory is not known.
+ */
 constexpr size_t maxMiddlemenPerGpu = 40;
+
+//! The GPU memory in bytes that a process takes for its context, before it puts any molecule there, an estimate
+constexpr double gpuContextBytes = 350e6;
+
+//! The part of the memory of a GPU that the processes on it share, the rest is kept free
+constexpr double gpuMemoryFraction = 0.9;
+
+//! What -lockstep 0 knows about the GPUs, which are taken to be the same, see middlemenOnGpu
+struct GpuLimits
+{
+    //! Whether a GPU takes a limited number of processes, as with the NVIDIA multi-process service
+    bool   limitedProcesses = true;
+    //! The memory of a GPU in bytes, 0 if not known
+    double memory           = 0;
+};
+
+/*! \brief The most middlemen that -lockstep 0 puts on a GPU
+ * As many as the memory of the GPU holds, if that is known: each process
+ * on a GPU gets a share of gpuMemoryFraction of its memory that is at least
+ * twice gpuContextBytes, for its context and as much for its molecules, and
+ * one of the processes may be the master. How many individuals of a group
+ * fit into that share at once is found when the molecules are there, see
+ * ForceComputer::setGpuMemoryBudget. And at most maxMiddlemenPerGpu, on
+ * GPUs that take a limited number of processes or of which the memory is
+ * not known.
+ * \param[in]  limits What is known about the GPUs
+ * \param[out] limit  Which of the two it is, may be nullptr
+ * \return the number of middlemen, at least 1
+ */
+inline size_t middlemenOnGpu(const GpuLimits &limits, GpuLimit *limit = nullptr)
+{
+    size_t   most = std::numeric_limits<size_t>::max();
+    GpuLimit what = GpuLimit::None;
+    if (limits.limitedProcesses || limits.memory <= 0)
+    {
+        most = maxMiddlemenPerGpu;
+        what = GpuLimit::Processes;
+    }
+    if (limits.memory > 0)
+    {
+        const double processes = std::floor(gpuMemoryFraction*limits.memory/(2*gpuContextBytes));
+        const size_t fit       = processes > 2 ? static_cast<size_t>(std::min(processes, 1e9)) - 1 : 1;
+        if (fit < most)
+        {
+            most = fit;
+            what = GpuLimit::Memory;
+        }
+    }
+    if (limit)
+    {
+        *limit = what;
+    }
+    return most;
+}
 
 /*! \brief Choose -lockstep and the number of middlemen for training on GPUs
  * The middlemen aim for at least minMiddlemenPerGpu per GPU, and as many as
  * needed for groups of at most maxAutoLockstep individuals, but at most
- * maxMiddlemenPerGpu per GPU and at most the processes there are minus the
- * master. The individuals are divided into groups of equal size, and the
+ * as many per GPU as its memory and the processes that it takes allow, see
+ * middlemenOnGpu, and at most the processes there are minus the master. The individuals are divided into groups of equal size, and the
  * middlemen are the fewest that compute them in the same number of rounds;
  * the processes left over are idle. On the computers of the benchmarks in
  * the manual this gives the settings that were the fastest there, for
@@ -148,10 +222,12 @@ constexpr size_t maxMiddlemenPerGpu = 40;
  * \param[in] population The number of individuals that are handed out, see queuedIndividuals
  * \param[in] processes  The number of processes
  * \param[in] gpus       The number of GPUs of all nodes
+ * \param[in] limits     What is known about the GPUs, by default nothing
  * \return the plan, with lockstep 1 and all processes working if there is
  *         no GPU or no more than one process
  */
-inline LockstepPlan planLockstep(size_t population, size_t processes, size_t gpus)
+inline LockstepPlan planLockstep(size_t population, size_t processes, size_t gpus,
+                                 const GpuLimits &limits = GpuLimits())
 {
     LockstepPlan plan;
     plan.processes = processes;
@@ -173,9 +249,19 @@ inline LockstepPlan planLockstep(size_t population, size_t processes, size_t gpu
     };
     size_t wanted = std::max((population + maxAutoLockstep - 1)/maxAutoLockstep,
                              minMiddlemenPerGpu*gpus);
-    wanted        = std::min(wanted, maxMiddlemenPerGpu*gpus);
+    // What the GPUs take: their memory, and for some a number of processes
+    GpuLimit     limit   = GpuLimit::None;
+    const size_t perGpu  = middlemenOnGpu(limits, &limit);
+    const size_t most    = perGpu < std::numeric_limits<size_t>::max()/gpus ? perGpu*gpus : std::numeric_limits<size_t>::max();
+    const bool   limited = wanted > most;
+    wanted        = std::min(wanted, most);
     plan          = make(std::min(wanted, processes - 1));
     plan.idle     = processes - plan.processes;
+    if (limited)
+    {
+        plan.limit      = limit;
+        plan.mostPerGpu = perGpu;
+    }
     if (wanted > processes - 1)
     {
         const auto ideal = make(wanted);
