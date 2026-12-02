@@ -411,7 +411,7 @@
       <option key="vdwtype" value="v2br"/>
       <option key="zetatype" value="v2br_z"/>
       <parameter type="charge" unit="e" value="0.5" uncertainty="0" minimum="0.2" maximum="0.8" ntrain="0" mutability="Bounded" nonnegative="no"/>
-      <parameter type="mass" unit="Da" value="3.01371e-314" uncertainty="0" minimum="3.01371e-314" maximum="3.01371e-314" ntrain="1" mutability="Fixed" nonnegative="yes"/>
+      <parameter type="mass" unit="Da" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="v2cl" type="VSite" description="bond virtual site">
       <option key="atomnumber" value="0"/>
@@ -421,7 +421,7 @@
       <option key="vdwtype" value="v2cl"/>
       <option key="zetatype" value="v2cl_z"/>
       <parameter type="charge" unit="e" value="0.5" uncertainty="0" minimum="0.2" maximum="0.8" ntrain="0" mutability="Bounded" nonnegative="no"/>
-      <parameter type="mass" unit="Da" value="3.01371e-314" uncertainty="0" minimum="3.01371e-314" maximum="3.01371e-314" ntrain="1" mutability="Fixed" nonnegative="yes"/>
+      <parameter type="mass" unit="Da" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="v2f" type="VSite" description="bond virtual site">
       <option key="atomnumber" value="0"/>
@@ -431,7 +431,7 @@
       <option key="vdwtype" value="v2f"/>
       <option key="zetatype" value="v2f_z"/>
       <parameter type="charge" unit="e" value="0.5" uncertainty="0" minimum="0.2" maximum="0.8" ntrain="0" mutability="Bounded" nonnegative="no"/>
-      <parameter type="mass" unit="Da" value="3.01371e-314" uncertainty="0" minimum="3.01371e-314" maximum="3.01371e-314" ntrain="1" mutability="Fixed" nonnegative="yes"/>
+      <parameter type="mass" unit="Da" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="v2i" type="VSite" description="bond virtual site">
       <option key="atomnumber" value="0"/>
@@ -441,7 +441,7 @@
       <option key="vdwtype" value="v2i"/>
       <option key="zetatype" value="v2i_z"/>
       <parameter type="charge" unit="e" value="0.5" uncertainty="0" minimum="0.2" maximum="0.8" ntrain="0" mutability="Bounded" nonnegative="no"/>
-      <parameter type="mass" unit="Da" value="3.01371e-314" uncertainty="0" minimum="3.01371e-314" maximum="3.01371e-314" ntrain="1" mutability="Fixed" nonnegative="yes"/>
+      <parameter type="mass" unit="Da" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
     <particletype identifier="v3Ow" type="VSite" description="bond virtual site">
       <option key="atomnumber" value="0"/>
@@ -451,7 +451,7 @@
       <option key="vdwtype" value="v3Ow"/>
       <option key="zetatype" value="v3Ow_z"/>
       <parameter type="charge" unit="e" value="0" uncertainty="0" minimum="-0.3" maximum="0.3" ntrain="0" mutability="Bounded" nonnegative="no"/>
-      <parameter type="mass" unit="Da" value="3.01371e-314" uncertainty="0" minimum="3.01371e-314" maximum="3.01371e-314" ntrain="1" mutability="Fixed" nonnegative="yes"/>
+      <parameter type="mass" unit="Da" value="0" uncertainty="0" minimum="0" maximum="0" ntrain="1" mutability="Fixed" nonnegative="yes"/>
     </particletype>
   </particletypes>
   <interaction type="BONDS" function="HARMONIC_BONDS" canswap="true">
