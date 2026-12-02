@@ -823,10 +823,50 @@ TEST_F(TrainFFMpiTest, LockstepAutoForcesGpu)
     trainfftest::barrier();
 }
 
-// Test: -lockstep 0 puts no more middlemen on a GPU than its memory holds,
-// here set to 1000 MB with ACT_GPU_DEVICE_MEMORY, which is one process of
-// 700 MB: one middleman per GPU instead of the two it aims for, with a
-// message, and the training runs on the GPU
+// Test: -lockstep 0 measures the GPU memory of the molecules on the GPU of
+// the master when it has read them, and plans the middlemen with it, which
+// trains as with the plan made before the molecules are read
+// (ACT_NO_GPU_MEASURE): both are groups of 6 on 2 middlemen here
+TEST_F(TrainFFMpiTest, LockstepAutoMeasuredGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 2, "charge");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "0");
+    const auto measured = trainfftest::runTrainFF(&fileManager(), "lockstep-measured-1", "alc-pol-wbh.xml",
+                                                  "booze-inter", options);
+    setenv("ACT_NO_GPU_MEASURE", "1", 1);
+    const auto early = trainfftest::runTrainFF(&fileManager(), "lockstep-measured-2", "alc-pol-wbh.xml",
+                                               "booze-inter", options);
+    unsetenv("ACT_NO_GPU_MEASURE");
+    EXPECT_EQ(0, measured.status);
+    EXPECT_EQ(0, early.status);
+    if (gmx_node_rank() == 0)
+    {
+        EXPECT_TRUE(logHas(measured, "The molecules take ")) << "The memory of the molecules was not measured";
+        EXPECT_FALSE(logHas(early, "The molecules take ")) << "The memory of the molecules was measured";
+        for (const auto *output : { &measured, &early })
+        {
+            EXPECT_TRUE(logHas(*output, "-lockstep 0: with ")) << "-lockstep 0 planned no groups for the GPU";
+            EXPECT_TRUE(logHas(*output, "GPU resident relaxation")) << "The GPU did not train";
+        }
+        ASSERT_GT(measured.finalChi2, 0);
+        // The log has six significant digits
+        EXPECT_NEAR(measured.finalChi2, early.finalChi2, 2e-5*measured.finalChi2);
+    }
+    trainfftest::barrier();
+}
+
+// Test: -lockstep 0 puts no more middlemen on a GPU than hold their
+// molecules. With the memory of a GPU set to 1000 MB with
+// ACT_GPU_DEVICE_MEMORY, three processes on a GPU would get 300 MB each,
+// less than a context, so one GPU gets one middleman next to the master
+// instead of the two it aims for, with a message, and the training runs on
+// the GPU. Without measurement the estimate gives the same, with its own
+// message.
 TEST_F(TrainFFMpiTest, LockstepAutoMemoryGpu)
 {
     if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
@@ -841,20 +881,34 @@ TEST_F(TrainFFMpiTest, LockstepAutoMemoryGpu)
     setenv("ACT_GPU_DEVICE_MEMORY", "1000", 1);
     const auto little = trainfftest::runTrainFF(&fileManager(), "lockstep-memory-2", "alc-pol-wbh.xml",
                                                 "booze-inter", options);
+    setenv("ACT_NO_GPU_MEASURE", "1", 1);
+    const auto estimated = trainfftest::runTrainFF(&fileManager(), "lockstep-memory-3", "alc-pol-wbh.xml",
+                                                   "booze-inter", options);
+    unsetenv("ACT_NO_GPU_MEASURE");
     unsetenv("ACT_GPU_DEVICE_MEMORY");
     EXPECT_EQ(0, all.status);
     EXPECT_EQ(0, little.status);
+    EXPECT_EQ(0, estimated.status);
     if (gmx_node_rank() == 0)
     {
-        const std::string message = "The memory of a GPU, 1.0 GB, holds at most 1 middleman:";
-        EXPECT_FALSE(logHas(all, "The memory of a GPU")) << "The memory of the GPU limited the middlemen";
-        EXPECT_TRUE(logHas(little, message)) << "The memory of the GPU did not limit the middlemen";
-        for (const auto *output : { &all, &little })
+        EXPECT_FALSE(logHas(all, "The memory of the GPUs limits this plan")) << "The memory of the GPU limited the middlemen";
+        // With several GPUs each process may have one for itself
+        if (logHas(little, "-lockstep 0: with 1 GPU(s), "))
+        {
+            EXPECT_TRUE(logHas(little, "-lockstep 0: with 1 GPU(s), 1 middlemen compute groups of 12 individuals"));
+            EXPECT_TRUE(logHas(little, "The memory of the GPUs limits this plan"))
+                << "The memory of the GPU did not limit the middlemen";
+            EXPECT_TRUE(logHas(estimated, "The memory of a GPU, 1.0 GB, holds at most 1 middleman:"))
+                << "The estimated memory did not limit the middlemen";
+        }
+        for (const auto *output : { &all, &little, &estimated })
         {
             EXPECT_TRUE(logHas(*output, "-lockstep 0: with ")) << "-lockstep 0 planned no groups for the GPU";
             EXPECT_TRUE(logHas(*output, "GPU resident relaxation")) << "The GPU did not train";
             EXPECT_GT(output->finalChi2, 0);
         }
+        // The same plan, measured or estimated
+        EXPECT_NEAR(little.finalChi2, estimated.finalChi2, 2e-5*little.finalChi2);
     }
     trainfftest::barrier();
 }

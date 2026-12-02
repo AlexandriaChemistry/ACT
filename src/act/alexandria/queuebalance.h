@@ -141,6 +141,8 @@ struct LockstepPlan
     GpuLimit limit    = GpuLimit::None;
     //! The most middlemen on a GPU if something limited them, see limit
     size_t mostPerGpu = 0;
+    //! Whether the GPU memory holds the plan, false if not even one individual fits in a process, see individualsInGpuMemory
+    bool   fits       = true;
 };
 
 //! The largest number of individuals that a middleman computes at once with -lockstep 0
@@ -168,6 +170,10 @@ struct GpuLimits
     bool   limitedProcesses = true;
     //! The memory of a GPU in bytes, 0 if not known
     double memory           = 0;
+    //! The GPU memory in bytes that the molecules take in a process that computes one individual, 0 if not measured
+    double first            = 0;
+    //! The GPU memory in bytes for each further individual that the process computes at once
+    double replica          = 0;
 };
 
 /*! \brief The most middlemen that -lockstep 0 puts on a GPU
@@ -209,11 +215,45 @@ inline size_t middlemenOnGpu(const GpuLimits &limits, GpuLimit *limit = nullptr)
     return most;
 }
 
+/*! \brief The individuals that a process computes at once in its share of the GPU memory
+ * With the memory that the molecules were measured to take, see
+ * GpuLimits::first: the middlemen and the master are spread evenly over the
+ * GPUs, the processes on a GPU share gpuMemoryFraction of its memory
+ * equally, and each needs gpuContextBytes for its context, as a middleman
+ * counts when it puts its molecules on the GPU, see
+ * ForceComputer::setGpuMemoryBudget.
+ * \param[in] limits    The memory of a GPU and of the molecules
+ * \param[in] middlemen The number of middlemen on all GPUs
+ * \param[in] gpus      The number of GPUs, not 0
+ * \return the number of individuals, 0 if not even one fits
+ */
+inline size_t individualsInGpuMemory(const GpuLimits &limits, size_t middlemen, size_t gpus)
+{
+    const size_t onGpu = (middlemen + 1 + gpus - 1)/gpus;
+    const double room  = gpuMemoryFraction*limits.memory/onGpu - gpuContextBytes - limits.first;
+    if (room < 0)
+    {
+        return 0;
+    }
+    if (limits.replica <= 0)
+    {
+        return std::numeric_limits<size_t>::max();
+    }
+    return 1 + static_cast<size_t>(std::min(std::floor(room/limits.replica), 1e9));
+}
+
 /*! \brief Choose -lockstep and the number of middlemen for training on GPUs
  * The middlemen aim for at least minMiddlemenPerGpu per GPU, and as many as
  * needed for groups of at most maxAutoLockstep individuals, but at most
  * as many per GPU as its memory and the processes that it takes allow, see
- * middlemenOnGpu, and at most the processes there are minus the master. The individuals are divided into groups of equal size, and the
+ * middlemenOnGpu, and at most the processes there are minus the master.
+ * If the memory of the molecules was measured, see GpuLimits::first, that
+ * replaces the estimate of middlemenOnGpu: the middlemen and the size of
+ * their groups are those that compute the most individuals at once in
+ * their shares of the GPU memory, see individualsInGpuMemory, with the
+ * most middlemen if several numbers do. More middlemen have smaller
+ * shares, which hold smaller groups. LockstepPlan::fits tells if not even
+ * one individual fits. The individuals are divided into groups of equal size, and the
  * middlemen are the fewest that compute them in the same number of rounds;
  * the processes left over are idle. On the computers of the benchmarks in
  * the manual this gives the settings that were the fastest there, for
@@ -236,11 +276,11 @@ inline LockstepPlan planLockstep(size_t population, size_t processes, size_t gpu
     {
         return plan;
     }
-    // The middlemen of a plan with at most m middlemen
-    const auto make = [population](size_t m)
+    // The middlemen of a plan with at most m middlemen, and groups of at most largest
+    const auto make = [population](size_t m, size_t largest = maxAutoLockstep)
     {
         LockstepPlan p;
-        p.lockstep  = std::min(maxAutoLockstep, (population + m - 1)/m);
+        p.lockstep  = std::min(largest, (population + m - 1)/m);
         size_t groups = (population + p.lockstep - 1)/p.lockstep;
         p.rounds    = (groups + m - 1)/m;
         p.middlemen = (groups + p.rounds - 1)/p.rounds;
@@ -249,22 +289,75 @@ inline LockstepPlan planLockstep(size_t population, size_t processes, size_t gpu
     };
     size_t wanted = std::max((population + maxAutoLockstep - 1)/maxAutoLockstep,
                              minMiddlemenPerGpu*gpus);
-    // What the GPUs take: their memory, and for some a number of processes
-    GpuLimit     limit   = GpuLimit::None;
-    const size_t perGpu  = middlemenOnGpu(limits, &limit);
+    // What the GPUs take: for some a number of processes, and their
+    // memory, by the estimate of middlemenOnGpu unless that of the
+    // molecules was measured
+    const bool measured  = limits.memory > 0 && limits.first > 0;
+    GpuLimit   limit     = GpuLimit::None;
+    size_t     perGpu    = std::numeric_limits<size_t>::max();
+    if (!measured)
+    {
+        perGpu = middlemenOnGpu(limits, &limit);
+    }
+    else if (limits.limitedProcesses)
+    {
+        perGpu = maxMiddlemenPerGpu;
+        limit  = GpuLimit::Processes;
+    }
     const size_t most    = perGpu < std::numeric_limits<size_t>::max()/gpus ? perGpu*gpus : std::numeric_limits<size_t>::max();
     const bool   limited = wanted > most;
-    wanted        = std::min(wanted, most);
-    plan          = make(std::min(wanted, processes - 1));
+    wanted               = std::min(wanted, most);
+    // The plan with at most cap middlemen
+    const auto choose = [&](size_t cap)
+    {
+        if (!measured)
+        {
+            return make(cap);
+        }
+        // The middlemen that compute the most individuals at once in their
+        // shares of the GPU memory, and the most middlemen if several do:
+        // if the memory limits nothing, that is all of them
+        size_t bestM = 0, bestGroup = 0, bestAtOnce = 0;
+        for (size_t m = 1; m <= cap; m++)
+        {
+            const size_t group = std::min(std::min(maxAutoLockstep, (population + m - 1)/m),
+                                          individualsInGpuMemory(limits, m, gpus));
+            // No more at once than there are
+            const size_t atOnce = std::min(m*group, population);
+            if (group > 0 && atOnce >= bestAtOnce)
+            {
+                bestM      = m;
+                bestGroup  = group;
+                bestAtOnce = atOnce;
+            }
+        }
+        if (bestM == 0)
+        {
+            // Not even one individual fits
+            auto p       = make(1, 1);
+            p.limit      = GpuLimit::Memory;
+            p.mostPerGpu = 1;
+            p.fits       = false;
+            return p;
+        }
+        auto p = make(bestM, bestGroup);
+        if (bestM < cap || bestGroup < std::min(maxAutoLockstep, (population + cap - 1)/cap))
+        {
+            p.limit      = GpuLimit::Memory;
+            p.mostPerGpu = (bestM + gpus - 1)/gpus;
+        }
+        return p;
+    };
+    plan          = choose(std::min(wanted, processes - 1));
     plan.idle     = processes - plan.processes;
-    if (limited)
+    if (limited && plan.limit == GpuLimit::None)
     {
         plan.limit      = limit;
         plan.mostPerGpu = perGpu;
     }
     if (wanted > processes - 1)
     {
-        const auto ideal = make(wanted);
+        const auto ideal = choose(wanted);
         if (ideal.rounds < plan.rounds)
         {
             plan.better = ideal.processes;

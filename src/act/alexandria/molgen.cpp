@@ -866,7 +866,8 @@ size_t MolGen::Read(MsgHandler                          *msghandler,
                     const MolSelect                     &gms,
                     const std::map<eRMS, FittingTarget> &targets,
                     CompoundReader                      *compR,
-                    const ForceComputer                 *forceComp)
+                    const ForceComputer                 *forceComp,
+                    const std::function<void()>         &masterRead)
 {
     int                              nwarn    = 0;
     std::map<ACTMessage, int>         imm_count;
@@ -1101,6 +1102,11 @@ size_t MolGen::Read(MsgHandler                          *msghandler,
         msghandler->writeDebug(memory_usage());
     }
         countTargetSize();
+        // The roles of the processes may be set only now
+        if (masterRead)
+        {
+            masterRead();
+        }
         // Now distribute the molecules over processors.
         //! \todo: Make sure the master has a bit less work to do
         // than the helpers and that in particular train
@@ -1227,6 +1233,16 @@ size_t MolGen::Read(MsgHandler                          *msghandler,
          *  H E L P E R S & M I D D L E M E N          *
          *                                             *
          ***********************************************/
+        // The roles of the processes may be set only now, when the master
+        // has made its molecules
+        if (masterRead)
+        {
+            masterRead();
+            if (cr_->isIdle())
+            {
+                return 0;
+            }
+        }
         // Generate the correct communicator for this helper node.
         auto mycomm     = cr_->create_column_comm(cr_->rank() % (1 + cr_->nhelper_per_middleman()));
         int  bcint      = 0;

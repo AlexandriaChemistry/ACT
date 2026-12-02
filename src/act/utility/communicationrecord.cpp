@@ -115,7 +115,9 @@ CommunicationRecord::CommunicationRecord(MsgHandler *msghandler)
 
 void CommunicationRecord::check_init_done() const
 {
-    if (!initCalled_)
+    // Before init, all processes may communicate if they prepare as
+    // middlemen, see setProvisionalMiddleman
+    if (!initCalled_ && !provisional_)
     {
         GMX_THROW(gmx::InternalError("ComunicationRecord::init has not been called"));
     }

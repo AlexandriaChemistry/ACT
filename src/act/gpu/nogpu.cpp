@@ -100,6 +100,15 @@ bool gpuTurnedOff()
     return false;
 }
 
+void holdGpu(bool)
+{
+}
+
+bool gpuHeld()
+{
+    return false;
+}
+
 std::string gpuOffReason()
 {
     return "";

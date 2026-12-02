@@ -1918,25 +1918,68 @@ size_t replicasOfEqualSets(size_t group, size_t fit)
     return 1;
 }
 
-void ForceComputer::fitGpuReplicas(const ForceField *pd, const std::vector<ACTMol *> &allmols) const
+bool ForceComputer::measureReplicas(GpuTrainingSystem *system, const ForceField *pd,
+                                    const std::vector<ACTMol *> &allmols,
+                                    double *first, double *replica) const
 {
-    const size_t wanted   = gpuReplicas_;
     const double distance = shellMaxDistance(pd);
     const bool   charges  = gpuCharges(pd);
-    if (!gpuSystem_->prepare(pd, allmols, distance, charges, this, 1))
+    *first   = 0;
+    *replica = 0;
+    if (!system->prepare(pd, allmols, distance, charges, this, 1))
     {
-        return;
+        return false;
     }
-    const double one = gpuSystem_->bytes();
-    double       per = 0;
+    *first = system->bytes();
     try
     {
-        if (gpuSystem_->prepare(pd, allmols, distance, charges, this, 2))
+        if (system->prepare(pd, allmols, distance, charges, this, 2))
         {
-            per = gpuSystem_->bytes() - one;
+            *replica = system->bytes() - *first;
         }
     }
     catch (const gpu::OutOfMemory &)
+    {
+        // Not even two fit
+        *replica = -1;
+    }
+    return true;
+}
+
+bool ForceComputer::measureGpuMemory(const ForceField *pd, const std::vector<ACTMol *> &allmols,
+                                     bool multipoles, double *first, double *replica) const
+{
+    *first   = 0;
+    *replica = 0;
+    if (!useGpuResident() || !pd->polarizable() || allmols.empty())
+    {
+        return false;
+    }
+    // A system of its own, such that nothing of it is left afterwards
+    GpuTrainingSystem system;
+    system.setMultipoleBlocks(multipoles);
+    if (!measureReplicas(&system, pd, allmols, first, replica))
+    {
+        return false;
+    }
+    if (*replica < 0)
+    {
+        // As much as the GPU has, since two did not fit
+        *replica = gpu::deviceMemory();
+    }
+    return *first > 0;
+}
+
+void ForceComputer::fitGpuReplicas(const ForceField *pd, const std::vector<ACTMol *> &allmols) const
+{
+    const size_t wanted = gpuReplicas_;
+    double       one    = 0;
+    double       per    = 0;
+    if (!measureReplicas(gpuSystem_.get(), pd, allmols, &one, &per))
+    {
+        return;
+    }
+    if (per < 0)
     {
         // Not even two fit
         per = gpuMemoryBudget_;

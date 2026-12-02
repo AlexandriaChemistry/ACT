@@ -2016,6 +2016,17 @@ void ACMFitnessComputer::computeMultipoles(std::map<eRMS, FittingTarget> *target
     }
 }
 
+bool ACMFitnessComputer::gpuMultipolesWanted(StaticIndividualInfo *sii)
+{
+    // The dipoles and quadrupoles on the GPU, if there is no ESP, which
+    // needs the charges on the processor anyway. ACT_NO_GPU_MULTIPOLES
+    // turns it off.
+    const bool multipoles = (sii->target(iMolSelect::Train, eRMS::MU)->weight() > 0 ||
+                             sii->target(iMolSelect::Train, eRMS::QUAD)->weight() > 0);
+    const bool esp        = sii->target(iMolSelect::Train, eRMS::ESP)->weight() > 0;
+    return multipoles && !esp && std::getenv("ACT_NO_GPU_MULTIPOLES") == nullptr;
+}
+
 void ACMFitnessComputer::fillDevComputers(MsgHandler *msghandler,
                                           bool        haveInductionCorrectionData)
 {
@@ -2042,15 +2053,7 @@ void ACMFitnessComputer::fillDevComputers(MsgHandler *msghandler,
     {
         devComputers_.push_back(new MultiPoleDevComputer(MolPropObservable::DIPOLE));
     }
-    {
-        // The dipoles and quadrupoles on the GPU, if there is no ESP, which
-        // needs the charges on the processor anyway. ACT_NO_GPU_MULTIPOLES
-        // turns it off.
-        bool multipoles = (sii_->target(iMolSelect::Train, eRMS::MU)->weight() > 0 ||
-                           sii_->target(iMolSelect::Train, eRMS::QUAD)->weight() > 0);
-        bool esp        = sii_->target(iMolSelect::Train, eRMS::ESP)->weight() > 0;
-        forceComp_->setGpuMultipoles(multipoles && !esp && std::getenv("ACT_NO_GPU_MULTIPOLES") == nullptr);
-    }
+    forceComp_->setGpuMultipoles(gpuMultipolesWanted(sii_));
     if (sii_->target(iMolSelect::Train, eRMS::QUAD)->weight() > 0)
     {
         devComputers_.push_back(new MultiPoleDevComputer(MolPropObservable::QUADRUPOLE));

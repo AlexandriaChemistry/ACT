@@ -235,43 +235,58 @@ bool OptACM::forcesOnProcessor()
     return force && force->weight() > 0 && std::getenv("ACT_NO_GPU_FORCES") != nullptr;
 }
 
-int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
-                           const std::vector<int>       &gpuOfRank,
-                           std::vector<char>            *working)
+void OptACM::countGpus(const std::vector<t_filenm> &filenames)
 {
     // Whether the GPU trains the force field, as ForceComputer::gpuCharges
     // finds out later, from the first force field. The master reads it and
-    // counts the GPUs without starting them, and tells the others.
-    int       gpus = 0;
-    // What limits the middlemen on a GPU: the GPUs are taken to be like
-    // that of the master, which works in any case, so only its GPU is
-    // started here. With -nogpu_master the memory is not known.
-    GpuLimits limits;
+    // counts the GPUs, and tells the others.
+    gpus_      = 0;
+    gpuLimits_ = GpuLimits();
+    int defer  = 0;
     if (commRec_.isMaster() && ACT_GPU_SYCL && !GMX_DOUBLE && bch_.gpuResident() &&
         gach_.optimizer() != OptimizerAlg::MCMC && msghandler_.gpuAllowed() && !forcesOnProcessor())
     {
+        const auto fns = opt2fns("-ff", filenames.size(), filenames.data());
         ForceField pd;
-        readForceField(opt2fns("-ff", filenames.size(), filenames.data())[0], &pd, &msghandler_);
+        readForceField(fns[0], &pd, &msghandler_);
         if (ForceComputer::gpuTrainable(&pd))
         {
             // The GPUs that the processes use, on all nodes
-            gpus = 1 + *std::max_element(gpuOfRank.begin(), gpuOfRank.end());
+            gpus_ = 1 + *std::max_element(gpuOfRank_.begin(), gpuOfRank_.end());
             // AMD GPUs take any number of processes; NVIDIA GPUs with the
             // multi-process service do not, and others are not known
-            limits.limitedProcesses = gpu::vendorOfNode() != gpu::GpuVendor::Amd;
-            limits.memory           = gpu::deviceMemory();
+            gpuLimits_.limitedProcesses = gpu::vendorOfNode() != gpu::GpuVendor::Amd;
+            // The GPUs are taken to be like that of the master, which works
+            // in any case, so only its GPU is started here. With
+            // -nogpu_master the memory is not known.
+            gpuLimits_.memory           = gpu::deviceMemory();
+            // The master measures the memory of the molecules on its GPU
+            // once it has read them, and the processes get their tasks
+            // after that, see layoutAfterRead. All processes read the same
+            // force field then.
+            defer = (gpuLimits_.memory > 0 && fns.size() == 1 && commRec_.size() > 1 &&
+                     std::getenv("ACT_NO_GPU_MEASURE") == nullptr) ? 1 : 0;
             // For developers and tests, the memory of a GPU in MB
             if (const char *mb = std::getenv("ACT_GPU_DEVICE_MEMORY"))
             {
-                limits.memory = std::atof(mb)*1e6;
+                gpuLimits_.memory = std::atof(mb)*1e6;
             }
         }
     }
-    MPI_Bcast(&gpus, 1, MPI_INT, 0, commRec_.comm_world());
-    int limited = limits.limitedProcesses ? 1 : 0;
+    MPI_Bcast(&gpus_, 1, MPI_INT, 0, commRec_.comm_world());
+    int limited = gpuLimits_.limitedProcesses ? 1 : 0;
     MPI_Bcast(&limited, 1, MPI_INT, 0, commRec_.comm_world());
-    MPI_Bcast(&limits.memory, 1, MPI_DOUBLE, 0, commRec_.comm_world());
-    limits.limitedProcesses = limited != 0;
+    MPI_Bcast(&gpuLimits_.memory, 1, MPI_DOUBLE, 0, commRec_.comm_world());
+    MPI_Bcast(&defer, 1, MPI_INT, 0, commRec_.comm_world());
+    gpuLimits_.limitedProcesses = limited != 0;
+    layoutDeferred_             = defer != 0;
+}
+
+int OptACM::chooseLockstep(std::vector<char> *working)
+{
+    const int        gpus      = gpus_;
+    const auto      &limits    = gpuLimits_;
+    const auto      &gpuOfRank = gpuOfRank_;
     // For the individuals that are handed out, not the elites, such that
     // no middleman is planned for a group that does not exist
     const size_t queued = queuedIndividuals(gach_.popSize(), gach_.nElites());
@@ -301,7 +316,24 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
             {
                 text += gmx::formatString("\nThe %zu individuals without the elites, which are not computed again.", queued);
             }
-            if (plan.limit == GpuLimit::Memory)
+            const bool measured = limits.memory > 0 && limits.first > 0;
+            if (measured)
+            {
+                text += gmx::formatString("\nThe molecules take %.0f MB of GPU memory in a process that computes one individual, and %.0f MB\n"
+                                          "for each further individual of a group, next to about %.0f MB for the context of a process,\n"
+                                          "as measured on the GPU of the master, which has %.1f GB.",
+                                          limits.first/1e6, limits.replica/1e6, gpuContextBytes/1e6, limits.memory/1e9);
+                if (!plan.fits)
+                {
+                    text += "\nWARNING: the share of a process of the GPU memory does not hold the molecules, not even with one\n"
+                            "middleman per GPU. The training will likely run out of GPU memory.";
+                }
+                else if (plan.limit == GpuLimit::Memory)
+                {
+                    text += "\nThe memory of the GPUs limits this plan: no other number of middlemen computes more individuals at once.";
+                }
+            }
+            if (!measured && plan.limit == GpuLimit::Memory)
             {
                 text += gmx::formatString("\nThe memory of a GPU, %.1f GB, holds at most %zu middlem%s: each process needs about %.0f MB\n"
                                           "for its context and gets at least as much for its molecules.",
@@ -345,6 +377,72 @@ int OptACM::chooseLockstep(const std::vector<t_filenm> &filenames,
     return plan.idle > 0 ? static_cast<int>(plan.processes) : 0;
 }
 
+void OptACM::layoutAfterRead()
+{
+    if (!layoutDeferred_)
+    {
+        return;
+    }
+    if (commRec_.isMaster())
+    {
+        // The molecules of the training set, which every middleman gets,
+        // measured as a middleman does at its first evaluation
+        static const size_t timer = Timings::instance().index("GPU memory measurement");
+        const ScopedTimer   scoped(timer);
+        std::vector<ACTMol *> mols;
+        for (auto &mol : *mg_.actmolsPtr())
+        {
+            if (mol.datasetType() == iMolSelect::Train)
+            {
+                mols.push_back(&mol);
+            }
+        }
+        double first   = 0;
+        double replica = 0;
+        bool   known   = false;
+        try
+        {
+            known = forceComp_->measureGpuMemory(sii_->forcefield(), mols,
+                                                 ACMFitnessComputer::gpuMultipolesWanted(sii_),
+                                                 &first, &replica);
+        }
+        catch (const gpu::OutOfMemory &)
+        {
+            // The training will tell
+            known = false;
+        }
+        if (known)
+        {
+            gpuLimits_.first   = first;
+            gpuLimits_.replica = replica;
+        }
+        else
+        {
+            msghandler_.msg(ACTStatus::Info,
+                            "-lockstep 0: the GPU memory of the molecules could not be measured on the GPU of the master, so the\n"
+                            "middlemen are planned without it.");
+        }
+    }
+    MPI_Bcast(&gpuLimits_.first, 1, MPI_DOUBLE, 0, commRec_.comm_world());
+    MPI_Bcast(&gpuLimits_.replica, 1, MPI_DOUBLE, 0, commRec_.comm_world());
+    std::vector<char> working(gpuOfRank_.size(), 1);
+    const int         nactive = chooseLockstep(&working);
+    finishLayout(working, nactive);
+    layoutDeferred_ = false;
+    if (!commRec_.isMaster())
+    {
+        // The processes that work start their GPU now, all at once, see
+        // initForceComputer; the others never do
+        gpu::holdGpu(commRec_.isIdle());
+        if (!commRec_.isIdle() && bch_.gpuResident())
+        {
+            static const size_t timer = Timings::instance().index("GPU initialization");
+            const ScopedTimer   scoped(timer);
+            (void) gpu::useGpu();
+        }
+    }
+}
+
 void OptACM::optionsFinished(const std::vector<t_filenm> &filenames)
 {
     // With -nogpu_master the master does not start the GPU, before the log
@@ -355,18 +453,41 @@ void OptACM::optionsFinished(const std::vector<t_filenm> &filenames)
     }
     msghandler_.optionsFinished(filenames, &commRec_);
     mg_.optionsFinished(&msghandler_);
-    const int nmiddlemen = gach_.popSize();  // MASTER now makes the work of a middleman too
-    msghandler_.writeDebug(gmx::formatString("nmiddlemen = %d", nmiddlemen));
+    filenames_ = filenames;
     // The GPU of each process, and with -lockstep 0 the plan decides which
     // processes work
-    const auto        places    = placeRanks(commRec_.comm_world());
-    const auto       &gpuOfRank = places.gpu;
-    std::vector<char> working(gpuOfRank.size(), 1);
+    const auto places = placeRanks(commRec_.comm_world());
+    nodeOfRank_       = places.node;
+    gpuOfRank_        = places.gpu;
+    std::vector<char> working(gpuOfRank_.size(), 1);
     int               nactive = 0;
     if (gach_.lockstep() == 0)
     {
-        nactive = chooseLockstep(filenames, gpuOfRank, &working);
+        countGpus(filenames);
+        if (layoutDeferred_)
+        {
+            // The plan needs the GPU memory of the molecules, which the
+            // master measures when it has read them, see layoutAfterRead.
+            // Until then every other process prepares as a middleman would,
+            // without starting its GPU, since it may be left idle.
+            commRec_.setProvisionalMiddleman();
+            if (!commRec_.isMaster())
+            {
+                gpu::holdGpu(true);
+            }
+            return;
+        }
+        nactive = chooseLockstep(&working);
     }
+    finishLayout(working, nactive);
+}
+
+void OptACM::finishLayout(const std::vector<char> &working, int nactive)
+{
+    const auto &filenames  = filenames_;
+    const auto &gpuOfRank  = gpuOfRank_;
+    const int   nmiddlemen = gach_.popSize();  // MASTER now makes the work of a middleman too
+    msghandler_.writeDebug(gmx::formatString("nmiddlemen = %d", nmiddlemen));
     // The working processes that share the GPU of this one, for its share
     // of the GPU memory
     const int myRank  = commRec_.rank();
@@ -381,7 +502,7 @@ void OptACM::optionsFinished(const std::vector<t_filenm> &filenames)
     std::set<int> nodeGpus;
     for (size_t r = 0; r < gpuOfRank.size(); r++)
     {
-        if (working[r] && places.node[r] == places.node[myRank])
+        if (working[r] && nodeOfRank_[r] == nodeOfRank_[myRank])
         {
             nodeWorking++;
             nodeGpus.insert(gpuOfRank[r]);
@@ -1250,6 +1371,13 @@ int train_ff(int argc, char *argv[])
     // Time the phases of the program, the parts of the training are
     // timed where they are done, see printTimings.
     PhaseTimer phase("Startup");
+    // A GPU that is held until the processes have their tasks, see
+    // OptACM::optionsFinished, is released when train_ff is done, whichever
+    // way, such that a process left idle here may use its GPU afterwards
+    const struct ReleaseGpu
+    {
+        ~ReleaseGpu() { gpu::holdGpu(false); }
+    } releaseGpu;
     std::vector<const char *> desc = {
         "train_ff reads a series of molecules and corresponding physico-chemical",
         "properties from a file. The properties can either originate from",
@@ -1494,10 +1622,17 @@ int train_ff(int argc, char *argv[])
         compR.read(opt.msgHandler(), *opt.sii()->forcefield(), opt.forceComp(), &actmols);
     }
 
-    // MolGen read being called here!
-    if (0 == opt.mg()->Read(opt.msgHandler(), filenms, opt.sii()->forcefield(), gms,
-                            opt.sii()->fittingTargetsConst(iMolSelect::Train), &compR,
-                            opt.forceComp()))
+    // MolGen read being called here! With -lockstep 0 on GPUs the processes
+    // get their tasks when the master has read the molecules, see
+    // OptACM::layoutAfterRead, and those left over stop here.
+    const auto nread = opt.mg()->Read(opt.msgHandler(), filenms, opt.sii()->forcefield(), gms,
+                                      opt.sii()->fittingTargetsConst(iMolSelect::Train), &compR,
+                                      opt.forceComp(), [&opt]() { opt.layoutAfterRead(); });
+    if (opt.commRec()->isIdle())
+    {
+        return 0;
+    }
+    if (0 == nread)
     {
         opt.msgHandler()->fatal("Training set is empty on one or more of the nodes, check your input and your command line flags. Rerun with -v 5 flag");
     }
