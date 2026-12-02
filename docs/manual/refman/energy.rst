@@ -387,6 +387,13 @@ has to be minimized with respect to :math:`C_i` independently for each set of co
 
 Another problem is, that the parameters :math:`C_i` that we need to compute the long-range dispersion interaction now depend on the cut-off, which means they should preferably not be computed beforehand. In summary, the :math:`C_i` should be derived numerically given the potential and combination rules at the start of a simulation.
 
+The ACT python interface to OpenMM does this for pairs of the same particle type, that is, without the minimization of Eqn. :eq:`dispintsum`. For each particle type it integrates the Van der Waals potential :math:`V_{ii}` of the force field, with its combination rules, numerically beyond the cut-off, and uses
+
+.. math:: C_{ii} ~=~ -3\,rc^3 \int_{rc}^{\infty} r^2\, V_{ii}(r)\, {\rm d}r
+   :label: dispnum
+
+which is the solution of Eqn. :eq:`dispint` for any potential and which contains all terms of the potential beyond the cut-off, for instance the repulsion and higher order dispersion. The coefficient of a pair of particles is the geometric mean :math:`\sqrt{C_{ii}C_{jj}}`. This is exact beyond the cut-off for potentials and combination rules that yield a geometric mean for the dispersion, and an approximation for others: for a potential that does not decay as :math:`r^{-6}`, such as the 14-7 potential, or for an arithmetic mean of :math:`\sigma`, the energy still depends somewhat on the cut-off. A potential that decays as :math:`r^{-3}` or more slowly cannot be integrated and cannot be used with LJ-PME.
+
 
 ----------------------------------------------
 Combination Rules for Van der Waals Potentials

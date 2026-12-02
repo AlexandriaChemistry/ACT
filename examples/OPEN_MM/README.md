@@ -28,7 +28,7 @@ version writes; a file of an older version has to be made again.
 
 The last potential energy in output.txt should be similar to
 ```
-Potential energy = -394933 kJ/mol.
+Potential energy = -391798 kJ/mol.
 ```
 The simulation starts with random velocities, therefore the numbers differ
 between runs.
