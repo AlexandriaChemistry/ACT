@@ -1,0 +1,100 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
+<ReferenceData>
+  <String Name="molname"></String>
+  <Int64 Name="bond constraints">2</Int64>
+  <Int64 Name="angle constraints">1</Int64>
+  <Int64 Name="redundant angles">0</Int64>
+  <Sequence Name="coordinates before">
+    <Int Name="Length">4</Int>
+    <Vector>
+      <Real Name="X">0.00059999999999999995</Real>
+      <Real Name="Y">0.0014</Real>
+      <Real Name="Z">0.010500000000000001</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">-0.0018000000000000002</Real>
+      <Real Name="Y">0.077399999999999997</Real>
+      <Real Name="Z">-0.046199999999999998</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">0.0014</Real>
+      <Real Name="Y">-0.077600000000000002</Real>
+      <Real Name="Z">-0.048600000000000004</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">0</Real>
+      <Real Name="Y">4.5983973540053572e-19</Real>
+      <Real Name="Z">-0.0032774116050000024</Real>
+    </Vector>
+  </Sequence>
+  <Sequence Name="coordinates after">
+    <Int Name="Length">4</Int>
+    <Vector>
+      <Real Name="X">0.00059747144344541236</Real>
+      <Real Name="Y">0.0012197531758729189</Real>
+      <Real Name="Z">0.0100619127836014</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">-0.0017691899552875739</Real>
+      <Real Name="Y">0.077613861938062037</Real>
+      <Real Name="Z">-0.043743254775497543</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">0.0014093282504949055</Real>
+      <Real Name="Y">-0.074952624674505322</Real>
+      <Real Name="Z">-0.044102550750796957</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">0</Real>
+      <Real Name="Y">4.5983973540053572e-19</Real>
+      <Real Name="Z">-0.0032774116050000024</Real>
+    </Vector>
+  </Sequence>
+  <Sequence Name="velocities before">
+    <Int Name="Length">4</Int>
+    <Vector>
+      <Real Name="X">0.029999999999999999</Real>
+      <Real Name="Y">0.069999999999999993</Real>
+      <Real Name="Z">-0.059999999999999998</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">-0.090000000000000011</Real>
+      <Real Name="Y">0.050000000000000003</Real>
+      <Real Name="Z">0.029999999999999999</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">0.069999999999999993</Real>
+      <Real Name="Y">-0.059999999999999998</Real>
+      <Real Name="Z">-0.090000000000000011</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">0</Real>
+      <Real Name="Y">0</Real>
+      <Real Name="Z">0</Real>
+    </Vector>
+  </Sequence>
+  <Sequence Name="velocities after">
+    <Int Name="Length">4</Int>
+    <Vector>
+      <Real Name="X">0.030234202540838959</Real>
+      <Real Name="Y">0.061038813720523964</Real>
+      <Real Name="Z">-0.056712162250820659</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">-0.09140015224363969</Real>
+      <Real Name="Y">0.064445241216747259</Real>
+      <Real Name="Z">-0.046525439492951903</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">0.067682422179249524</Real>
+      <Real Name="Y">0.067804588885295405</Real>
+      <Real Name="Z">-0.065665681932010889</Real>
+    </Vector>
+    <Vector>
+      <Real Name="X">0</Real>
+      <Real Name="Y">0</Real>
+      <Real Name="Z">0</Real>
+    </Vector>
+  </Sequence>
+</ReferenceData>

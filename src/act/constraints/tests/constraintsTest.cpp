@@ -43,6 +43,7 @@
 #include "act/constraints/shake.h"
 #include "act/forcefield/forcefield.h"
 #include "act/forcefield/forcefield_parametername.h"
+#include "act/forcefield/potential.h"
 #include "act/forces/forcecomputer.h"
 #include "act/forces/forcecomputerutils.h"
 #include "act/testutils/actmol_util.h"
@@ -84,9 +85,10 @@ protected:
                          ConstraintType     ctype,
                          int                maxiter,
                          double             toler,
-                         double             invdt)
+                         double             invdt,
+                         const std::string &ffName = "PC+GV-elec")
     {
-        auto               *pd = getForceField("PC+GV-elec");
+        auto               *pd = getForceField(ffName);
         Constrainer         ccc(maxiter, toler, invdt);
         ForceComputer       forceComp;
         std::vector<ACTMol> mps;
@@ -142,6 +144,8 @@ protected:
             if (ConstraintType::Angles == ctype && ccc.numRedundantAngles() == 0)
             {
                 // Without redundant constraints all angles are at their reference values
+                auto crossBond = (Potential::CROSS_BOND_ANGLES ==
+                                  pd->findForcesConst(InteractionType::ANGLES).potential());
                 for(const auto &a : mol.topology()->entry(InteractionType::ANGLES))
                 {
                     auto &ind = a->atomIndices();
@@ -149,7 +153,19 @@ protected:
                     real  costh;
                     auto  theta = bond_angle(coords[ind[0]], coords[ind[1]], coords[ind[2]],
                                              r_ij, r_kj, &costh);
-                    EXPECT_NEAR(a->params()[angleANGLE], theta, 1e-3);
+                    auto &p     = a->params();
+                    if (crossBond)
+                    {
+                        // No angle parameter: the angle of a triangle with
+                        // the reference lengths of the bonds and of the
+                        // distance of the outer atoms
+                        double r1e = p[cbaR1E], r2e = p[cbaR2E], r3e = p[cbaR3E];
+                        EXPECT_NEAR(std::acos((r1e*r1e + r2e*r2e - r3e*r3e)/(2*r1e*r2e)), theta, 1e-3);
+                    }
+                    else
+                    {
+                        EXPECT_NEAR(p[angleANGLE], theta, 1e-3);
+                    }
                 }
             }
             checker_.checkSequence(velocities.begin(), velocities.end(), "velocities before");
@@ -200,6 +216,12 @@ TEST_F (ConstraintsTest, AcetateAngles)
 TEST_F (ConstraintsTest, MethanethiolAngles) 
 {
     testConstrainer("methanethiol.sdf", ConstraintType::Angles, 1000, 1e-4, 1000);
+}
+
+TEST_F (ConstraintsTest, WaterCrossBondAngles) 
+{
+    // https://github.com/AlexandriaChemistry/ACT/issues/1670
+    testConstrainer("water-3-oep.log.pdb", ConstraintType::Angles, 100, 1e-4, 1000, "TIP4P-Flex");
 }
 
 TEST_F (ConstraintsTest, NoConstraints) 
