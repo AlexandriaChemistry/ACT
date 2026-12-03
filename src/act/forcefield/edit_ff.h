@@ -35,6 +35,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "act/forcefield/generate_dependent.h"
 
@@ -64,6 +65,18 @@ struct EditFFOptions
     std::string           dumpFile;
     //! The force field in JSON after the changes (-json), none if empty
     std::string           jsonFile;
+    //! Molecular property files with the compounds for -redundancy (-mp)
+    std::vector<std::string> molpropFiles;
+    //! The selection of the compounds, of which the Train ones are used (-sel), all if empty
+    std::string           selectionFile;
+    /*! \brief Analyse the redundancy of the parameters for the compounds (-redundancy)
+     * none, report or fix, see analyseRedundancy
+     */
+    std::string           redundancy = "none";
+    //! The names of the parameters that are trained, separated by spaces, all if empty (-fit)
+    std::string           fit;
+    //! Whether the absolute energies of compounds that have one (DeltaE0) are trained (-epot)
+    bool                  absoluteEnergies = true;
     //! The kind of parameter, for instance zeta (-p)
     std::string           parameter;
     //! The particle or interaction types, separated by spaces, all if empty (-a)

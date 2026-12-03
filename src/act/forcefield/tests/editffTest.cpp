@@ -42,6 +42,7 @@
 #include <iterator>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,6 +61,7 @@
 #include "act/forcefield/potential.h"
 #include "act/testutils/output_checks.h"
 #include "gromacs/utility/exceptions.h"
+#include "gromacs/utility/stringutil.h"
 #include "testutils/cmdlinetest.h"
 #include "testutils/refdata.h"
 #include "testutils/testfilemanager.h"
@@ -894,6 +896,93 @@ static void expectForceField(const nlohmann::json &ff, const ForceField &pd)
 
 // Test: -json describes the whole force field: the particle types and the
 // interactions with their options, combination rules and parameters
+/*! \brief The mutability of a parameter given as text, see parameterKeyToString
+ * \param[in] pd  The force field
+ * \param[in] key Interaction type, identifier and parameter name
+ * \return the mutability, Mutability::ACM if the parameter is not found
+ */
+static Mutability keyMutability(const ForceField &pd, const std::string &key)
+{
+    const auto      words = gmx::splitString(key);
+    InteractionType itype;
+    if (words.size() != 3 || !stringToInteractionType(words[0], &itype) || !pd.interactionPresent(itype))
+    {
+        ADD_FAILURE() << "No parameter " << key;
+        return Mutability::ACM;
+    }
+    for (const auto &params : pd.findForcesConst(itype).parametersConst())
+    {
+        if (params.first.id() == words[1])
+        {
+            const auto p = params.second.find(words[2]);
+            if (params.second.end() != p)
+            {
+                return p->second.mutability();
+            }
+        }
+    }
+    ADD_FAILURE() << "No parameter " << key;
+    return Mutability::ACM;
+}
+
+// Test: With -redundancy the parameters of ethanol and methanol that only
+// act in a combination with others are listed in the JSON and with fix they
+// become Fixed in the force field that is written, the hardness of the
+// hydrogens (one bond each) for instance. Without trained absolute energies
+// (-noepot) no energy constant is determined, and -fit limits what is analysed.
+TEST_F(EditFFTest, Redundancy)
+{
+    const auto input    = fileManager().getInputFilePath("forcefields/ACS-ps.xml");
+    const auto molprop  = fileManager().getInputFilePath("molprop/booze-mono.xml");
+    const auto jsonFile = fileManager().getTemporaryFilePath("redundancy.json");
+    const auto output   = run(input, { { "-mp", molprop }, { "-redundancy", "fix" },
+                                       { "-json", jsonFile } });
+    const auto root     = readJson(jsonFile).at("edit_ff");
+    EXPECT_TRUE(root.at("changed").get<bool>());
+    const auto &red     = root.at("redundancy");
+    EXPECT_LT(0, red.at("trained").at("energy constant").get<int>());
+    EXPECT_LT(0, red.at("trained").at("hardness").get<int>());
+    EXPECT_TRUE(red.at("undetermined").empty());
+    ASSERT_FALSE(red.at("redundant").empty());
+    const auto pdIn  = read(input);
+    const auto pdOut = read(output);
+    std::set<std::string> hardness;
+    for (const auto &d : red.at("redundant"))
+    {
+        const auto key = d.at("parameter").get<std::string>();
+        EXPECT_NE(Mutability::Fixed, keyMutability(pdIn, key)) << key;
+        EXPECT_EQ(Mutability::Fixed, keyMutability(pdOut, key)) << key;
+        EXPECT_FALSE(d.at("same_effect_as").empty()) << key;
+        if (d.at("kind").get<std::string>() == "hardness")
+        {
+            hardness.insert(key);
+        }
+    }
+    const std::set<std::string> hydrogens = { "ELECTRONEGATIVITYEQUALIZATION h1_z eta",
+                                              "ELECTRONEGATIVITYEQUALIZATION hc_z eta",
+                                              "ELECTRONEGATIVITYEQUALIZATION ho_z eta" };
+    EXPECT_EQ(hydrogens, hardness);
+
+    // Interaction energies only: all constants are undetermined
+    run(input, { { "-mp", molprop }, { "-redundancy", "report" }, { "-noepot", "" },
+                 { "-json", jsonFile } }, "");
+    const auto noepot = readJson(jsonFile).at("edit_ff").at("redundancy");
+    EXPECT_EQ(noepot.at("trained").at("energy constant").get<int>(),
+              static_cast<int>(noepot.at("undetermined").size()));
+    EXPECT_FALSE(readJson(jsonFile).at("edit_ff").at("changed").get<bool>());
+
+    // Only the charges are trained
+    run(input, { { "-mp", molprop }, { "-redundancy", "report" }, { "-fit", "chi delta_chi" },
+                 { "-json", jsonFile } }, "");
+    const auto chi = readJson(jsonFile).at("edit_ff").at("redundancy").at("trained");
+    EXPECT_EQ(0, chi.at("energy constant").get<int>());
+    EXPECT_EQ(0, chi.at("hardness").get<int>());
+    EXPECT_LT(0, chi.at("electronegativity").get<int>());
+
+    // The compounds are needed
+    run(input, { { "-redundancy", "report" } }, "", 1);
+}
+
 TEST_F(EditFFTest, Json)
 {
     for (const auto *ff : { "forcefields/ACM-g1.xml", "forcefields/ACS-pg1.xml" })

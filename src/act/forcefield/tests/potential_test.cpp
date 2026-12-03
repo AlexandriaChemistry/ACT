@@ -55,6 +55,33 @@ TEST(PotentialToString, LJ12_6)
     EXPECT_TRUE(potentialToString(Potential::LJ12_6) == "LJ12_6");
 }
 
+// Test: The energy constant of a potential is one of its parameters, and
+// the potentials without one say so
+TEST(PotentialEnergyConstant, IsParameter)
+{
+    size_t nconst = 0;
+    for (const auto &pp : potprops)
+    {
+        std::string name;
+        int         sign = 0;
+        if (potentialEnergyConstant(pp.first, &name, &sign))
+        {
+            nconst += 1;
+            EXPECT_TRUE(sign == 1 || sign == -1);
+            bool found = false;
+            for (const auto &param : pp.second.param)
+            {
+                found = found || name == param;
+            }
+            EXPECT_TRUE(found) << pp.second.name << " " << name;
+        }
+    }
+    EXPECT_EQ(6u, nconst);
+    std::string name;
+    int         sign = 0;
+    EXPECT_FALSE(potentialEnergyConstant(Potential::HUA_BONDS, &name, &sign));
+}
+
 // Test: The energy expressions for OpenMM only use the parameters of
 // their potential, the variables and functions of OpenMM, and the names
 // that they define themselves. A name that OpenMM does not know stops it,

@@ -123,6 +123,17 @@ bool stringToPotential(const std::string &pname, Potential *p);
  * \return The gromacs type or -1 if not found
  */
 int potentialToGromacsType(Potential p);
+
+/*! \brief The parameter of a potential that is an additive constant
+ * Such a parameter adds a constant to the energy at every geometry, so it
+ * has no effect on forces or on differences of energies, only on the
+ * absolute energy, see the parameter redundancy analysis.
+ * \param[in]  p    The potential
+ * \param[out] name The name of the parameter
+ * \param[out] sign Whether the parameter is added (+1) or subtracted (-1)
+ * \return whether the potential has such a parameter
+ */
+bool potentialEnergyConstant(Potential p, std::string *name, int *sign);
 /*! \brief Convenience function
  * \param[in] p  The potential
  * \return The gromacs name or nulltpr if not found
