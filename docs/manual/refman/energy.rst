@@ -799,10 +799,10 @@ Proper dihedral
 
 A simpler torsion potential is implemented for backward compatibility as:
 
-.. math:: V_{d}(\phi_{ijkl}) ~=~ {\rm cos}(n \phi_{ijkl} + \phi_0)
+.. math:: V_{d}(\phi_{ijkl}) ~=~ k_p \left(1 + {\rm cos}(n \phi_{ijkl} - \phi_0)\right)
    :label: vproper
 
-where :math:`n` is the multiplicity (number of minima in 360 degrees) :math:`\phi_0` is an offset angle. 
+where :math:`k_p` is the force constant (parameter *kp*), :math:`n` is the multiplicity (parameter *mult*, the number of minima in 360 degrees) and :math:`\phi_0` is an offset angle (parameter *phi0*). For a positive :math:`k_p` the energy is between zero and :math:`2k_p`. This is the same form as the periodic torsion of GROMACS and OpenMM.
 
 ==================
 Special potentials
