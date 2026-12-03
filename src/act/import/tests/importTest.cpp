@@ -33,6 +33,7 @@
  */
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <fstream>
 #include <gtest/gtest.h>
@@ -606,6 +607,110 @@ TEST(ImportIonTest, Aluminium)
     ASSERT_EQ(3u, whole.size());
     EXPECT_EQ(1, whole[0]);
     EXPECT_EQ(3, whole[1] + whole[2]);
+}
+
+// Test: Proteins with all hydrogens are read in a fraction of a second:
+// ubiquitin without CONECT records (issue 1740) and cyclic BPTI with
+// disulfide bridges and charged residues in water. Before, RDKit::determineBondOrders, which tries the
+// charges of the whole molecule, did not finish.
+TEST(ImportProteinTest, BondOrders)
+{
+    auto pd = getForceField("ACS-g1");
+    // The file, the numbers of atoms, bonds, multiple bonds and compounds, the total charge
+    for (const auto &[file, natom, nbond, nmultiple, ncompound, charge] :
+         std::vector<std::tuple<std::string, size_t, size_t, int, size_t, int>>{
+             { "1UBQ_H.pdb", 1231, 1237, 134, 1, 0 },
+             { "1K6U-clean.pdb", 1314, 1185, 125, 144, 6 } })
+    {
+        SCOPED_TRACE(file);
+        MsgHandler msghandler;
+        msghandler.setPrintLevel(ACTStatus::Warning);
+        std::vector<MolProp> molprops;
+        double               qtot  = 0;
+        const auto           start = std::chrono::steady_clock::now();
+        importFile(&msghandler, pd, gmx::test::TestFileManager::getInputFilePath("molecules/" + file),
+                   &molprops, "minimum", JobType::OPT, false, &qtot, false);
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        EXPECT_TRUE(msghandler.ok());
+        ASSERT_EQ(1u, molprops.size());
+        const auto &mp = molprops[0];
+        int         total = 0;
+        for (const auto &fragment : mp.fragments())
+        {
+            total += fragment.charge();
+        }
+        int multiple = 0;
+        for (const auto &bond : mp.bondsConst())
+        {
+            multiple += bond.bondOrder() > 1 ? 1 : 0;
+        }
+        EXPECT_EQ(natom, mp.experimentConst()[0].calcAtomConst().size());
+        EXPECT_EQ(nbond, mp.bondsConst().size());
+        EXPECT_EQ(nmultiple, multiple);
+        EXPECT_EQ(ncompound, mp.fragments().size());
+        EXPECT_EQ(charge, total);
+        // Generous, it is 0.1 s on a laptop
+        EXPECT_GT(20.0, seconds);
+    }
+}
+
+// Test: An atom with a number of bonds that fits no valence of its element,
+// here a carbon of ubiquitin without one of its hydrogens, is named in the
+// error.
+TEST(ImportProteinTest, MissingHydrogen)
+{
+    auto                       pd = getForceField("ACS-g1");
+    gmx::test::TestFileManager fileManager;
+    const auto                 fileName = fileManager.getTemporaryFilePath("ubiquitin-missing-h.pdb");
+    {
+        std::ifstream in(gmx::test::TestFileManager::getInputFilePath("molecules/1UBQ_H.pdb"));
+        std::ofstream out(fileName);
+        for (std::string line; std::getline(in, line); )
+        {
+            // HB2 of the methionine
+            if (line.compare(0, 11, "ATOM     10") != 0)
+            {
+                out << line << "\n";
+            }
+        }
+    }
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Fatal);
+    std::vector<ACTRecordedMessage> messages;
+    msghandler.record(&messages, ACTStatus::Error);
+    std::vector<MolProp> molprops;
+    double               qtot = 0;
+    importFile(&msghandler, pd, fileName, &molprops, "minimum", JobType::OPT, false, &qtot, false);
+    msghandler.record(nullptr);
+    EXPECT_FALSE(msghandler.ok());
+    EXPECT_TRUE(molprops.empty());
+    ASSERT_EQ(1u, messages.size());
+    EXPECT_NE(std::string::npos, messages[0].text.find("CB MET1 (atom 9)")) << messages[0].text;
+}
+
+// Test: Atoms on top of each other are an error that names them. In this
+// NMR structure, protonated by another program, the second oxygen of the
+// C-terminus is 0.42 Angstrom from the first, which made them a ring with
+// the carbon and a positive charge.
+TEST(ImportProteinTest, AtomsTooClose)
+{
+    auto       pd = getForceField("ACS-g1");
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Fatal);
+    std::vector<ACTRecordedMessage> messages;
+    msghandler.record(&messages, ACTStatus::Error);
+    std::vector<MolProp> molprops;
+    double               qtot = 0;
+    importFile(&msghandler, pd, gmx::test::TestFileManager::getInputFilePath("molecules/5VNT-clean.pdb"),
+               &molprops, "minimum", JobType::OPT, false, &qtot, false);
+    msghandler.record(nullptr);
+    EXPECT_FALSE(msghandler.ok());
+    EXPECT_TRUE(molprops.empty());
+    ASSERT_EQ(1u, messages.size());
+    for (const std::string part : { "OT1 PHE82 (atom 1060)", "OT2 PHE82 (atom 1061)", "only 0.42 Angstrom" })
+    {
+        EXPECT_NE(std::string::npos, messages[0].text.find(part)) << messages[0].text;
+    }
 }
 
 // Test: In a box with many copies of a compound, a pattern can match more

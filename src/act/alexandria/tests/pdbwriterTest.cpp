@@ -34,6 +34,7 @@
 #include "actpre.h"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <gtest/gtest.h>
 #include <string>
@@ -151,6 +152,63 @@ TEST_F(PdbWriterTest, BondOrdersAreWritten)
         importFile(&msghandler, pd, file, &read, "minimum", JobType::OPT, false, &qtot, false);
         EXPECT_TRUE(msghandler.ok());
         EXPECT_EQ(expected, typesAndBondOrders(read));
+    }
+}
+
+/* Test: A protein read from a PDB file is written with its bond orders and
+ * read back as the same molecule, in a fraction of a second. Before, the
+ * whole bond orders of the CONECT records came from
+ * RDKit::determineBondOrders, which did not finish for a protein (issue 1740).
+ * Ubiquitin is one compound, cyclic BPTI with three disulfide bridges is in
+ * water. The force field has all bonds of these: a bond without parameters
+ * is not in the topology, and its atoms then have too few bonds.
+ */
+TEST_F(PdbWriterTest, Proteins)
+{
+    auto pd = getForceField("ACS-pg1");
+    for (const std::string protein : { "1UBQ_H.pdb", "1K6U-clean.pdb" })
+    {
+        SCOPED_TRACE(protein);
+        MsgHandler msghandler;
+        msghandler.setPrintLevel(ACTStatus::Warning);
+        std::vector<MolProp> read;
+        double               qtot = 0;
+        importFile(&msghandler, pd, gmx::test::TestFileManager::getInputFilePath("molecules/" + protein),
+                   &read, "minimum", JobType::OPT, false, &qtot, false);
+        ASSERT_TRUE(msghandler.ok());
+        const auto expected = typesAndBondOrders(read);
+        ASSERT_EQ(1u, read.size());
+        // The double bonds, and the bonds with order 1.5 of which some are double
+        int        ndouble = 0, nhalf = 0;
+        for (const auto &bond : read[0].bondsConst())
+        {
+            ndouble += bond.bondOrder() == 2 ? 1 : 0;
+            nhalf   += bond.bondOrder() == 1.5 ? 1 : 0;
+        }
+        ACTMol mol;
+        mol.Merge(&read[0]);
+        mol.GenerateTopology(&msghandler, pd, missingParameters::Ignore);
+        ASSERT_TRUE(msghandler.ok());
+        const auto   file  = fileManager_.getTemporaryFilePath(protein);
+        const matrix box   = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
+        const auto   start = std::chrono::steady_clock::now();
+        mol.PrintConformation(file.c_str(), mol.xOriginal(), false, box);
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        // Generous, it is milliseconds on a laptop
+        EXPECT_GT(20.0, seconds);
+
+        // A double bond is listed twice: the peptide bonds, the side
+        // chains with whole orders and those with 1.5, and no triple bonds
+        const auto times = conectMultiplicities(file);
+        EXPECT_LT(ndouble, times[2]);
+        EXPECT_GT(ndouble + nhalf, times[2]);
+        EXPECT_EQ(0, times[3]);
+
+        std::vector<MolProp> again;
+        qtot = 0;
+        importFile(&msghandler, pd, file, &again, "minimum", JobType::OPT, false, &qtot, false);
+        EXPECT_TRUE(msghandler.ok());
+        EXPECT_EQ(expected, typesAndBondOrders(again));
     }
 }
 

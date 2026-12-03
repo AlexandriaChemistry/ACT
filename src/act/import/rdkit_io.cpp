@@ -50,6 +50,7 @@
 #include "act/molprop/experiment.h"
 #include "act/molprop/fragment.h"
 #include "act/molprop/topologyentry.h"
+#include "bond_orders.h"
 #include "import.h"
 
 #pragma GCC diagnostic push
@@ -73,6 +74,7 @@
 #include <GraphMol/GeneralizedSubstruct/XQMol.h>
 #include <GraphMol/GraphMol.h>
 #include <GraphMol/inchi.h>
+#include <GraphMol/MonomerInfo.h>
 #include <GraphMol/SmilesParse/SmilesParse.h>
 #include <GraphMol/Substruct/SubstructMatch.h>
 #pragma GCC diagnostic pop
@@ -550,52 +552,180 @@ static bool lacksBondOrders(const RDKit::RWMol &mol)
     return hasHydrogen && implicitH;
 }
 
-/*! \brief The charge of an atom without bonds, where RDKit gives a wrong one
- * RDKit gives an atom the formal charge that fills its octet. That is
- * right for a halide, but for an atom without bonds it is minus six for
- * helium, minus seven for an alkali metal, minus six for an alkaline
- * earth metal and minus five for aluminium. The charges then do not add
- * up to the total charge, and RDKit finds no bond orders for the whole file.
- * \param[in]  atomicNumber The element
- * \param[out] charge       Zero for helium, one for the alkali metals, two
- *                          for the alkaline earth metals and three for
- *                          aluminium
- * \return whether it is one of these elements
+/*! \brief Whether the atoms of a molecule from a PDB file lack their charges
+ * A file with bond orders, such as ACT writes it, may have no formal
+ * charges: RDKit then gives the oxygen of a carboxylate a hydrogen. A file
+ * with hydrogens has them all, so an implicit hydrogen means that charges
+ * are missing.
+ * \param[in] mol The molecule as read, sanitized
+ * \return true if the file has hydrogens and an atom got implicit hydrogens
  */
-static bool loneAtomCharge(int  atomicNumber,
-                           int *charge)
+static bool lacksCharges(const RDKit::RWMol &mol)
 {
-    switch (atomicNumber)
+    bool hasHydrogen = false;
+    bool implicitH   = false;
+    for (const auto atom : mol.atoms())
     {
-    case 2:
-        *charge = 0;
-        return true;
-    case 3:
-    case 11:
-    case 19:
-    case 37:
-    case 55:
-    case 87:
-        *charge = 1;
-        return true;
-    case 4:
-    case 12:
-    case 20:
-    case 38:
-    case 56:
-    case 88:
-        *charge = 2;
-        return true;
-    case 13:
-        *charge = 3;
-        return true;
-    default:
+        hasHydrogen = hasHydrogen || atom->getAtomicNum() == 1;
+        implicitH   = implicitH || atom->getNumImplicitHs() > 0;
+    }
+    return hasHydrogen && implicitH;
+}
+
+/*! \brief Whether a molecule with bonds has atoms without, that should have them
+ * An atom without bonds that is not an ion or a noble gas, see formalCharge,
+ * lacks them in the file.
+ * \param[in] mol The molecule
+ * \return whether there is such an atom
+ */
+static bool hasAtomsWithoutBonds(const RDKit::RWMol &mol)
+{
+    for (const auto atom : mol.atoms())
+    {
+        int charge = 0;
+        if (atom->getDegree() == 0 && !formalCharge(atom->getAtomicNum(), 0, 0, &charge))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+//! The most steps RDKit may take to find bond orders: a few for a small molecule, seconds for a protein
+static const size_t maxRDKitIterations = 10000;
+
+/*! \brief Give a molecule the bond orders and formal charges of wholeOrders
+ * \param[inout] mol         The molecule with its bonds, all single unless
+ *                           keepOrders
+ * \param[in]    charge      The total charge
+ * \param[in]    embedChiral Whether to find the stereochemistry from the coordinates
+ * \param[in]    anyCharge   Whether another total charge is accepted
+ * \param[out]   impossible  The atoms that get no valence of their element
+ * \param[in]    keepOrders  Whether the orders of the bonds are kept, and
+ *                           only the charges are found. An aromatic bond
+ *                           is one or two.
+ * \return whether every atom got a valence of its element and the charges
+ *         add up to the total charge. The molecule is not changed otherwise.
+ */
+static bool assignWholeOrders(RDKit::RWMol     &mol,
+                              int               charge,
+                              bool              embedChiral,
+                              bool              anyCharge,
+                              std::vector<int> *impossible,
+                              bool              keepOrders = false)
+{
+    std::vector<int> elements;
+    for (const auto atom : mol.atoms())
+    {
+        elements.push_back(atom->getAtomicNum());
+    }
+    std::vector<BondOrderRange> ranges;
+    for (const auto bond : mol.bonds())
+    {
+        BondOrderRange range;
+        range.ai   = static_cast<int>(bond->getBeginAtomIdx());
+        range.aj   = static_cast<int>(bond->getEndAtomIdx());
+        range.low  = 1;
+        range.high = 3;
+        if (keepOrders)
+        {
+            range.low  = static_cast<int>(std::floor(bond->getBondTypeAsDouble()));
+            range.high = static_cast<int>(std::ceil(bond->getBondTypeAsDouble()));
+        }
+        ranges.push_back(range);
+    }
+    const auto whole = wholeOrders(elements, ranges);
+    *impossible      = whole.impossible;
+    if (!whole.ok || (!anyCharge && whole.totalCharge != charge))
+    {
         return false;
     }
+    RDKit::RWMol work(mol);
+    const RDKit::Bond::BondType types[] = { RDKit::Bond::SINGLE, RDKit::Bond::DOUBLE, RDKit::Bond::TRIPLE };
+    for (unsigned int b = 0; b < work.getNumBonds(); b++)
+    {
+        auto bond = work.getBondWithIdx(b);
+        bond->setBondType(types[whole.orders[b] - 1]);
+        bond->setIsAromatic(false);
+    }
+    for (unsigned int a = 0; a < work.getNumAtoms(); a++)
+    {
+        auto atom = work.getAtomWithIdx(a);
+        atom->setFormalCharge(whole.charges[a]);
+        atom->setNoImplicit(true);
+        atom->setNumExplicitHs(0);
+        atom->setNumRadicalElectrons(0);
+        atom->setIsAromatic(false);
+    }
+    try
+    {
+        // Aromatic rings, as RDKit has them after determineBondOrders
+        RDKit::MolOps::sanitizeMol(work);
+        if (embedChiral)
+        {
+            RDKit::MolOps::assignStereochemistryFrom3D(work);
+        }
+    }
+    catch (const std::exception &)
+    {
+        return false;
+    }
+    mol = work;
+    return true;
+}
+
+/*! \brief The name of an atom for a message
+ * \param[in] mol  The molecule
+ * \param[in] atom The atom
+ * \return its name and residue in a PDB file, or its element and number
+ */
+static std::string atomName(const RDKit::RWMol &mol,
+                            int                 atom)
+{
+    const auto a    = mol.getAtomWithIdx(atom);
+    const auto info = dynamic_cast<const RDKit::AtomPDBResidueInfo *>(a->getMonomerInfo());
+    if (info)
+    {
+        return gmx::formatString("%s %s%d (atom %d)", gmx::stripString(info->getName()).c_str(),
+                                 info->getResidueName().c_str(), info->getResidueNumber(),
+                                 info->getSerialNumber());
+    }
+    return gmx::formatString("%s%d", a->getSymbol().c_str(), atom + 1);
+}
+
+/*! \brief The atoms that get no valence of their element, for a message
+ * \param[in] mol   The molecule
+ * \param[in] atoms The atoms
+ * \return a sentence naming them, with their residue in a PDB file, or
+ *         nothing if there are none
+ */
+static std::string atomsWithoutValence(const RDKit::RWMol     &mol,
+                                       const std::vector<int> &atoms)
+{
+    if (atoms.empty())
+    {
+        return "";
+    }
+    const size_t maxNamed = 20;
+    std::string  names;
+    for (size_t i = 0; i < atoms.size() && i < maxNamed; i++)
+    {
+        names += i > 0 ? ", " : "";
+        names += atomName(mol, atoms[i]);
+    }
+    if (atoms.size() > maxNamed)
+    {
+        names += gmx::formatString(" and %zu more", atoms.size() - maxNamed);
+    }
+    return gmx::formatString("These atoms have a number of bonds that fits no valence of their element, is a hydrogen missing? %s. ",
+                             names.c_str());
 }
 
 /*! \brief Determine the bond orders of a molecule that may have helium atoms or metal ions
- * A helium atom, alkali metal, alkaline earth metal or aluminium atom
+ * First with wholeOrders, which is fast also for a protein, and if it finds
+ * no structure with the total charge, with RDKit::determineBondOrders,
+ * which tries the charges and is stopped after maxRDKitIterations steps.
+ * For RDKit a helium atom, alkali metal, alkaline earth metal or aluminium atom
  * without bonds gets the charge of loneAtomCharge, and the other atoms the
  * remainder of the total charge. These atoms are neon atoms, which have their octet, while
  * RDKit determines the bond orders.
@@ -603,13 +733,22 @@ static bool loneAtomCharge(int  atomicNumber,
  * \param[in] charge                The total charge
  * \param[in] allowChargedFragments See RDKit
  * \param[in] embedChiral           See RDKit
+ * \param[in] anyCharge             Whether wholeOrders may find another total
+ *                                  charge, when it is not known: RDKit
+ *                                  then gets this one
  * \throws what RDKit throws if it finds no bond orders
  */
 static void bondOrdersWithLoneAtoms(RDKit::RWMol &mol,
                                     int           charge,
                                     bool          allowChargedFragments = true,
-                                    bool          embedChiral           = true)
+                                    bool          embedChiral           = true,
+                                    bool          anyCharge             = false)
 {
+    std::vector<int> impossible;
+    if (assignWholeOrders(mol, charge, embedChiral, anyCharge, &impossible))
+    {
+        return;
+    }
     const int                                        neon      = 10;
     // The atoms, their elements and their charges
     std::vector<std::tuple<RDKit::Atom *, int, int>> lone;
@@ -638,11 +777,23 @@ static void bondOrdersWithLoneAtoms(RDKit::RWMol &mol,
     };
     try
     {
-        determineBondOrders(mol, charge - ionCharge, allowChargedFragments, embedChiral);
+        determineBondOrders(mol, charge - ionCharge, allowChargedFragments, embedChiral,
+                            false, maxRDKitIterations);
+    }
+    catch (const RDKit::MaxFindBondOrdersItersExceeded &)
+    {
+        restore();
+        throw ValueErrorException(gmx::formatString("No bond orders with a total charge of %d were found for the %u atoms. %sPlease check the total charge, or give the bond orders in the file",
+                                                    charge, mol.getNumAtoms(), atomsWithoutValence(mol, impossible).c_str()));
     }
     catch (const ValueErrorException &ve)
     {
         restore();
+        if (!impossible.empty())
+        {
+            throw ValueErrorException(gmx::formatString("%s. %s", ve.what(),
+                                                        atomsWithoutValence(mol, impossible).c_str()));
+        }
         if (ionCharge == 0)
         {
             throw;
@@ -665,12 +816,15 @@ static void bondOrdersWithLoneAtoms(RDKit::RWMol &mol,
  * orders, but for aluminium with four bonds. Those bonds are removed, as in
  * a file with bonds, where sodium chloride has none.
  * See bondOrdersWithLoneAtoms for the charges.
- * \param[in] mol    The molecule without bonds
- * \param[in] charge The total charge
+ * \param[in] mol       The molecule without bonds
+ * \param[in] charge    The total charge
+ * \param[in] anyCharge Whether another total charge may be found, see
+ *                      bondOrdersWithLoneAtoms
  * \throws what RDKit throws if it finds no bond orders
  */
 static void bondsWithIons(RDKit::RWMol &mol,
-                          int           charge)
+                          int           charge,
+                          bool          anyCharge = false)
 {
     if (mol.getNumAtoms() == 1)
     {
@@ -685,6 +839,21 @@ static void bondsWithIons(RDKit::RWMol &mol,
         return;
     }
     determineConnectivity(mol, false, charge);
+    // Atoms that are much closer than a bond are an error in the file,
+    // such as an atom placed on top of another one
+    const double minBond = 0.6;
+    const auto  &conformer = mol.getConformer();
+    for (const auto bond : mol.bonds())
+    {
+        const double length = (conformer.getAtomPos(bond->getBeginAtomIdx()) -
+                               conformer.getAtomPos(bond->getEndAtomIdx())).length();
+        if (length < minBond)
+        {
+            throw ValueErrorException(gmx::formatString("The atoms %s and %s are only %.2f Angstrom apart. Please check the coordinates",
+                                                        atomName(mol, bond->getBeginAtomIdx()).c_str(),
+                                                        atomName(mol, bond->getEndAtomIdx()).c_str(), length));
+        }
+    }
     std::vector<std::pair<unsigned int, unsigned int>> ionic;
     for (const auto bond : mol.bonds())
     {
@@ -706,7 +875,7 @@ static void bondsWithIons(RDKit::RWMol &mol,
     {
         mol.updatePropertyCache(false);
     }
-    bondOrdersWithLoneAtoms(mol, charge);
+    bondOrdersWithLoneAtoms(mol, charge, true, true, anyCharge);
 }
 
 std::vector<int> wholeBondOrders(const std::vector<int>                 &atomicNumbers,
@@ -730,6 +899,28 @@ std::vector<int> wholeBondOrders(const std::vector<int>                 &atomicN
     if (bonds.size() != orders.size() || coordinates.size() != atomicNumbers.size())
     {
         return whole;
+    }
+    // Each bond keeps its order or, if that is not whole, gets the one
+    // below or above it
+    std::vector<BondOrderRange> ranges;
+    for (size_t b = 0; b < bonds.size(); b++)
+    {
+        BondOrderRange range;
+        range.ai   = bonds[b].first;
+        range.aj   = bonds[b].second;
+        range.low  = static_cast<int>(std::floor(orders[b]));
+        range.high = static_cast<int>(std::ceil(orders[b]));
+        ranges.push_back(range);
+    }
+    const auto solved = wholeOrders(atomicNumbers, ranges);
+    if (solved.ok && solved.totalCharge == charge)
+    {
+        return solved.orders;
+    }
+    // Without the total charge, RDKit may find something better
+    if (solved.ok)
+    {
+        whole = solved.orders;
     }
     RDKit::RWMol mol;
     auto        *conf = new RDKit::Conformer(atomicNumbers.size());
@@ -756,6 +947,8 @@ std::vector<int> wholeBondOrders(const std::vector<int>                 &atomicN
     {
         return whole;
     }
+    const auto fromWholeOrders = whole;
+    whole.clear();
     for (size_t b = 0; b < bonds.size(); b++)
     {
         const auto *bond = mol.getBondBetweenAtoms(bonds[b].first, bonds[b].second);
@@ -777,8 +970,7 @@ std::vector<int> wholeBondOrders(const std::vector<int>                 &atomicN
         // The same structure as ACT has, written with whole bonds
         if (order == 0 || std::abs(order - orders[b]) >= 1)
         {
-            whole.clear();
-            return whole;
+            return fromWholeOrders;
         }
         whole.push_back(order);
     }
@@ -825,8 +1017,10 @@ static void importFile(MsgHandler                           *msg_handler,
         }
         else if (ext == "pdb")
         {
-	        // filename, sanitize, removeHs, flavor, proximityBonding
-            mol2 = RDKit::PDBFileToMol( filenm, true, false, true, false );
+            // filename, sanitize, removeHs, flavor, proximityBonding.
+            // Flavor 0 reads the first of alternate locations only.
+            const unsigned int firstAltLoc = 0;
+            mol2 = RDKit::PDBFileToMol( filenm, true, false, firstAltLoc, false );
             // PDB files may include CONECT records. If present, assign bond orders
             // from the connectivity; otherwise infer connectivity and bond orders.
             mol2->updatePropertyCache();
@@ -839,13 +1033,34 @@ static void importFile(MsgHandler                           *msg_handler,
                 }
                 return RDKit::MolOps::getFormalCharge(*mol2);
             };
+            // Without a total charge from the user, the hydrogens in the
+            // file decide it: the charges in a PDB file may be missing
+            // or not fit the hydrogens
+            const bool anyCharge  = !(userqtot || *qtot != 0);
+            const int  fileCharge = totalCharge();
             if (mol2->getNumBonds() == 0)
             {
                 if (msg_handler->debug())
                 {
                     msg_handler->writeDebug("PDB has no bonds; inferring connectivity and bond orders.");
                 }
-                bondsWithIons(*mol2, totalCharge());
+                bondsWithIons(*mol2, fileCharge, anyCharge);
+            }
+            else if (hasAtomsWithoutBonds(*mol2))
+            {
+                // A protein file usually has CONECT records for the
+                // hetero groups only
+                if (msg_handler->debug())
+                {
+                    msg_handler->writeDebug(gmx::formatString("PDB has %u bonds, but not for all atoms; inferring connectivity and bond orders.",
+                                                              mol2->getNumBonds()));
+                }
+                while (mol2->getNumBonds() > 0)
+                {
+                    const auto bond = mol2->getBondWithIdx(0);
+                    mol2->removeBond(bond->getBeginAtomIdx(), bond->getEndAtomIdx());
+                }
+                bondsWithIons(*mol2, fileCharge, anyCharge);
             }
             else if (lacksBondOrders(*mol2))
             {
@@ -861,7 +1076,33 @@ static void importFile(MsgHandler                           *msg_handler,
                     atom->setNumExplicitHs(0);
                 }
                 mol2->updatePropertyCache(false);
-                bondOrdersWithLoneAtoms(*mol2, totalCharge());
+                bondOrdersWithLoneAtoms(*mol2, fileCharge, true, true, anyCharge);
+            }
+            else if (lacksCharges(*mol2))
+            {
+                if (msg_handler->debug())
+                {
+                    msg_handler->writeDebug(gmx::formatString("PDB has %u bonds with orders but atoms without charges; inferring the charges.",
+                                                              mol2->getNumBonds()));
+                }
+                RDKit::RWMol     work(*mol2);
+                for (auto atom : work.atoms())
+                {
+                    atom->setNoImplicit(true);
+                    atom->setNumExplicitHs(0);
+                }
+                work.updatePropertyCache(false);
+                std::vector<int> impossible;
+                if (assignWholeOrders(work, fileCharge, true, anyCharge, &impossible, true))
+                {
+                    *mol2 = work;
+                }
+                else
+                {
+                    msg_handler->msg(ACTStatus::Warning,
+                                     gmx::formatString("No formal charges fit the bond orders in %s. %s",
+                                                       filenm.c_str(), atomsWithoutValence(work, impossible).c_str()));
+                }
             }
             else
             {
@@ -870,6 +1111,13 @@ static void importFile(MsgHandler                           *msg_handler,
                     msg_handler->writeDebug(gmx::formatString("PDB has %u bonds; Using these bonds going forward.",
                                                                 mol2->getNumBonds()));
                 }
+            }
+            const int found = RDKit::MolOps::getFormalCharge(*mol2);
+            if (found != fileCharge)
+            {
+                msg_handler->msg(ACTStatus::Warning,
+                                 gmx::formatString("The hydrogens in %s give a total charge of %d, the charges in the file add up to %d. Using %d.",
+                                                   filenm.c_str(), found, fileCharge, found));
             }
         }
         else if (ext == "xyz")
