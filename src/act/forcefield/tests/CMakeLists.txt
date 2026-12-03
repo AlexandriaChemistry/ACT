@@ -46,6 +46,7 @@ gmx_add_unit_test(
     fileErrorsTest.cpp
     genffTest.cpp
     mergeffTest.cpp
+    parameterRedundancyTest.cpp
     forcefield_parameter_test.cpp
     forcefield_parameterlist_test.cpp
     forcefield_test.cpp

@@ -38,12 +38,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "act/alexandria/alex_modules.h"
+#include "act/alexandria/molselect.h"
+#include "act/alexandria/redundancy_input.h"
 #include "act/basics/identifier.h"
 #include "act/basics/interactiontype.h"
 #include "act/basics/msg_handler.h"
@@ -57,8 +60,14 @@
 #include "act/forcefield/forcefield_validation.h"
 #include "act/forcefield/forcefield_xml.h"
 #include "act/forcefield/generate_dependent.h"
+#include "act/forcefield/parameter_redundancy.h"
 #include "act/forcefield/particletype.h"
 #include "act/forces/forcecomputer.h"
+#include "act/molprop/experiment.h"
+#include "act/molprop/molprop.h"
+#include "act/molprop/molprop_util.h"
+#include "act/molprop/molpropobservable.h"
+#include "act/topology/actmol.h"
 #include "act/utility/jsontree.h"
 #include "edit_ff.h"
 #include "gromacs/commandline/filenm.h"
@@ -1130,6 +1139,14 @@ void EditFFOptions::check() const
             }
         }
     }
+    if (redundancy != "none" && redundancy != "report" && redundancy != "fix")
+    {
+        GMX_THROW(gmx::InvalidInputError(gmx::formatString("Unknown value '%s' of -redundancy", redundancy.c_str())));
+    }
+    if (redundancy != "none" && molpropFiles.empty())
+    {
+        GMX_THROW(gmx::InvalidInputError("-redundancy needs the compounds (-mp)"));
+    }
     // These need the second force field, without it they would do nothing
     const std::vector<std::pair<std::string, std::string>> needSecond = {
         { "-copy_missing", copyMissing }, { "-replace", replace }, { "-implant", implant }
@@ -1141,6 +1158,74 @@ void EditFFOptions::check() const
             GMX_THROW(gmx::InvalidInputError(gmx::formatString("%s needs a second force field (-ff2)", kind.first.c_str())));
         }
     }
+}
+
+/*! \brief Analyse the redundancy of the parameters for the training compounds
+ * \param[in]    msghandler For messages
+ * \param[inout] pd         The force field, parameters are fixed with -redundancy fix
+ * \param[in]    options    The options
+ * \return the report
+ */
+static RedundancyReport analyseCompounds(MsgHandler           *msghandler,
+                                         ForceField           *pd,
+                                         const EditFFOptions  &options)
+{
+    std::vector<MolProp> mp;
+    merge_xml(msghandler, options.molpropFiles, &mp);
+    MolSelect  gms;
+    const bool select = !options.selectionFile.empty();
+    if (select)
+    {
+        gms.read(options.selectionFile.c_str());
+    }
+    RedundancyCollector collector;
+    size_t              nfailed = 0;
+    for (auto &m : mp)
+    {
+        iMolSelect ims;
+        if (select && (!(gms.status(m.getIupac(), &ims) || gms.status(m.getMolname(), &ims)) ||
+                       ims != iMolSelect::Train))
+        {
+            continue;
+        }
+        bool absolute = false;
+        if (options.absoluteEnergies)
+        {
+            for (const auto &exper : m.experimentConst())
+            {
+                absolute = absolute || exper.hasProperty(MolPropObservable::DELTAE0);
+            }
+        }
+        ACTMol mol;
+        mol.Merge(&m);
+        mol.GenerateTopology(msghandler, pd, missingParameters::Error);
+        if (!msghandler->ok())
+        {
+            // One compound without a topology should not stop the others
+            msghandler->resetStatus();
+            nfailed += 1;
+            continue;
+        }
+        collector.add(*pd, mol, absolute);
+    }
+    printf("Analysing the redundancy of the parameters for %zu compounds, %zu with a trained absolute energy, %zu different fragments.\n",
+           collector.ncompounds(), collector.nabsolute(), collector.fragments().size());
+    if (nfailed > 0)
+    {
+        printf("Warning: no topology for %zu compounds, they were left out.\n", nfailed);
+    }
+    RedundancyOptions ropt;
+    for (const auto &name : gmx::splitString(options.fit))
+    {
+        ropt.fit.insert(name);
+    }
+    auto report = analyseRedundancy(*pd, collector.fragments(), collector.compounds(), ropt);
+    printf("%s", redundancyReportToString(report).c_str());
+    if (options.redundancy == "fix")
+    {
+        printf("Fixed %zu parameters at their values.\n", fixRedundantParameters(pd, report));
+    }
+    return report;
 }
 
 int runEditFF(MsgHandler *msghandler, const EditFFOptions &options)
@@ -1158,7 +1243,12 @@ int runEditFF(MsgHandler *msghandler, const EditFFOptions &options)
     const std::string readCheckSum = forcefieldCheckSum(&pd);
     const bool checkSumOk = pd.verifyCheckSum(msghandler, readCheckSum);
     bool forceWrite = options.forceWrite;
-    if (!options.secondForceFieldFile.empty())
+    std::optional<RedundancyReport> redundancy;
+    if (options.redundancy != "none")
+    {
+        redundancy = analyseCompounds(msghandler, &pd, options);
+    }
+    else if (!options.secondForceFieldFile.empty())
     {
         alexandria::ForceField pd2;
         // The second force field is only a source of parameters
@@ -1325,6 +1415,10 @@ int runEditFF(MsgHandler *msghandler, const EditFFOptions &options)
         jtree.addBool("checksum_ok", checkSumOk);
         jtree.addObject(forceFieldToJson(pd));
         jtree.addObject(forceFieldIssuesToJson(validateForceField(pd)));
+        if (redundancy)
+        {
+            jtree.addObject(redundancyReportToJson(*redundancy));
+        }
         jtree.write(options.jsonFile, true);
     }
     return status;
@@ -1379,7 +1473,19 @@ int edit_ff(int argc, char*argv[])
         "without it, at its current value. The polarizability or the charge of",
         "the shell then follows from it and the other one, which can be trained.",
         "[TT]-fixkshell release[tt] lets the force constant follow from both",
-        "again; the parameter that followed becomes Fixed at its value."
+        "again; the parameter that followed becomes Fixed at its value.[PAR]",
+        "With [TT]-redundancy report[tt] the parameters that have the same",
+        "effect on the training observables as a combination of others, for",
+        "the Train compounds of [TT]-mp[tt] and [TT]-sel[tt], are listed, see",
+        "the manual. These are the additive constants of the bonded energies",
+        "(bondenergy, D0, c0 of Fourier dihedrals, ...), which only matter for",
+        "compounds whose absolute energy is trained ([TT]-epot[tt]), and the",
+        "electronegativities and hardnesses of the charge model with the",
+        "corrections of the bonds. One parameter of each combination can be",
+        "fixed without loss, and constants that no trained energy depends on",
+        "are undetermined. [TT]-fit[tt] says which parameters are trained.",
+        "With [TT]-redundancy fix[tt] those parameters are made Fixed at",
+        "their values in the force field written with [TT]-o[tt]."
     };
     CombRuleUtil crule;
     crule.addInfo(&desc);
@@ -1389,7 +1495,9 @@ int edit_ff(int argc, char*argv[])
         { efXML, "-ff2",  "aff_in2", ffOPTRD },
         { efXML, "-o",    "aff_out", ffOPTWR },
         { efDAT, "-dump", "params",  ffOPTWR },
-        { efJSON, "-json", "edit_ff", ffOPTWR }
+        { efJSON, "-json", "edit_ff", ffOPTWR },
+        { efXML, "-mp",   "allmols",   ffOPTRDMULT },
+        { efDAT, "-sel",  "molselect", ffOPTRD }
     };
 
     char        *parameter  = (char *)"";
@@ -1415,6 +1523,9 @@ int edit_ff(int argc, char*argv[])
     char        *analyze    = (char *)"";
     const char  *fixkshell[] = { nullptr, "keep", "alpha", "charge", "release", nullptr };
     real         kshell     = 0;
+    const char  *redundancy[] = { nullptr, "none", "report", "fix", nullptr };
+    char        *fit        = (char *)"";
+    gmx_bool     epot       = true;
     std::vector<t_pargs> pa =
     {
         { "-p",      FALSE, etSTR,  {&parameter},
@@ -1462,7 +1573,13 @@ int edit_ff(int argc, char*argv[])
         { "-fixkshell", FALSE, etENUM, {fixkshell},
           "Fix the force constant of the spring between shell and core of the shell types of [TT]-a[tt], or of all, such that the polarizability (alpha) or the charge of the shell follows from it and the other one, or release it, such that it follows from both again (the dependent parameter becomes Fixed), see the manual." },
         { "-kshell",  FALSE, etREAL, {&kshell},
-          "With [TT]-fixkshell[tt] alpha or charge, the force constant (kJ/mol nm2). If zero, the current force constant of each shell type is kept." }
+          "With [TT]-fixkshell[tt] alpha or charge, the force constant (kJ/mol nm2). If zero, the current force constant of each shell type is kept." },
+        { "-redundancy", FALSE, etENUM, {redundancy},
+          "Analyse the redundancy of the parameters for the compounds of [TT]-mp[tt], see above. With fix the redundant parameters are made Fixed." },
+        { "-fit",     FALSE, etSTR, {&fit},
+          "With [TT]-redundancy[tt], the names of the parameters that are trained, e.g. 'chi delta_chi', all mutable ones if empty." },
+        { "-epot",    FALSE, etBOOL, {&epot},
+          "With [TT]-redundancy[tt], whether the absolute energies (DeltaE0) of the compounds that have one are trained." }
     };
     crule.addPargs(&pa);
     MsgHandler msghandler;
@@ -1554,6 +1671,17 @@ int edit_ff(int argc, char*argv[])
         }
         options.releaseShells    = std::string("release") == fixkshell[0];
         options.kshell           = kshell;
+        if (opt2bSet("-mp", fnm.size(), fnm.data()))
+        {
+            for (const auto &f : opt2fns("-mp", fnm.size(), fnm.data()))
+            {
+                options.molpropFiles.push_back(f);
+            }
+        }
+        options.selectionFile    = setFile("-sel");
+        options.redundancy       = redundancy[0];
+        options.fit              = fit;
+        options.absoluteEnergies = epot;
         return runEditFF(&msghandler, options);
     }
     catch (const gmx::InvalidInputError &ex)

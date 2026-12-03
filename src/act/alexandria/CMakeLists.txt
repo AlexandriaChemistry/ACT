@@ -50,6 +50,7 @@ target_sources(actLib
            optimizationindex.cpp
            pdbwriter.cpp
            percentmutator.cpp
+           redundancy_input.cpp
            sensitivity.cpp
            sensitivity_analysis.cpp
            staticindividualinfo.cpp

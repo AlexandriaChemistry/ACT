@@ -71,6 +71,7 @@
 #include "act/forcefield/forcefield.h"
 #include "act/forcefield/forcefield_xml.h"
 #include "act/forcefield/generate_dependent.h"
+#include "act/forcefield/parameter_redundancy.h"
 #include "act/forces/forcecomputer.h"
 #include "act/forces/simd_information.h"
 #include "act/ga/gene_pool.h"
@@ -1691,6 +1692,11 @@ int train_ff(int argc, char *argv[])
     JsonTree jtree("train_ff");
     if (opt.commRec()->isMaster())
     {
+        // The redundancy of the trained parameters, see MolGen::checkRedundancy
+        if (!opt.mg()->redundancyReport().nparameters.empty())
+        {
+            jtree.addObject(redundancyReportToJson(opt.mg()->redundancyReport()));
+        }
         if (opt.sii()->nParam() > 0)
         {
             initOK = opt.initMaster(filenms, compR.algorithm());

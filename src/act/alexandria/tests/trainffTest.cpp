@@ -918,6 +918,38 @@ TEST_F(TrainFFTest, NoProgressFileByDefault)
     EXPECT_FALSE(std::filesystem::exists(progress));
 }
 
+// Test: Without a trained absolute energy the constant c0 of the Fourier
+// dihedrals is left out of training by default and listed as undetermined
+// in the JSON, the other coefficients are trained, with
+// -redundancy none there is no analysis, and -redundancy fix with absolute
+// energies runs as well
+TEST_F(TrainFFTest, Redundancy)
+{
+    const Options forces = { { "-fit", "c0 c1 c2" }, { "-fc_force", "1" } };
+    auto output = trainfftest::runTrainFF(&fileManager(), "redundancy-auto", "halgren-PG.xml", "booze-mono",
+                                          combine(mcmcOptions(1), forces));
+    ASSERT_EQ(0, output.status);
+    ASSERT_TRUE(output.json["train_ff"].contains("redundancy"));
+    const auto &red = output.json["train_ff"]["redundancy"];
+    ASSERT_FALSE(red["undetermined"].empty());
+    for (const auto &u : red["undetermined"])
+    {
+        EXPECT_NE(std::string::npos, u.get<std::string>().find(" c0"));
+    }
+    EXPECT_EQ(red["trained"]["energy constant"].get<int>(), static_cast<int>(red["undetermined"].size()));
+
+    output = trainfftest::runTrainFF(&fileManager(), "redundancy-none", "halgren-PG.xml", "booze-mono",
+                                     setOption(combine(mcmcOptions(1), forces), "-redundancy", "none"));
+    ASSERT_EQ(0, output.status);
+    EXPECT_FALSE(output.json["train_ff"].contains("redundancy"));
+
+    output = trainfftest::runTrainFF(&fileManager(), "redundancy-fix", "halgren-PG.xml", "booze-mono",
+                                     setOption(combine(mcmcOptions(1), intraOptions()), "-redundancy", "fix"));
+    ASSERT_EQ(0, output.status);
+    ASSERT_TRUE(output.json["train_ff"].contains("redundancy"));
+    EXPECT_TRUE(output.json["train_ff"]["redundancy"]["undetermined"].empty());
+}
+
 // Test: With -maxh the training stops when the time is up and ends in an
 // orderly way, without the sensitivity analysis. The time counts from the
 // start of the program, so for this test it is up before the first of

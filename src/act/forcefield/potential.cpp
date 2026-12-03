@@ -450,6 +450,27 @@ Potential defaultPotential(InteractionType itype)
     return special[itype];
 }
 
+bool potentialEnergyConstant(Potential p, std::string *name, int *sign)
+{
+    // See the energy functions in act/forces/forces_simd.cpp
+    static const std::map<Potential, std::pair<const char *, int>> constants = {
+        { Potential::HARMONIC_BONDS,    { "bondenergy", 1 } },
+        { Potential::MORSE_BONDS,       { "D0", 1 } },
+        { Potential::CUBIC_BONDS,       { "De", -1 } },
+        { Potential::QUARTIC_BONDS,     { "cb0", 1 } },
+        { Potential::QUARTIC_ANGLES,    { "ct0", 1 } },
+        { Potential::FOURIER_DIHEDRALS, { "c0", 1 } }
+    };
+    const auto c = constants.find(p);
+    if (constants.end() == c)
+    {
+        return false;
+    }
+    *name = c->second.first;
+    *sign = c->second.second;
+    return true;
+}
+
 int potentialToGromacsType(Potential p)
 {
     const auto ppp = potprops.find(p);
