@@ -106,6 +106,37 @@ TEST_F(GeometryFFTest, AlcoholAndAcetone)
 }
 
 
+// Test: The bond charge corrections are those of the pairs of ACM types in
+// the compounds, also when particle types share a bond type: in ACS-ps all
+// hydrogens have bond type h_b, but h1, hc and ho have their own ACM types
+// (issue 1750)
+TEST_F(GeometryFFTest, BondCorrectionsSharedBondType)
+{
+    const auto output = fileManager().getTemporaryFilePath("bcc.xml");
+    gmx::test::CommandLine cmd;
+    cmd.append("geometry_ff");
+    cmd.addOption("-mp", fileManager().getInputFilePath("molprop/booze-mono.xml"));
+    cmd.addOption("-ff", fileManager().getInputFilePath("forcefields/ACS-ps.xml"));
+    cmd.addOption("-o", output);
+    cmd.addOption("-g", fileManager().getTemporaryFilePath("bcc.log"));
+    ASSERT_EQ(0, geometry_ff(cmd.argc(), cmd.argv()));
+    ForceField pd;
+    readForceField(output, &pd);
+    ASSERT_TRUE(pd.interactionPresent(InteractionType::BONDCORRECTIONS));
+    std::set<std::string> ids;
+    for (const auto &p : pd.findForcesConst(InteractionType::BONDCORRECTIONS).parametersConst())
+    {
+        ids.insert(p.first.id());
+        // Equal ACM types cannot have a difference in electronegativity
+        const auto &dchi = p.second.find("delta_chi")->second;
+        EXPECT_EQ(p.first.atoms()[0] == p.first.atoms()[1], !dchi.isMutable()) << p.first.id();
+    }
+    // Ethanol and methanol
+    const std::set<std::string> expected = { "c3_z~c3_z", "c3_z~h1_z", "c3_z~hc_z",
+                                             "c3_z~o3_z", "ho_z~o3_z" };
+    EXPECT_EQ(expected, ids);
+}
+
 // Test: With -json the number of compounds, what was extracted and the force
 // field that was written are described in JSON, and not without that option
 TEST_F(GeometryFFTest, Json)
