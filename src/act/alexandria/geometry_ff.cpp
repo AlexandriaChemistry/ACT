@@ -32,6 +32,7 @@
  * \author David van der Spoel <david.vanderspoel@icm.uu.se>
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -69,12 +70,20 @@
 namespace alexandria
 {
 
-//! \brief Generate bond charge corrections from bonds
-static void generate_bcc(ForceField *pd,
-                         double   delta_eta)
+/*! \brief Generate bond charge corrections from the bonds in the compounds
+ * There is one correction for each pair of ACM types and bond order that
+ * occurs in the compounds. These are taken from the particle types of the
+ * atoms, not from the bond types, since several particle types can share
+ * a bond type and still have their own ACM types, e.g. all hydrogens with
+ * one bond type.
+ * \param[inout] pd        The force field
+ * \param[in]    actmols   The compounds with their topologies
+ * \param[in]    delta_eta Default value for delta_eta
+ */
+static void generate_bcc(ForceField                *pd,
+                         const std::vector<ACTMol> &actmols,
+                         double                     delta_eta)
 {
-    // Bonds should be present, so no checking
-    auto &bonds = pd->findForcesConst(InteractionType::BONDS);
     auto itype  = InteractionType::BONDCORRECTIONS;
     if (!pd->interactionPresent(itype))
     {
@@ -89,56 +98,45 @@ static void generate_bcc(ForceField *pd,
     const auto enpBounded     = ForceFieldParameter("eV", 0, 0, 0, -8, 8, Mutability::Bounded, true, false);
     const auto enpFixed       = ForceFieldParameter("eV", 0, 0, 0, 0, 0, Mutability::Fixed, true, true);
 
-    // Build a reverse map from bond-type ID to particle type for EEN lookup
-    const auto &ptypes  = pd->particleTypesConst();
-    auto itpbond = InteractionType::BONDS;
-    auto entype  = InteractionType::ELECTRONEGATIVITYEQUALIZATION;
-    std::map<std::string, const ParticleType *> bondTypeToParticle;
-    for (auto &ai : ptypes)
+    auto entype = InteractionType::ELECTRONEGATIVITYEQUALIZATION;
+    // The ACM type of a particle type, empty if it has none
+    std::map<std::string, std::string> acmType;
+    for (const auto &pt : pd->particleTypesConst())
     {
-        if (ai.second.hasInteractionType(itpbond))
+        if (pt.second.hasInteractionType(entype))
         {
-            const auto bi = ai.second.interactionTypeToIdentifier(itpbond).id();
-            bondTypeToParticle[bi] = &ai.second;
+            acmType[pt.first.id()] = pt.second.interactionTypeToIdentifier(entype).id();
         }
     }
-
-    // Loop over actual bonds instead of all pairs of particle types
-    for (auto &bondEntry : bonds.parametersConst())
+    for (const auto &mol : actmols)
     {
-        const auto &bondId    = bondEntry.first;
-        const auto &bondAtoms = bondId.atoms();
-        if (bondAtoms.size() != 2)
+        const auto &atoms = mol.topology()->atoms();
+        if (!mol.topology()->hasEntry(InteractionType::BONDS))
         {
             continue;
         }
-        const auto &bi        = bondAtoms[0];
-        const auto &bj        = bondAtoms[1];
-        // Bond order is encoded in the Identifier; fall back to single bond (1.0) if missing
-        double      bondorder = bondId.bondOrders().empty() ? 1.0 : bondId.bondOrders()[0];
-
-        const auto it_i = bondTypeToParticle.find(bi);
-        const auto it_j = bondTypeToParticle.find(bj);
-        if (it_i == bondTypeToParticle.end() || it_j == bondTypeToParticle.end())
+        for (const auto &bond : mol.topology()->entry(InteractionType::BONDS))
         {
-            continue;
-        }
-        // Only make bcc entries if needed.
-        if (!it_i->second->hasInteractionType(entype) ||
-            !it_j->second->hasInteractionType(entype))
-        {
-            continue;
-        }
-        const auto zi = it_i->second->interactionTypeToIdentifier(entype).id();
-        const auto zj = it_j->second->interactionTypeToIdentifier(entype).id();
-        if (!zi.empty() && !zj.empty())
-        {
-            const Identifier bccId1({ zi, zj }, { bondorder }, bcc->canSwap());
-            const Identifier bccId2({ zj, zi }, { bondorder }, bcc->canSwap());
+            const auto &aa = bond->atomIndices();
+            const auto  zi = acmType.find(atoms[aa[0]].ffType());
+            const auto  zj = acmType.find(atoms[aa[1]].ffType());
+            // Only make bcc entries if needed.
+            if (zi == acmType.end() || zj == acmType.end() ||
+                zi->second.empty() || zj->second.empty())
+            {
+                continue;
+            }
+            // Fall back to a single bond (1.0) if the order is missing
+            double bondorder = bond->bondOrders().empty() ? 1.0 : bond->bondOrders()[0];
+            // The same order of the ACM types, whichever order the atoms have
+            const auto &z1 = std::min(zi->second, zj->second);
+            const auto &z2 = std::max(zi->second, zj->second);
+            const Identifier bccId1({ z1, z2 }, { bondorder }, bcc->canSwap());
+            const Identifier bccId2({ z2, z1 }, { bondorder }, bcc->canSwap());
             if (!bcc->parameterExists(bccId1) &&
                 !bcc->parameterExists(bccId2))
             {
-                if (zi == zj)
+                if (z1 == z2)
                 {
                     bcc->addParameter(bccId1, "delta_chi", enpFixed);
                 }
@@ -325,7 +323,7 @@ int geometry_ff(int argc, char *argv[])
     pd.setPolarizable(polar);
     if (genBCC)
     {
-        generate_bcc(&pd, delta_eta);
+        generate_bcc(&pd, actmols, delta_eta);
     }
     msghandler.writeDebug(memory_usage());
     pd.updateTimeStamp();
