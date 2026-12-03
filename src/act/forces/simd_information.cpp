@@ -43,9 +43,14 @@
 #include "act/forces/forces_explicit_simd.h"
 #include "act/gpu/gpu.h"
 #include "act/utility/timings.h"
+#include "config.h"
 #include "gromacs/utility/stringutil.h"
 #include "gromacs/utility/textwriter.h"
 #include "simd_information.h"
+
+#if GMX_OPENMP
+#include <omp.h>
+#endif
 
 #if (defined(__x86_64__) || defined(__i386__)) && defined(__GNUC__)
 #    include <cpuid.h>
@@ -444,6 +449,12 @@ void writeSimdInformation(gmx::TextWriter *writer)
                                    explicitSimdPairUnroll());
     }
     writer->writeLine(gmx::formatString("Explicit SIMD:      %s", status.c_str()));
+#if GMX_OPENMP
+    writer->writeLine(gmx::formatString("OpenMP threads:     %d for the interactions of large systems, set with OMP_NUM_THREADS, one per process by default with MPI",
+                                        omp_get_max_threads()));
+#else
+    writer->writeLine("OpenMP threads:     not compiled in, configure with -DACT_OPENMP=ON to compute large systems with threads");
+#endif
     const auto peak = theoreticalPeakPerCore();
     if (peak.gflops > 0)
     {

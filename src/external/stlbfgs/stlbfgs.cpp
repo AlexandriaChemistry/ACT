@@ -10,11 +10,17 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-declarations"
 namespace STLBFGS {
+    // ACT: the loops of this file are not divided over OpenMP threads,
+    // "#pragma omp parallel for" is commented out. For the few thousand
+    // coordinates of a molecule, starting the threads takes longer than the
+    // loops, and the reductions of OpenMP change the results even with one
+    // thread, see ACT_OPENMP.
+
     // compute dot product <a,b>
     static double dot(const vector &a, const vector &b) {
         assert(a.size()==b.size());
         double dot = 0;
-#pragma omp parallel for reduction(+:dot)
+// #pragma omp parallel for reduction(+:dot)
         for (int i=0; i<(int)a.size(); i++)
             dot += a[i]*b[i];
         return dot;
@@ -57,13 +63,13 @@ namespace STLBFGS {
             if (!m) diag = vector(n, 1.);
 
             double dyy = 0, dinvss = 0;
-#pragma omp parallel for reduction(+:dinvss) reduction(+:dyy)
+// #pragma omp parallel for reduction(+:dinvss) reduction(+:dyy)
             for (int i=0; i<n; i++) {
                 dinvss += s[i]*s[i] / diag[i];
                 dyy    += y[i]*y[i] * diag[i];
             }
 
-#pragma omp parallel for
+// #pragma omp parallel for
             for (int i=0; i<n; i++) {
                 diag[i] = 1. / (dyy/(ys*diag[i]) + y[i]*y[i]/ys - dyy*s[i]*s[i]/(ys*dinvss*diag[i]*diag[i]));
                 assert(std::isfinite(diag[i]));
@@ -93,12 +99,12 @@ namespace STLBFGS {
             assert(std::abs(sy) > 0);
             a[i] = dot(s, result)/sy;
             assert(std::isfinite(a[i]));
-#pragma omp parallel for
+// #pragma omp parallel for
             for (int j=0; j<n; j++)
                 result[j] -= a[i]*y[j];
         }
 
-#pragma omp parallel for
+// #pragma omp parallel for
         for (int j=0; j<n; j++)
             result[j] *= m1qn3_precond ? diag[j] : gamma;
 
@@ -107,7 +113,7 @@ namespace STLBFGS {
             const vector &s = S[i];
             double b = dot(y, result)/dot(s, y);
             assert(std::isfinite(b));
-#pragma omp parallel for
+// #pragma omp parallel for
             for (int j=0; j<n; j++)
                 result[j] += (a[i]-b)*s[j];
         }
@@ -132,7 +138,7 @@ namespace STLBFGS {
 
             double gmax_ = 0.;
 #if defined(_OPENMP) && _OPENMP>=200805
-#pragma omp parallel for reduction(max:gmax_)
+// #pragma omp parallel for reduction(max:gmax_)
 #endif
             for (int i=0; i<n; i++)
                 gmax_ = std::max(gmax_, std::abs(g[i]));
@@ -155,7 +161,7 @@ namespace STLBFGS {
             int nfev = 0;
             const linesearch_function ls_func = [&](const double alpha) -> Sample {
                 nfev++;
-#pragma omp parallel for
+// #pragma omp parallel for
                 for (int j=0; j<n; j++)
                     x[j] = xprev[j]-p[j]*alpha;
                 func_grad(x, f, g);
@@ -174,7 +180,7 @@ namespace STLBFGS {
             }
 
             vector s(n), y(n);
-#pragma omp parallel for
+// #pragma omp parallel for
             for (int j=0; j<n; j++) {
                 s[j] = x[j]-xprev[j];
                 y[j] = g[j]-gprev[j];

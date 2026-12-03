@@ -49,6 +49,7 @@ act_add_gpu_unit_test(
     physicsTest.cpp
     quarticTest.cpp
     simdMathTest.cpp
+    threadsTest.cpp
     vsiteTest.cpp
     # pseudo-library for code for alexandria
     )

@@ -45,6 +45,10 @@ Programs that run on several processes are started with the *mpirun* of the envi
 
   mpirun -n 4 alexandria train_ff ...
 
+.. _sec-threads:
+
+With the CMake option *-DACT_OPENMP=ON* (see the table of options below), a program divides the interactions of a large system over OpenMP threads, for instance a cluster of a few hundred molecules in *alexandria simulate*, with or without beads. The number of threads is that of *OMP_NUM_THREADS*, by default all cores, and the log file reports it. Small systems, such as a monomer or a dimer, are computed by one thread, since starting the threads takes longer than computing them. A program that runs on several processes uses one thread per process unless *OMP_NUM_THREADS* is set, since the processes usually take all cores already. For 216 polarizable water molecules (SWM4-NDP) the interactions take six times less time with twelve threads than with one, with and without beads. The results differ from those with one thread by rounding only, since the sums are in another order.
+
 On some computers, for instance virtual machines in a cloud, MPICH cannot start because its communication library UCX fails to open the network devices (an error from *MPI_Init* that mentions *ucx* or *uct_iface_open*). On one computer only shared memory is needed, which the following setting selects::
 
   export UCX_TLS=self,sm,tcp
@@ -309,11 +313,17 @@ where *Value* can be *ON* or *OFF* or something more option specific.
    +----------------------+------------------------------------------------------------+
    |                      | default ON.                                                |
    +----------------------+------------------------------------------------------------+
-   | ACT_OPENMP           | OpenMP multithreading, default OFF. ACT parallelizes with  |
+   | ACT_OPENMP           | OpenMP threads, default OFF. The interactions of large     |
    +----------------------+------------------------------------------------------------+
-   |                      | MPI processes, see ACT_OPENMP_SIMD for the vectorization   |
+   |                      | systems, such as clusters in *simulate*, are divided over  |
    +----------------------+------------------------------------------------------------+
-   |                      | of loops.                                                  |
+   |                      | the threads of *OMP_NUM_THREADS*, see                      |
+   +----------------------+------------------------------------------------------------+
+   |                      | :ref:`OpenMP threads <sec-threads>`. Training parallelizes |
+   +----------------------+------------------------------------------------------------+
+   |                      | with MPI processes. See ACT_OPENMP_SIMD for the            |
+   +----------------------+------------------------------------------------------------+
+   |                      | vectorization of loops.                                    |
    +----------------------+------------------------------------------------------------+
    | ACT_CLN              | Install ACT using the Class Library for Numbers for high   |
    +----------------------+------------------------------------------------------------+

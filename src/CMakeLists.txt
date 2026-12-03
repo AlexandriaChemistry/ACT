@@ -82,6 +82,10 @@ endif()
 # Everything that uses the ACT code links this library, which brings
 # libactgromacs and the external libraries along.
 target_link_libraries(actLib PUBLIC libactgromacs ${GMX_EXTRA_LIBRARIES})
+# The force routines use OpenMP threads, see forEachChunk in forces_simd.cpp
+if(ACT_OPENMP AND TARGET OpenMP::OpenMP_CXX)
+    target_link_libraries(actLib PUBLIC OpenMP::OpenMP_CXX)
+endif()
 # And the source code
 add_subdirectory(act)
 

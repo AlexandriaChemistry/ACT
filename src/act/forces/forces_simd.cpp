@@ -73,6 +73,7 @@
 #include "act/topology/polinfo.h"
 #include "act/topology/topology.h"
 #include "act/utility/timings.h"
+#include "config.h"
 #include "forces_simd.h"
 #include "gromacs/math/functions.h"
 #include "gromacs/math/units.h"
@@ -82,6 +83,10 @@
 #include "gromacs/utility/gmxassert.h"
 #include "gromacs/utility/real.h"
 #include "gromacs/utility/stringutil.h"
+
+#if GMX_OPENMP
+#include <omp.h>
+#endif
 
 namespace alexandria
 {
@@ -2623,6 +2628,176 @@ struct ConformationCoordinates
     }
 };
 
+/*! \brief The coordinates and forces of the conformations that a kernel computes
+ * As ConformationArrays, with the forces of one thread, see forEachChunk.
+ */
+template <typename T>
+struct ConformationSlice
+{
+    //! The coordinates, component m of particle a of slot c at x[(DIM*a + m)*stride + c]
+    const Coordinate *x      = nullptr;
+    //! The forces in the same layout, added to
+    T                *f      = nullptr;
+    //! Distance between the rows
+    size_t            stride = 0;
+    //! Number of slots to compute
+    size_t            nslot  = 0;
+};
+
+/*! \brief Smallest number of interactions times conformations for a thread
+ * Starting the threads takes a few microseconds, as long as computing a
+ * few thousand interactions.
+ */
+[[maybe_unused]] static const size_t minWorkPerThread = 8192;
+
+/*! \brief The number of OpenMP threads for computing interactions
+ * \param[in] work The number of interactions times the number of conformations
+ * \return the number of threads, one without OpenMP, within a parallel
+ *         region, or for little work
+ */
+static int threadsForWork(size_t work)
+{
+#if GMX_OPENMP
+    if (omp_in_parallel())
+    {
+        return 1;
+    }
+    const size_t maxThreads = static_cast<size_t>(std::max(1, omp_get_max_threads()));
+    return static_cast<int>(std::max<size_t>(1, std::min(maxThreads, work/minWorkPerThread)));
+#else
+    GMX_UNUSED_VALUE(work);
+    return 1;
+#endif
+}
+
+/*! \brief Compute the interactions of a range in chunks, one for each thread
+ * Each thread computes a contiguous part of the interactions, the first
+ * into the forces and energies given, the others into their own, which
+ * are added to those afterwards. The result is the same as computing all
+ * interactions in one go, up to the order of the sums.
+ * \param[in]    entries  The interactions
+ * \param[in]    nthread  The number of threads, see threadsForWork
+ * \param[inout] f        The forces, nf values, added to, may be nullptr
+ * \param[in]    nf       The number of values of f
+ * \param[inout] energies The energies, ne values, added to
+ * \param[in]    ne       The number of values of energies
+ * \param[in]    compute  Computes a chunk of the interactions into the
+ *                         forces and energies it gets, which start at zero
+ *                         for all but the first thread, and returns
+ *                         whether it could compute the potential
+ * \return whether the potential was computed, false if compute returned
+ *         false for all chunks, which leaves the forces and energies as
+ *         they were
+ */
+template <typename Range, typename T, typename Compute>
+static bool forEachChunk(const Range &entries,
+                         int          nthread,
+                         T           *f,
+                         size_t       nf,
+                         double      *energies,
+                         size_t       ne,
+                         Compute      compute)
+{
+    const size_t n = entries.size();
+    // Ranges that cannot be divided, such as vectors of entries, are
+    // computed by one thread
+    constexpr bool divisible = requires { entries.subspan(0).first(0); };
+    if (!divisible || nthread <= 1 || n < static_cast<size_t>(nthread))
+    {
+        return compute(entries, f, energies);
+    }
+    // The buffers of the other threads, kept between calls by the thread
+    // that calls this. The threads use them through these references, since
+    // each thread has its own thread_local variables.
+    static thread_local std::vector<std::vector<T>>      fbufOfCaller;
+    static thread_local std::vector<std::vector<double>> ebufOfCaller;
+    auto &fbuf = fbufOfCaller;
+    auto &ebuf = ebufOfCaller;
+    fbuf.resize(nthread);
+    ebuf.resize(nthread);
+    std::vector<char> ok(nthread, 0);
+    // An exception may not leave a parallel region, see GMX_CATCH_ALL_AND_EXIT_WITH_FATAL_ERROR
+    std::vector<std::exception_ptr> errors(nthread);
+#if GMX_OPENMP
+#pragma omp parallel num_threads(nthread)
+#endif
+    {
+#if GMX_OPENMP
+        const int t = omp_get_thread_num();
+#else
+        const int t = 0;
+#endif
+        try
+        {
+            const size_t begin = (n*t)/nthread;
+            const size_t end   = (n*(t + 1))/nthread;
+            Range chunk;
+            if constexpr (divisible)
+            {
+                chunk = entries.subspan(begin).first(end - begin);
+            }
+            if (0 == t)
+            {
+                ok[t] = compute(chunk, f, energies);
+            }
+            else
+            {
+                if (f)
+                {
+                    fbuf[t].assign(nf, 0);
+                }
+                ebuf[t].assign(ne, 0.0);
+                ok[t] = compute(chunk, f ? fbuf[t].data() : nullptr, ebuf[t].data());
+            }
+        }
+        catch (...)
+        {
+            errors[t] = std::current_exception();
+        }
+    }
+    for (const auto &e : errors)
+    {
+        if (e)
+        {
+            std::rethrow_exception(e);
+        }
+    }
+    const bool computed = ok[0];
+    for (int t = 1; t < nthread; t++)
+    {
+        GMX_RELEASE_ASSERT(static_cast<bool>(ok[t]) == computed,
+                           "The chunks of the interactions are not computed the same way");
+    }
+    if (!computed)
+    {
+        return false;
+    }
+    // Add the forces and energies of the other threads
+    for (int t = 1; t < nthread; t++)
+    {
+        for (size_t k = 0; k < ne; k++)
+        {
+            energies[k] += ebuf[t][k];
+        }
+    }
+    if (f)
+    {
+#if GMX_OPENMP
+#pragma omp parallel for num_threads(nthread) schedule(static)
+#endif
+        for (size_t k = 0; k < nf; k++)
+        {
+            T sum = 0;
+            for (int t = 1; t < nthread; t++)
+            {
+                sum += fbuf[t][k];
+            }
+            f[k] += sum;
+        }
+    }
+    return true;
+}
+
 /*! \brief Compute a potential one conformation at a time, with forces
  * The conformations in the computed slots are computed, see
  * ConformationArrays::arrange, since their forces are computed anew. The
@@ -2665,18 +2840,56 @@ static inline void calcSome(MsgHandler                 *msghandler,
     }
     // Energies for each slot, MAX_ENER per slot
     std::vector<double> energies(ncompute*MAX_ENER, 0.0);
+    const int           nthread = threadsForWork(topentries.size());
     for(size_t slot = 0; slot < ncompute; slot++)
     {
         size_t                  c = ca.conformation(slot);
         ConformationCoordinates x = { cdata->x(c) };
-        auto                    f = cdata->f(c);
-        // The forces are cleared in lowComputeEnergies, since all potentials add to them
-        dispatchPotential<isPairRange<Range>>(mypot, atoms, epsilonr,
-                          [&]<int NATOM, bool Vectorize>(auto one)
-                          {
-                              computeConformation(msghandler, topentries, x, &f,
-                                                  energies.data() + slot*MAX_ENER, one);
-                          });
+        // The forces are cleared in lowComputeEnergies, since all potentials
+        // add to them. Those of the first thread are those of the
+        // conformation, the others have their own, see forEachChunk.
+        const auto compute = [&](const Range &chunk, real *fbuf, double *e)
+        {
+            auto f = (fbuf == nullptr) ? cdata->f(c) : ParticleVectors<real>{ fbuf, 1, ca.natom };
+            double ce[MAX_ENER] = { 0, 0, 0 };
+            dispatchPotential<isPairRange<Range>>(mypot, atoms, epsilonr,
+                              [&]<int NATOM, bool Vectorize>(auto one)
+                              {
+                                  computeConformation(msghandler, chunk, x, &f, ce, one);
+                              });
+            for (int k = 0; k < MAX_ENER; k++)
+            {
+                e[k] += ce[k];
+            }
+            return true;
+        };
+        if (nthread <= 1)
+        {
+            compute(topentries, nullptr, energies.data() + slot*MAX_ENER);
+            continue;
+        }
+        // The first thread adds to the forces of the conformation, the others
+        // to buffers without stride, which are added to them afterwards
+        static thread_local std::vector<real> fsumOfCaller;
+        auto &fsum = fsumOfCaller;
+        fsum.assign(DIM*ca.natom, 0);
+        // The threads see the buffer of this one through a pointer, since
+        // each has its own thread_local variables
+        const real *fsum0 = fsum.data();
+        forEachChunk(topentries, nthread, fsum.data(), fsum.size(),
+                     energies.data() + slot*MAX_ENER, MAX_ENER,
+                     [&](const Range &chunk, real *fbuf, double *e)
+                     {
+                         return compute(chunk, fbuf == fsum0 ? nullptr : fbuf, e);
+                     });
+        const auto f = cdata->f(c);
+        for (size_t a = 0; a < ca.natom; a++)
+        {
+            for (int m = 0; m < DIM; m++)
+            {
+                f[a][m] += fsum[DIM*a + m];
+            }
+        }
     }
     // Store the energies and sum them into the potential energy.
     if (confs.size() == cdata->nconf() && ca.inOrder())
@@ -2709,13 +2922,13 @@ static inline void calcSome(MsgHandler                 *msghandler,
  * \tparam       Vectorize Whether to ask the compiler to vectorize
  * \tparam       Forces    Whether to compute forces
  * \param[in]    entries   The atom identifiers and parameters
- * \param[inout] ca        Coordinates and forces of all conformations
+ * \param[inout] ca        Coordinates and forces of the conformations
  * \param[inout] energies  Energies, term k of conformation c at energies[k*stride + c]
  * \param[in]    one       Function computing one interaction
  */
 template <int NATOM, bool Vectorize, bool Forces, typename Range, typename One, typename T>
 static void computeConformations(const Range               &entries,
-                                 ConformationArrays<T>     *ca,
+                                 const ConformationSlice<T> *ca,
                                  double                    *energies,
                                  One                        one)
 {
@@ -2740,8 +2953,8 @@ static void computeConformations(const Range               &entries,
         T                *fa[NATOM];
         for (int a = 0; a < NATOM; a++)
         {
-            xa[a] = ca->x.data() + DIM*indices[a]*stride;
-            fa[a] = Forces ? ca->f.data() + DIM*indices[a]*stride : nullptr;
+            xa[a] = ca->x + DIM*indices[a]*stride;
+            fa[a] = Forces ? ca->f + DIM*indices[a]*stride : nullptr;
         }
         withOne(one, entry, [&](const auto &o)
         {
@@ -2818,14 +3031,14 @@ template <bool Forces, typename Range, typename T>
 static ACT_NOINLINE bool dispatchConformations(Potential                   mypot,
                                                const Range                &topentries,
                                                const std::vector<ActAtom> &atoms,
-                                               ConformationArrays<T>      *ca,
+                                               const ConformationSlice<T> &ca,
                                                double                     *energies,
                                                double                      epsilonr)
 {
     return dispatchPotential<isPairRange<Range>>(mypot, atoms, epsilonr,
                              [&]<int NATOM, bool Vectorize>(auto one)
                              {
-                                 computeConformations<NATOM, Vectorize, Forces>(topentries, ca, energies, one);
+                                 computeConformations<NATOM, Vectorize, Forces>(topentries, &ca, energies, one);
                              });
 }
 
@@ -2859,15 +3072,23 @@ static bool calcConformations(Potential                        mypot,
     // Energy term k of conformation c is stored at k*stride + c
     auto &energies = ca->energies;
     energies.assign(MAX_ENER*ca->stride, 0.0);
-    // Use the GPU or explicit SIMD where available
+    // Use the GPU or explicit SIMD where available. On the processor the
+    // interactions are divided over the threads, see forEachChunk.
+    const auto onProcessor = [&](const Range &chunk, T *f, double *e)
+    {
+        const ConformationSlice<T> slice = { ca->x.data(), f, ca->stride, ca->nslot };
+        return ((useExplicitSimd() &&
+                 computeExplicitSimd(mypot, chunk, atoms, epsilonr, ca->stride, ca->nslot,
+                                     ca->x.data(), f, e, forces)) ||
+                (forces ?
+                 dispatchConformations<true>(mypot, chunk, atoms, slice, e, epsilonr) :
+                 dispatchConformations<false>(mypot, chunk, atoms, slice, e, epsilonr)));
+    };
     if (!computeGpu(mypot, topentries, atoms, epsilonr, ca->stride, ca->nslot,
                     ca->x.data(), ca->f.data(), energies.data(), forces) &&
-        !(useExplicitSimd() &&
-          computeExplicitSimd(mypot, topentries, atoms, epsilonr, ca->stride, ca->nslot,
-                              ca->x.data(), ca->f.data(), energies.data(), forces)) &&
-        !(forces ?
-          dispatchConformations<true>(mypot, topentries, atoms, ca, energies.data(), epsilonr) :
-          dispatchConformations<false>(mypot, topentries, atoms, ca, energies.data(), epsilonr)))
+        !forEachChunk(topentries, threadsForWork(topentries.size()*ca->nslot),
+                      forces ? ca->f.data() : static_cast<T *>(nullptr), ca->f.size(),
+                      energies.data(), energies.size(), onProcessor))
     {
         return false;
     }
