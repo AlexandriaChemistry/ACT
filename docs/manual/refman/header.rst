@@ -10,6 +10,7 @@ Reference Manual
    training
    fitness
    sensitivity
+   redundancy
    ffdesign
    targets
    data

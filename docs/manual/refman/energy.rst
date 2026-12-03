@@ -626,10 +626,10 @@ Harmonic potential
 
 Bond vibrations can be described using a harmonic term based on the bond length :math:`r_{ij}`
 
-.. math:: V_b(r_{ij}) ~=~ \frac{k_{ij}^{b}}{2}\left(r_{ij}-r_{ij}^0\right)^2,
+.. math:: V_b(r_{ij}) ~=~ \frac{k_{ij}^{b}}{2}\left(r_{ij}-r_{ij}^0\right)^2 + E_{ij}^{b},
    :label: harmonic_bond
 
-where :math:`k_{ij}^{b}` is the force constant, and :math:`r_{ij}^0` is the equilibrium bond length. 
+where :math:`k_{ij}^{b}` is the force constant (parameter *kb*), :math:`r_{ij}^0` is the equilibrium bond length (parameter *bondlength*) and :math:`E_{ij}^{b}` is the energy of the bond at its minimum (parameter *bondenergy*), which only matters for absolute energies, see :ref:`sec-redundancy`. 
 
 ------------------
 Morse potential

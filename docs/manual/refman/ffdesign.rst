@@ -382,11 +382,13 @@ This results in a coupled set of equations, written in matrix form as
 where :math:`\mathbf{M}` is a square matrix of dimension equal to the number of bonds, :math:`\mathbf{P}` is the vector of the charge transfers for all bonds, and :math:`\mathbf{R}` is the right-hand side of the equations. The  matrix elements are given by
 
 .. math:: M_{ij,kl} = J_{ik} - J_{il} - J_{jk} + J_{jl} + \delta_{ij,kl}\Delta\eta_{ij}
+   :label: sqe_matrix
 
 where :math:`\delta_{ij,kl}` is one if bond :math:`ij` is identical to :math:`kl` and zero otherwise.
 The right-hand side is defined by the electronegativity terms according to
 
 .. math:: R_{ij} = \chi_j - \chi_i + \sum_{k=1}^{M_j}\Delta\chi_{jk} - \sum_{k=1}^{M_i}\Delta\chi_{ik} + \frac{q_{\mathrm{tot}}}{N}\left(\sum_{l=1}^{N} J_{jl}-\sum_{l=1}^{N} J_{il}\right).
+   :label: sqe_rhs
 
 
 The charges of the shells (and virtual sites) are treated as constant in this algorithm, meaning that :math:`q_{tot}` becomes the sum of the charges of the shells and virtual sites and the total charge of the compound.
