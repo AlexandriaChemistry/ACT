@@ -49,6 +49,7 @@
 #include "act/forcefield/forcefield_xml.h"
 #include "act/forces/forcecomputer.h"
 #include "act/import/compound_reader.h"
+#include "act/properties/annealing.h"
 #include "act/properties/fragmentwall.h"
 #include "act/properties/pathintegralmd.h"
 #include "act/properties/ringpolymer.h"
@@ -839,6 +840,89 @@ TEST_F(RingPolymerTest, PlanckScale)
     EXPECT_THROW(s.check(), gmx::InvalidInputError);
     s.planckScale = -1;
     EXPECT_THROW(s.check(), gmx::InvalidInputError);
+}
+
+TEST_F(RingPolymerTest, SetTemperatureIsASamplerAtThatTemperature)
+{
+    // A sampler that is set to another temperature before it starts goes
+    // the same way as one made at that temperature
+    TestMolecule tm;
+    load("SPCE.xml", "water.pdb", &tm);
+    std::vector<RingPolymer> pools[2];
+    for(int i = 0; i < 2; i++)
+    {
+        RingPolymerSettings s;
+        s.nbeads      = 4;
+        s.temperature = (0 == i) ? 600 : 200;
+        s.seed        = 11;
+        RingPolymerSampler sampler(&tm.pd, tm.top(), tm.forceComp.get(), s);
+        if (0 == i)
+        {
+            sampler.setTemperature(200);
+        }
+        EXPECT_EQ(200, sampler.temperature());
+        sampler.start(nullptr, tm.x);
+        (void) sampler.sample(nullptr, 50, 10, 3, &pools[i]);
+    }
+    ASSERT_EQ(3U, pools[0].size());
+    for(size_t k = 0; k < 4; k++)
+    {
+        EXPECT_EQ(pools[1][2].epot[k], pools[0][2].epot[k]);
+    }
+    // Zero kelvin only without beads, and the springs of a high temperature
+    // need a smaller time step
+    RingPolymerSettings s;
+    s.nbeads = 4;
+    RingPolymerSampler sampler(&tm.pd, tm.top(), tm.forceComp.get(), s);
+    EXPECT_THROW(sampler.setTemperature(0), gmx::InvalidInputError);
+    EXPECT_THROW(sampler.setTemperature(-1), gmx::InvalidInputError);
+    EXPECT_THROW(sampler.setTemperature(1e6), gmx::InvalidInputError);
+    EXPECT_EQ(s.temperature, sampler.temperature());
+    s.nbeads = 1;
+    RingPolymerSampler classical(&tm.pd, tm.top(), tm.forceComp.get(), s);
+    EXPECT_NO_THROW(classical.setTemperature(0));
+}
+
+TEST_F(PathIntegralMDTest, Annealing)
+{
+    // Classical water cooled from 600 to 100 K in 1 ps: the averages are
+    // those at 100 K, over the steps after the schedule
+    TestMolecule tm;
+    load("SPCE.xml", "water.pdb", &tm);
+    std::map<InteractionType, double> emin;
+    std::vector<gmx::RVec>            forces;
+    auto                              x = tm.x;
+    tm.forceComp->compute(nullptr, &tm.pd, tm.top(), &x, &forces, &emin);
+    // Without a temperature, the schedule gives it
+    SimulationConfigHandler sch;
+    sch.setSimulation(24000, 0.00025, 0, 1357, 0, 0);
+    sch.setBeads(1, 0.01, -1);
+    sch.setAnnealing(AnnealingSchedule({ 0, 1 }, { 600, 100 }, false));
+    sch.validate();
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Fatal);
+    const auto res = pathIntegralMD(&msghandler, &tm.pd, tm.top(), fragmentStart(tm), tm.x,
+                                    tm.forceComp.get(), sch, sch.seed(), PathIntegralFiles());
+    EXPECT_TRUE(res.finished);
+    EXPECT_TRUE(res.annealing);
+    EXPECT_FALSE(res.periodic);
+    EXPECT_EQ(100, res.temperature);
+    // 1 ps is 4000 steps, more than the 2400 steps of equilibration
+    EXPECT_EQ(4000, res.nequil);
+    EXPECT_EQ(20000U, res.epot.n);
+    // As ClassicalEnergyWater: three vibrations with kT/2 each, and the
+    // kinetic energy of the estimator at the temperature of the thermostat
+    const double kT = BOLTZ*100;
+    EXPECT_NEAR(1.5*kT, res.epot.average - emin[InteractionType::EPOT], 0.1*1.5*kT);
+    EXPECT_NEAR(4.5*kT, res.ekin.average, 1e-10);
+    // A periodic schedule has no averages
+    sch.setAnnealing(AnnealingSchedule({ 0, 1 }, { 600, 100 }, true));
+    sch.setSimulation(400, 0.00025, 0, 1357, 0, 0);
+    const auto periodic = pathIntegralMD(&msghandler, &tm.pd, tm.top(), fragmentStart(tm), tm.x,
+                                         tm.forceComp.get(), sch, sch.seed(), PathIntegralFiles());
+    EXPECT_TRUE(periodic.periodic);
+    EXPECT_EQ(400, periodic.nsteps);
+    EXPECT_EQ(0U, periodic.epot.n);
 }
 
 TEST_F(RingPolymerTest, SameSeedSamePolymers)

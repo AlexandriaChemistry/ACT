@@ -547,6 +547,12 @@ void SimulationConfigHandler::add_bead_options(std::vector<t_pargs> *pargs)
     const std::vector<t_pargs> beads = {
         { "-nbeads", FALSE, etINT, {&nbeads_},
           "Number of beads for a simulation at the constant temperature [TT]-temp[tt]. With 0 the simulation is at constant energy. With 1 it is classical dynamics with a Langevin thermostat. With more beads it is path integral molecular dynamics, in which each atom is a ring polymer of this number of beads, which gives the nuclear quantum effects on energies and structures. For water at room temperature 32 beads are needed, and more at lower temperatures." },
+        { "-anneal_time", FALSE, etSTR, {&annealTime_},
+          "Times (ps) of the points of a simulated annealing schedule with [TT]-nbeads[tt], separated by spaces and in quotes, starting at 0. The temperature of the thermostat changes linearly between the points and stays at the last temperature after the last point. [TT]-temp[tt] is not used with annealing, the simulation starts at the first temperature." },
+        { "-anneal_temp", FALSE, etSTR, {&annealTemp_},
+          "Temperatures (K) of the points of the annealing schedule, one for each time of [TT]-anneal_time[tt]. Zero kelvin is possible with one bead only. The averages are over the steps after both [TT]-equil[tt] and the last point, at the last temperature." },
+        { "-anneal_periodic", FALSE, etBOOL, {&annealPeriodic_},
+          "Repeat the annealing schedule, with the last point as the first of the next period. There are no averages then." },
         { "-tau", FALSE, etREAL, {&tau_},
           "Time constant (ps) of the thermostat of the centroids of the beads, with [TT]-nbeads[tt]. The other modes of the ring polymers are critically damped." },
         { "-equil", FALSE, etINT, {&nequil_},
@@ -568,8 +574,21 @@ void SimulationConfigHandler::add_bead_options(std::vector<t_pargs> *pargs)
     }
 }
 
-void SimulationConfigHandler::check_pargs(MsgHandler *)
+void SimulationConfigHandler::check_pargs(MsgHandler *msghandler)
 {
+    // A schedule of setAnnealing stays without these options
+    const std::string annealTime(annealTime_ ? annealTime_ : "");
+    const std::string annealTemp(annealTemp_ ? annealTemp_ : "");
+    if (!annealTime.empty() || !annealTemp.empty() || annealPeriodic_)
+    {
+        annealing_ = AnnealingSchedule::fromStrings(annealTime, annealTemp, annealPeriodic_);
+    }
+    if (annealing_.active() && temperature_ > 0 && msghandler)
+    {
+        msghandler->msg(ACTStatus::Warning,
+                        gmx::formatString("-temp %g is not used with annealing, the simulation starts at the first temperature of -anneal_temp, %g K",
+                                          temperature_, annealing_.temperature(0)));
+    }
     // Without a command line that was parsed, the choices are not set
     if (minAlgChoice_[0])
     {
@@ -640,6 +659,26 @@ void SimulationConfigHandler::validate() const
     {
         GMX_THROW(gmx::InvalidInputError("The thermochemistry (-thermo) is that of one compound, it cannot be combined with a wall (-rwall) or the binding energy (-monomers)"));
     }
+    if (annealing_.active())
+    {
+        if (0 == nbeads_)
+        {
+            GMX_THROW(gmx::InvalidInputError("Simulated annealing (-anneal_time) needs the thermostat of a simulation at constant temperature, please use -nbeads as well"));
+        }
+        if (thermo_ || monomers_)
+        {
+            GMX_THROW(gmx::InvalidInputError("The thermochemistry (-thermo) and the binding energy (-monomers) are at one temperature, they cannot be combined with simulated annealing (-anneal_time)"));
+        }
+        if (annealing_.maxTemperature() <= 0)
+        {
+            GMX_THROW(gmx::InvalidInputError("All temperatures of the annealing (-anneal_temp) are zero"));
+        }
+        const auto &temps = annealing_.temperatures();
+        if (nbeads_ > 1 && std::find(temps.begin(), temps.end(), 0.0) != temps.end())
+        {
+            GMX_THROW(gmx::InvalidInputError(gmx::formatString("Zero kelvin in the annealing (-anneal_temp) is only possible with one bead, not %d", nbeads_)));
+        }
+    }
     if (0 == nbeads_)
     {
         // What needs beads
@@ -659,7 +698,7 @@ void SimulationConfigHandler::validate() const
     else if (nsteps_ > 0)
     {
         // What a simulation with beads needs and cannot do
-        if (temperature_ <= 0)
+        if (temperature_ <= 0 && !annealing_.active())
         {
             GMX_THROW(gmx::InvalidInputError(gmx::formatString("The value %g of -temp should be more than zero with -nbeads", temperature_)));
         }

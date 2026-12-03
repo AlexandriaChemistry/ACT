@@ -382,7 +382,9 @@ enum class SimulationOptionSet
     //! nma: -sp, -minimize and the minimization options
     Nma,
     //! simulate: as nma, with the MD options
-    Simulate
+    Simulate,
+    //! simulate with the options of simulations with beads as well
+    Beads
 };
 
 /*! \brief Parse a command line into simulation settings as a tool does
@@ -403,9 +405,13 @@ static void parseSimulationOptions(SimulationConfigHandler         *sch,
     else
     {
         sch->add_options(&pargs, &fnms);
-        if (SimulationOptionSet::Simulate == set)
+        if (SimulationOptionSet::Simulate == set || SimulationOptionSet::Beads == set)
         {
             sch->add_MD_options(&pargs);
+        }
+        if (SimulationOptionSet::Beads == set)
+        {
+            sch->add_bead_options(&pargs);
         }
     }
     std::vector<const char *> cmdline = { "test" };
@@ -610,6 +616,81 @@ TEST(ConfigHandlerTest, SimulationSettingsOutOfRange)
     EXPECT_NO_THROW(set.validate());
     set.setForceTolerance(-1e-6);
     EXPECT_THROW(set.validate(), gmx::InvalidInputError);
+}
+
+TEST(ConfigHandlerTest, SimulationOptionsAnnealing)
+{
+    {
+        SimulationConfigHandler sch;
+        parseSimulationOptions(&sch, SimulationOptionSet::Beads,
+                               { "-nbeads", "1", "-nsteps", "100", "-anneal_time", "0 1.5 3",
+                                 "-anneal_temp", "300 300 0" });
+        const auto &annealing = sch.annealing();
+        ASSERT_TRUE(annealing.active());
+        EXPECT_FALSE(annealing.periodic());
+        EXPECT_EQ(std::vector<double>({ 0, 1.5, 3 }), annealing.times());
+        EXPECT_EQ(std::vector<double>({ 300, 300, 0 }), annealing.temperatures());
+    }
+    {
+        // Not kept for the next command line
+        SimulationConfigHandler sch;
+        parseSimulationOptions(&sch, SimulationOptionSet::Beads, { "-nbeads", "1" });
+        EXPECT_FALSE(sch.annealing().active());
+    }
+    {
+        SimulationConfigHandler sch;
+        parseSimulationOptions(&sch, SimulationOptionSet::Beads,
+                               { "-nbeads", "4", "-nsteps", "100", "-anneal_time", "0 1",
+                                 "-anneal_temp", "100 200", "-anneal_periodic" });
+        EXPECT_TRUE(sch.annealing().periodic());
+    }
+    // Each wrong combination is refused, with the option in the message
+    const std::vector<std::pair<std::vector<const char *>, const char *>> wrong = {
+        { { "-nsteps", "100", "-anneal_time", "0 1", "-anneal_temp", "300 0" }, "-nbeads" },
+        { { "-nbeads", "1", "-anneal_time", "0 1", "-anneal_temp", "300" }, "-anneal_temp" },
+        { { "-nbeads", "1", "-anneal_time", "1 2", "-anneal_temp", "300 0" }, "-anneal_time" },
+        { { "-nbeads", "1", "-anneal_time", "0 2 1", "-anneal_temp", "300 0 0" }, "-anneal_time" },
+        { { "-nbeads", "1", "-anneal_time", "0 1", "-anneal_temp", "300 -1" }, "-anneal_temp" },
+        { { "-nbeads", "1", "-anneal_time", "0 1x", "-anneal_temp", "300 0" }, "-anneal_time" },
+        { { "-nbeads", "1", "-anneal_time", "0 1", "-anneal_temp", "0 0" }, "-anneal_temp" },
+        { { "-nbeads", "1", "-anneal_periodic" }, "-anneal_periodic" },
+        { { "-nbeads", "1", "-anneal_time", "0", "-anneal_temp", "300", "-anneal_periodic" }, "-anneal_periodic" },
+        { { "-nbeads", "4", "-nsteps", "100", "-anneal_time", "0 1", "-anneal_temp", "300 0" }, "-anneal_temp" },
+        { { "-nbeads", "1", "-nsteps", "100", "-anneal_time", "0 1", "-anneal_temp", "300 0", "-thermo" }, "-thermo" },
+        { { "-nbeads", "1", "-nsteps", "100", "-anneal_time", "0 1", "-anneal_temp", "300 0", "-monomers" }, "-monomers" }
+    };
+    for (const auto &w : wrong)
+    {
+        std::string all;
+        for (const auto &a : w.first)
+        {
+            all += std::string(a) + " ";
+        }
+        SimulationConfigHandler sch;
+        try
+        {
+            parseSimulationOptions(&sch, SimulationOptionSet::Beads, w.first);
+            ADD_FAILURE() << all << "was accepted";
+        }
+        catch (const gmx::InvalidInputError &ex)
+        {
+            EXPECT_NE(std::string::npos, std::string(ex.what()).find(w.second)) << all << ": " << ex.what();
+        }
+    }
+    {
+        // Without -temp, which a simulation with beads needs otherwise, and
+        // set by a program
+        SimulationConfigHandler sch;
+        sch.setSimulation(100, 0.0005, 0, 1, 1, 1);
+        sch.setBeads(1, 0.1, 0);
+        EXPECT_THROW(sch.validate(), gmx::InvalidInputError);
+        sch.setAnnealing(AnnealingSchedule({ 0, 1 }, { 300, 0 }, false));
+        EXPECT_NO_THROW(sch.validate());
+        // Not replaced by the empty options of a command line
+        MsgHandler msghandler;
+        sch.check_pargs(&msghandler);
+        EXPECT_TRUE(sch.annealing().active());
+    }
 }
 
 TEST(ConfigHandlerTest, SimulationSettingsWithoutCommandLine)

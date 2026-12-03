@@ -133,16 +133,12 @@ RingPolymerSampler::RingPolymerSampler(const ForceField          *pd,
     {
         GMX_THROW(gmx::InvalidInputError("There are no particles with a mass for the ring polymer"));
     }
-    kTP_    = BOLTZ*settings_.temperature*nbeads_;
-    omegaP_ = kTP_/(settings_.planckScale*hbar);
     // The normal modes of the free ring polymer: the centroid, then
     // cosines up to half the number of beads and sines beyond
     size_t P = nbeads_;
-    omega_.resize(P);
     cmat_.resize(P*P);
     for(size_t k = 0; k < P; k++)
     {
-        omega_[k] = (k == 0) ? 0.0 : 2*omegaP_*std::sin(M_PI*k/P);
         for(size_t j = 0; j < P; j++)
         {
             double c;
@@ -165,13 +161,7 @@ RingPolymerSampler::RingPolymerSampler(const ForceField          *pd,
             cmat_[P*j + k] = c;
         }
     }
-    double omegaMax = *std::max_element(omega_.begin(), omega_.end());
-    if (omegaMax*settings_.timeStep > maxSpringPhase)
-    {
-        GMX_THROW(gmx::InvalidInputError(gmx::formatString("The time step %g ps is too large for ring polymers of %zu beads at %g K, it should be at most %g ps",
-                                                           settings_.timeStep, P, settings_.temperature,
-                                                           maxSpringPhase/omegaMax)));
-    }
+    setTemperature(settings_.temperature);
     size_t n = mass_.size();
     q_.assign(n*P, 0.0);
     p_.assign(n*P, 0.0);
@@ -188,6 +178,36 @@ RingPolymerSampler::RingPolymerSampler(const ForceField          *pd,
     {
         gen_.seed(settings_.seed);
     }
+}
+
+void RingPolymerSampler::setTemperature(double temperature)
+{
+    // Without beads there are no springs, and zero kelvin is possible
+    if (!std::isfinite(temperature) || temperature < 0 || (temperature == 0 && nbeads_ > 1))
+    {
+        GMX_THROW(gmx::InvalidInputError(gmx::formatString("The temperature %g K of ring polymers of %zu beads should be more than zero",
+                                                           temperature, nbeads_)));
+    }
+    const size_t P = nbeads_;
+    // The frequencies of the normal modes of the free ring polymer
+    std::vector<double> omega(P);
+    const double kTP    = BOLTZ*temperature*P;
+    const double omegaP = kTP/(settings_.planckScale*hbar);
+    for(size_t k = 0; k < P; k++)
+    {
+        omega[k] = (k == 0) ? 0.0 : 2*omegaP*std::sin(M_PI*k/P);
+    }
+    const double omegaMax = *std::max_element(omega.begin(), omega.end());
+    if (omegaMax*settings_.timeStep > maxSpringPhase)
+    {
+        GMX_THROW(gmx::InvalidInputError(gmx::formatString("The time step %g ps is too large for ring polymers of %zu beads at %g K, it should be at most %g ps",
+                                                           settings_.timeStep, P, temperature,
+                                                           maxSpringPhase/omegaMax)));
+    }
+    settings_.temperature = temperature;
+    kTP_                  = kTP;
+    omegaP_               = omegaP;
+    omega_                = std::move(omega);
 }
 
 void RingPolymerSampler::toNormalModes(const std::vector<double> &beads,

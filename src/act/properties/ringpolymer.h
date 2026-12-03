@@ -182,6 +182,20 @@ public:
                        const ForceComputer       *forceComp,
                        const RingPolymerSettings &settings);
 
+    /*! \brief Change the temperature, for simulated annealing
+     * The springs of the ring polymer, the thermostat and the estimators of
+     * the kinetic energy follow the new temperature from the next step on.
+     * The momenta are not changed, the thermostat brings them to the new
+     * temperature.
+     * \param[in] temperature The temperature in K, zero only with one bead
+     * \throws gmx::InvalidInputError for a temperature out of range, or one
+     * at which the time step is too large for the springs
+     */
+    void setTemperature(double temperature);
+
+    //! \return the temperature in K
+    double temperature() const { return settings_.temperature; }
+
     /*! \brief Add a potential of the centroids to the force field
      * Call it before start.
      * \param[in] potential The potential, an empty one for none

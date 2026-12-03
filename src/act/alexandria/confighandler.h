@@ -42,6 +42,7 @@
 #include "act/alexandria/loss_function.h"
 #include "act/alexandria/sensitivity.h"
 #include "act/constraints/shake.h"
+#include "act/properties/annealing.h"
 #include "act/properties/velocityhandler.h"
 #include "act/utility/time_limit.h"
 #include "gromacs/commandline/filenm.h"
@@ -590,6 +591,14 @@ private:
     bool               thermo_               = false;
     //! Number of simulations for each of the two integrals of the entropy, zero for no entropy
     int                nquad_                = 4;
+    //! The times (ps) of the points of the annealing, as on the command line
+    const char        *annealTime_           = "";
+    //! The temperatures (K) of the points of the annealing, as on the command line
+    const char        *annealTemp_           = "";
+    //! Whether the annealing schedule repeats itself, as on the command line
+    bool               annealPeriodic_       = false;
+    //! The annealing schedule, without points for none
+    AnnealingSchedule  annealing_;
     //! Whether the warning that the force tolerance is too strict was given, see toleranceWarning
     mutable bool       toleranceWarned_      = false;
     /*! \brief The choices of the enumerated options, as the command line
@@ -705,6 +714,14 @@ public:
         tau_    = tau;
         nequil_ = nequil;
     }
+
+    //! \return the annealing schedule, which has no points without annealing
+    const AnnealingSchedule &annealing() const { return annealing_; }
+
+    /*! \brief Set the annealing schedule, for a program without a command line
+     * \param[in] annealing The schedule, one without points for no annealing
+     */
+    void setAnnealing(const AnnealingSchedule &annealing) { annealing_ = annealing; }
 
     //! \return the radius (nm) of the wall that keeps the fragments together, zero for no wall
     double rwall() const { return rwall_; }
