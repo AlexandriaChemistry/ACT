@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "act/alexandria/molselect.h"
+#include "act/alexandria/redundancy_input.h"
 #include "act/alexandria/train_utility.h"
 #include "act/basics/chargemodel.h"
 #include "act/basics/dataset.h"
@@ -198,7 +199,9 @@ void MolGen::addOptions(std::vector<t_pargs>          *pargs,
         { "-maxpot", FALSE, etINT, { &maxpot_},
           "Fraction of ESP points to use when training on it. Number given in percent." },
         { "-watoms", FALSE, etREAL, { &watoms_},
-          "Weight for the potential on the atoms in training on ESP. Should be 0 in most cases, except possibly when using Slater distributions." }
+          "Weight for the potential on the atoms in training on ESP. Should be 0 in most cases, except possibly when using Slater distributions." },
+        { "-redundancy", FALSE, etENUM, { redundancy_ },
+          "What to do with trained parameters that act only in a combination with others for the training set, see the manual: auto leaves out those that no trained observable depends on, such as the constants of bonded energies when no absolute energy is trained, and lists the other redundant ones, fix leaves out one parameter of each redundant combination as well, report only lists them." }
     };
     doAddOptions(pargs, pa_general.size(), pa_general.data());
 }
@@ -758,6 +761,70 @@ void MolGen::checkDataSufficiency(MsgHandler *msghandler,
     countTargetSize();
     msghandler->write(gmx::formatString("There are %zu molecules left to optimize the parameters for.\n",
                                         nTargetSize(iMolSelect::Train)));
+}
+
+void MolGen::checkRedundancy(MsgHandler                          *msghandler,
+                             const ForceField                    *pd,
+                             const std::map<eRMS, FittingTarget> &targets)
+{
+    excluded_.clear();
+    redundancyReport_ = RedundancyReport();
+    // The first element is the choice once the options are parsed, the
+    // default before that
+    const std::string mode(redundancy_[0] ? redundancy_[0] : redundancy_[1]);
+    // The helpers get the parameters to train from their middleman
+    if (mode == "none" || cr_->isHelper())
+    {
+        return;
+    }
+    const auto epot     = targets.find(eRMS::EPOT);
+    const bool absolute = targets.end() != epot && epot->second.weight() > 0;
+    RedundancyCollector collector;
+    for (const auto &mol : actmol_)
+    {
+        if (mol.datasetType() != iMolSelect::Train || !mol.topology())
+        {
+            continue;
+        }
+        bool hasE0 = false;
+        for (const auto &exper : mol.experimentConst())
+        {
+            hasE0 = hasE0 || exper.hasProperty(MolPropObservable::DELTAE0);
+        }
+        collector.add(*pd, mol, absolute && hasE0);
+    }
+    RedundancyOptions options;
+    // As in StaticIndividualInfo::generateOptimizationIndex
+    options.trained = [this, pd](const ParameterKey &key)
+    {
+        const auto &p = pd->findForcesConst(key.itype).findParameterTypeConst(key.id, key.name);
+        return (optimize(key.itype) &&
+                (fit(key.name) || fit(interactionTypeToString(key.itype) + ":" + key.name)) &&
+                p.isMutable() && p.ntrain() >= mindata_);
+    };
+    redundancyReport_ = analyseRedundancy(*pd, collector.fragments(), collector.compounds(), options);
+    for (const auto &k : redundancyReport_.undetermined)
+    {
+        if (mode != "report")
+        {
+            excluded_.insert(k);
+        }
+    }
+    if (mode == "fix")
+    {
+        for (const auto &d : redundancyReport_.directions)
+        {
+            excluded_.insert(d.fixed);
+        }
+    }
+    if (cr_->isMaster() && msghandler)
+    {
+        msghandler->write(gmx::formatString("Redundancy of the trained parameters for %zu training compounds, %zu with a trained absolute energy:\n",
+                                            collector.ncompounds(), collector.nabsolute()));
+        msghandler->write(redundancyReportToString(redundancyReport_));
+        msghandler->write(gmx::formatString("%zu parameters are not trained because of redundancy (-redundancy %s).\n",
+                                            excluded_.size(), mode.c_str()));
+    }
 }
 
 //! \brief Increase warning/error message count
@@ -1340,6 +1407,7 @@ size_t MolGen::Read(MsgHandler                          *msghandler,
     // support for them, at least on the middlemen but may be needed everywhere.
     //! \todo Check that this is correct.
     checkDataSufficiency(msghandler, pd);
+    checkRedundancy(msghandler, pd, targets);
     // The atoms of each structure were needed for the topologies only, but
     // take more memory than anything else read, in every process. Only the
     // molprop file written after training needs them, see -mpout.

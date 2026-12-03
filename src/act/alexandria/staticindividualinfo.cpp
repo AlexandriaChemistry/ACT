@@ -415,7 +415,8 @@ void StaticIndividualInfo::generateOptimizationIndex(MsgHandler                *
                         const std::string pf2 = interactionTypeToString(fs.first) + ":" + param.first;
                         if (mg->fit(param.first) || mg->fit(pf2))
                         {
-                            if (param.second.isMutable() && param.second.ntrain() >= mg->mindata())
+                            if (param.second.isMutable() && param.second.ntrain() >= mg->mindata() &&
+                                !mg->redundant(fs.first, fpl.first, param.first))
                             {
                                 optIndex_.emplace_back(fs.first, fpl.first, param.first);
                             }

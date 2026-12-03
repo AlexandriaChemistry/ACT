@@ -57,6 +57,7 @@ act_add_gpu_unit_test(
     pdbwriterTest.cpp
     queuebalanceTest.cpp
     mcmcmutatorTest.cpp
+    trainRedundancyTest.cpp
     nonbondedpairsTest.cpp
     sensitivityTest.cpp
     sensitivityAnalysisTest.cpp

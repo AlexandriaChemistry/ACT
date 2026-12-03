@@ -38,6 +38,7 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,7 @@
 #include "act/basics/interactiontype.h"
 #include "act/basics/msg_handler.h"
 #include "act/forcefield/forcefield.h"
+#include "act/forcefield/parameter_redundancy.h"
 #include "act/forces/forcecomputer.h"
 #include "act/import/chargemap.h"
 #include "act/import/compound_reader.h"
@@ -256,6 +258,25 @@ private:
     bool                            compoundQMade_ = false;
     //! The algorithm that generates the charges of the compounds
     ChargeGenerationAlgorithm       compoundAlg_ = ChargeGenerationAlgorithm::NONE;
+    //! What to do with redundant parameters (-redundancy), see analyseRedundancy
+    const char                     *redundancy_[6] = { nullptr, "auto", "none", "report", "fix", nullptr };
+    //! The parameters that are left out of training because of redundancy
+    std::set<ParameterKey>          excluded_;
+    //! The analysis of the redundancy, empty if it was not done
+    RedundancyReport                redundancyReport_;
+
+    /*! \brief Analyse the redundancy of the trained parameters for the training set
+     * Parameters that no trained observable depends on are left out of
+     * the training, and with -redundancy fix also one parameter of each
+     * redundant combination, see the manual. Done on the master and the
+     * middlemen, which have all compounds.
+     * \param[in] msghandler For the report
+     * \param[in] pd         The force field
+     * \param[in] targets    The training targets
+     */
+    void checkRedundancy(MsgHandler                          *msghandler,
+                         const ForceField                    *pd,
+                         const std::map<eRMS, FittingTarget> &targets);
 
     /*! \brief Give the fragments of a molecule the structures of their compounds
      * Such that the charges of the compounds can be generated where the
@@ -432,6 +453,20 @@ public:
     
     //! Return all the parameter types to fit
     std::map<std::string, bool> typesToFit() const { return fit_; }
+
+    /*! \brief Whether a parameter is left out of training because of redundancy
+     * \param[in] itype The interaction type
+     * \param[in] id    The identifier
+     * \param[in] name  The name of the parameter
+     * \return true if it is not trained, see checkRedundancy
+     */
+    bool redundant(InteractionType itype, const Identifier &id, const std::string &name) const
+    {
+        return excluded_.count({ itype, id, name }) > 0;
+    }
+
+    //! \return the analysis of the redundancy, empty if it was not done
+    const RedundancyReport &redundancyReport() const { return redundancyReport_; }
 
     //! Boltzmann weighting temperature for energies
     double enerBoltzTemp() const { return ener_boltz_temp_; }

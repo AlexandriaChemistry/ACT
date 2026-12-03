@@ -54,6 +54,7 @@
 #ifndef ACT_PARAMETER_REDUNDANCY_H
 #define ACT_PARAMETER_REDUNDANCY_H
 
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -132,6 +133,10 @@ struct RedundancyOptions
     std::set<std::string> fit;
     //! Relative tolerance for a linear dependence
     double                tolerance = 1e-8;
+    /*! Whether an existing parameter is trained. If set, this decides
+     * instead of the mutability and fit.
+     */
+    std::function<bool(const ParameterKey &)> trained;
 };
 
 //! \brief The kind of a redundancy

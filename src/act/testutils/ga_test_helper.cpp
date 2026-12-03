@@ -96,6 +96,12 @@ GaTestHelper::GaTestHelper(int                                  nmiddlemen,
     // ForceComputer
     forceComputer   = fc ? fc : new ForceComputer();
     gms.read(selDataName.c_str());
+    // The weights are known before reading, as in train_ff, where they come
+    // from the command line: MolGen::checkRedundancy needs them
+    for(const auto &er : erms)
+    {
+        sii->target(iMolSelect::Train, er)->setWeight(1.0);
+    }
     //! \todo  check return value
     (void) molgen->Read(msghandler, fnms, sii->forcefield(),
                         gms, sii->fittingTargetsConst(iMolSelect::Train),
@@ -111,10 +117,6 @@ GaTestHelper::GaTestHelper(int                                  nmiddlemen,
     }
     sii->setOutputFiles(xvgconv.c_str(), paramClass, xvgepot.c_str());
     sii->assignParamClassIndex();
-    for(const auto &er : erms)
-    {
-        sii->target(iMolSelect::Train, er)->setWeight(1.0);
-    }
     sii->computeWeightedTemperature(true);
     sii->propagateWeightFittingTargets();
     // A fixed seed for the components of the optimizer

@@ -110,7 +110,15 @@ ForceFieldParameter *findParameter(ForceField *pd, const ParameterKey &key)
 bool trained(const ForceField &pd, const ParameterKey &key, const RedundancyOptions &options)
 {
     const auto p = findParameter(pd, key);
-    return (p && p->isMutable() &&
+    if (!p)
+    {
+        return false;
+    }
+    if (options.trained)
+    {
+        return options.trained(key);
+    }
+    return (p->isMutable() &&
             (options.fit.empty() || options.fit.count(key.name) > 0));
 }
 
