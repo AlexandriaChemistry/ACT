@@ -53,7 +53,7 @@ class AnnealingSchedule
 {
 public:
     //! A schedule without points, no annealing
-    AnnealingSchedule() {}
+    AnnealingSchedule() = default;
 
     /*! \brief Constructor
      * \param[in] times        The times in ps, starting at zero and increasing
