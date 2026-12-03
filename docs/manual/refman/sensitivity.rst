@@ -1,3 +1,5 @@
+.. _sec-sensitivity:
+
 ********************
 Sensitivity Analysis
 ********************
@@ -188,6 +190,28 @@ parameter. All pairs can be minima while the Hessian of all parameters is not
 positive definite, so this is a stricter test; it is reported but not used for the
 convergence.
 
+.. index::
+   single: soft mode
+   single: parameter redundancy; near
+
+The eigenvectors of the scaled Hessian with the smallest eigenvalues are the
+directions in which :math:`\chi^2` changes least. An eigenvalue of at most
+:math:`10^{-3}` times the largest one is reported as a *soft mode*, with the
+components of the eigenvector of at least 0.1, in units of the ranges of the
+parameters (the largest component positive). The parameters of a soft mode act
+nearly in a fixed combination for the training set: :math:`\chi^2` hardly changes
+if they move together along it, so their values are poorly determined. A soft
+mode of one parameter is a parameter that hardly changes :math:`\chi^2` by itself.
+Exact redundancies, which the analysis of :ref:`sec-redundancy` finds from the
+topologies, show up as soft modes with an eigenvalue that is zero up to the
+precision of the finite differences: about :math:`10^{-4}` of the largest
+eigenvalue in single precision and :math:`10^{-9}` in double precision for the
+constants :math:`c_0` of Fourier dihedrals of ethanol and methanol. Soft modes also show combinations that are
+only nearly redundant, for instance :math:`D^e`, :math:`D^0` and :math:`\beta` of a
+Morse potential, which the exact analysis cannot find. At most ten soft modes are
+reported, in the log file and as *soft_modes* in the hessian diagnostic of the
+output.
+
 ============================
 Convergence during training
 ============================
@@ -331,7 +355,12 @@ In 2D the file has these as well:
          "positive_definite": true,
          "eigenvalue_min": 0.21,
          "eigenvalue_max": 5.4e3,
-         "max_newton_step_fraction": 0.012
+         "max_newton_step_fraction": 0.012,
+         "soft_modes": [
+           { "eigenvalue": 0.21, "ratio": 3.9e-5,
+             "components": [ { "parameter": "c3_b~h_b bondenergy", "component": 0.71 },
+                             { "parameter": "c3_b~c3_b bondenergy", "component": -0.70 } ] }
+         ]
        }
      }
    }
@@ -344,7 +373,8 @@ In 2D the file has these as well:
 * **p_min**, **chi2_min** - the stationary point of a minimum and its
   :math:`\chi^2`, **p_min_bounded** the minimum within the bounds, all *null* if
   the pair is not a minimum.
-* **hessian_diagnostic** - the Hessian of all parameters, see above.
+* **hessian_diagnostic** - the Hessian of all parameters and its soft modes,
+  see above.
 
 Numbers are written with full precision, flags as *true* or *false* and undefined
 values as *null*.

@@ -42,6 +42,7 @@
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -718,6 +719,9 @@ TEST(HessianDiagnosticTest, PositiveDefinite)
     auto js = hd.toJson();
     EXPECT_TRUE(js["positive_definite"].get<bool>());
     EXPECT_NEAR(2, js["max_newton_step_fraction"].get<double>(), 1e-12);
+    // Both directions are equally stiff, none is soft
+    EXPECT_TRUE(hd.softModes.empty());
+    EXPECT_TRUE(js["soft_modes"].empty());
 }
 
 // Test: With a coupling the Newton step goes to the joint minimum
@@ -754,11 +758,56 @@ TEST(HessianDiagnosticTest, PairsPositiveDefiniteButNotAll)
     EXPECT_NEAR(1 + 0.6, hd.eigenvalueMax, 1e-12);
 }
 
-// Test: A singular Hessian is not positive definite
+// Test: A singular Hessian is not positive definite, and the direction in
+// which chi2 does not change is a soft mode: x and y only act as x - y
 TEST(HessianDiagnosticTest, Singular)
 {
     const auto hd = diagnoseHessian({ { 2, -2 }, { -2, 2 } }, { 0, 0 }, { 1, 1 });
     EXPECT_FALSE(hd.positiveDefinite);
+    ASSERT_EQ(1u, hd.softModes.size());
+    EXPECT_NEAR(0, hd.softModes[0].eigenvalue, 1e-12);
+    ASSERT_EQ(2u, hd.softModes[0].components.size());
+    for (const auto &c : hd.softModes[0].components)
+    {
+        EXPECT_NEAR(std::sqrt(0.5), c.second, 1e-12);
+    }
+}
+
+// Test: Two parameters that act nearly only as their sum make a soft mode
+// along their difference, with the components in units of the ranges, the
+// largest one positive, and the names of the parameters in JSON
+TEST(HessianDiagnosticTest, SoftMode)
+{
+    // chi2 = 100 (x/rx + y/ry)^2 + 1e-4 (x/rx - y/ry)^2 + z^2 with ranges
+    // rx = 2, ry = 0.5 and rz = 1
+    const double rx = 2, ry = 0.5;
+    const double a  = 100, b = 1e-4;
+    const std::vector<std::vector<double>> H = {
+        { 2*(a + b)/(rx*rx), 2*(a - b)/(rx*ry), 0 },
+        { 2*(a - b)/(rx*ry), 2*(a + b)/(ry*ry), 0 },
+        { 0, 0, 2 }
+    };
+    const auto hd = diagnoseHessian(H, { 0, 0, 0 }, { rx, ry, 1 });
+    EXPECT_TRUE(hd.positiveDefinite);
+    EXPECT_NEAR(2*a*2, hd.eigenvalueMax, 1e-9);
+    ASSERT_EQ(1u, hd.softModes.size());
+    const auto &m = hd.softModes[0];
+    EXPECT_NEAR(2*b*2, m.eigenvalue, 1e-9);
+    EXPECT_NEAR(b/a, m.ratio, 1e-9);
+    ASSERT_EQ(2u, m.components.size());
+    EXPECT_NEAR(std::sqrt(0.5), std::abs(m.components[0].second), 1e-9);
+    EXPECT_GT(m.components[0].second, 0);
+    EXPECT_NEAR(-m.components[0].second, m.components[1].second, 1e-9);
+    const auto js = hd.toJson({ "x", "y", "z" });
+    ASSERT_EQ(1u, js["soft_modes"].size());
+    std::set<std::string> names;
+    for (const auto &c : js["soft_modes"][0]["components"])
+    {
+        names.insert(c["parameter"].get<std::string>());
+    }
+    EXPECT_EQ(std::set<std::string>({ "x", "y" }), names);
+    // Without names the indices are given
+    EXPECT_TRUE(hd.toJson()["soft_modes"][0]["components"][0].contains("index"));
 }
 
 } // namespace
