@@ -2882,7 +2882,7 @@ static inline void calcSome(MsgHandler                 *msghandler,
                      {
                          return compute(chunk, fbuf == fsum0 ? nullptr : fbuf, e);
                      });
-        auto f = cdata->f(c);
+        const auto f = cdata->f(c);
         for (size_t a = 0; a < ca.natom; a++)
         {
             for (int m = 0; m < DIM; m++)

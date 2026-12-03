@@ -114,7 +114,7 @@ void computeCluster(const std::string &ffName, int nthreads, Result *single, Res
     ConformationSet set;
     set.top = top;
     set.setCoordinates(xs);
-    ShellOptions options;
+    const ShellOptions options;
     forceComp.computeTotal(&msghandler, &pd, &set, options, &several->energies);
     for (size_t c = 0; c < xs.size(); c++)
     {

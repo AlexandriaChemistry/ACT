@@ -319,11 +319,11 @@ where *Value* can be *ON* or *OFF* or something more option specific.
    +----------------------+------------------------------------------------------------+
    |                      | the threads of *OMP_NUM_THREADS*, see                      |
    +----------------------+------------------------------------------------------------+
-   |                      | :ref:`sec-threads`. Training parallelizes with MPI         |
+   |                      | :ref:`OpenMP threads <sec-threads>`. Training parallelizes |
    +----------------------+------------------------------------------------------------+
-   |                      | processes. See ACT_OPENMP_SIMD for the vectorization of    |
+   |                      | with MPI processes. See ACT_OPENMP_SIMD for the            |
    +----------------------+------------------------------------------------------------+
-   |                      | loops.                                                     |
+   |                      | vectorization of loops.                                    |
    +----------------------+------------------------------------------------------------+
    | ACT_CLN              | Install ACT using the Class Library for Numbers for high   |
    +----------------------+------------------------------------------------------------+
