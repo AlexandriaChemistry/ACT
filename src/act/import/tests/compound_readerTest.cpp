@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "act/basics/chargemodel.h"
@@ -407,6 +408,34 @@ TEST(CompoundReaderOptionsTest, CopyOutlivesTheCommandLine)
     }
     EXPECT_STREQ("CC(=O)C", second.smiles());
     EXPECT_STREQ("", second.fileName());
+}
+
+TEST(CompoundReaderOptionsTest, UnusableChargeFile)
+{
+    // Charges from a file whose compounds cannot be used with the force
+    // field are not replaced by charges generated from the structure, see
+    // https://github.com/AlexandriaChemistry/ACT/issues/1739
+    auto               *pd = getForceField("ACS-v3fad");
+    const ForceComputer forceComp;
+    const auto          dimer = gmx::test::TestFileManager::getInputFilePath("molecules/water_dimer.pdb");
+    // water-stretched.xml has atom types that ACS-v3fad does not have
+    for (const auto &[file, usable] : std::vector<std::pair<std::string, bool>>{
+             { "molprop/water-forces.xml", true }, { "molprop/water-stretched.xml", false } })
+    {
+        CompoundReader         compR;
+        MsgHandler             msghandler;
+        msghandler.setPrintLevel(ACTStatus::Fatal);
+        gmx::test::CommandLine cmd;
+        parseCompoundOptions(&compR, { "-f", dimer, "-charges",
+                                       gmx::test::TestFileManager::getInputFilePath(file) },
+                             &msghandler, &cmd);
+        ASSERT_TRUE(msghandler.ok());
+        std::vector<ACTMol> mols;
+        compR.read(&msghandler, *pd, &forceComp, &mols);
+        EXPECT_EQ(usable ? 1U : 0U, compR.chargeMapConst().size()) << file;
+        // A compound without charges is removed
+        EXPECT_EQ(usable ? 1U : 0U, mols.size()) << file;
+    }
 }
 
 TEST(CompoundReaderOptionsTest, UnknownChargeAlgorithm)

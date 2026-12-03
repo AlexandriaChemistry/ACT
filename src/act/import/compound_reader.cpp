@@ -233,8 +233,13 @@ void CompoundReader::setCharges(MsgHandler          *msghandler,
         {
             mol->setCharges(msghandler, &pd);
         }
-        else if ((!filename_.empty() || !smiles_.empty()) && qmap_.empty())
+        else if (qmapfn_.empty())
         {
+            // Without a charges file the charges come from the structure.
+            // With one they come from the charge map, also when it is
+            // empty since none of its compounds could be used, such that
+            // the compound is not found and the program stops, see
+            // https://github.com/AlexandriaChemistry/ACT/issues/1739
             mol->generateCharges(msghandler, &pd, forceComp, qAlgorithm_, &coords, &forces,
                                  msghandler->verbose());
         }
