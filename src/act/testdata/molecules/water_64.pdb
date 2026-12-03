@@ -1,0 +1,386 @@
+COMPND    64 waters on a grid of 0.31 nm, for tests with threads
+HETATM    1  O   HOH     1      -0.067   0.000   1.494  1.00  0.00           O  
+HETATM    2  H   HOH     1       0.816   0.000   1.866  1.00  0.00           H  
+HETATM    3  H   HOH     1       0.069   0.000   0.539  1.00  0.00           H  
+HETATM    4  O   HOH     2      -0.067   0.000   4.594  1.00  0.00           O  
+HETATM    5  H   HOH     2       0.816   0.000   4.966  1.00  0.00           H  
+HETATM    6  H   HOH     2       0.069   0.000   3.639  1.00  0.00           H  
+HETATM    7  O   HOH     3      -0.067   0.000   7.694  1.00  0.00           O  
+HETATM    8  H   HOH     3       0.816   0.000   8.066  1.00  0.00           H  
+HETATM    9  H   HOH     3       0.069   0.000   6.739  1.00  0.00           H  
+HETATM   10  O   HOH     4      -0.067   0.000  10.794  1.00  0.00           O  
+HETATM   11  H   HOH     4       0.816   0.000  11.166  1.00  0.00           H  
+HETATM   12  H   HOH     4       0.069   0.000   9.839  1.00  0.00           H  
+HETATM   13  O   HOH     5      -0.067   3.100   1.494  1.00  0.00           O  
+HETATM   14  H   HOH     5       0.816   3.100   1.866  1.00  0.00           H  
+HETATM   15  H   HOH     5       0.069   3.100   0.539  1.00  0.00           H  
+HETATM   16  O   HOH     6      -0.067   3.100   4.594  1.00  0.00           O  
+HETATM   17  H   HOH     6       0.816   3.100   4.966  1.00  0.00           H  
+HETATM   18  H   HOH     6       0.069   3.100   3.639  1.00  0.00           H  
+HETATM   19  O   HOH     7      -0.067   3.100   7.694  1.00  0.00           O  
+HETATM   20  H   HOH     7       0.816   3.100   8.066  1.00  0.00           H  
+HETATM   21  H   HOH     7       0.069   3.100   6.739  1.00  0.00           H  
+HETATM   22  O   HOH     8      -0.067   3.100  10.794  1.00  0.00           O  
+HETATM   23  H   HOH     8       0.816   3.100  11.166  1.00  0.00           H  
+HETATM   24  H   HOH     8       0.069   3.100   9.839  1.00  0.00           H  
+HETATM   25  O   HOH     9      -0.067   6.200   1.494  1.00  0.00           O  
+HETATM   26  H   HOH     9       0.816   6.200   1.866  1.00  0.00           H  
+HETATM   27  H   HOH     9       0.069   6.200   0.539  1.00  0.00           H  
+HETATM   28  O   HOH    10      -0.067   6.200   4.594  1.00  0.00           O  
+HETATM   29  H   HOH    10       0.816   6.200   4.966  1.00  0.00           H  
+HETATM   30  H   HOH    10       0.069   6.200   3.639  1.00  0.00           H  
+HETATM   31  O   HOH    11      -0.067   6.200   7.694  1.00  0.00           O  
+HETATM   32  H   HOH    11       0.816   6.200   8.066  1.00  0.00           H  
+HETATM   33  H   HOH    11       0.069   6.200   6.739  1.00  0.00           H  
+HETATM   34  O   HOH    12      -0.067   6.200  10.794  1.00  0.00           O  
+HETATM   35  H   HOH    12       0.816   6.200  11.166  1.00  0.00           H  
+HETATM   36  H   HOH    12       0.069   6.200   9.839  1.00  0.00           H  
+HETATM   37  O   HOH    13      -0.067   9.300   1.494  1.00  0.00           O  
+HETATM   38  H   HOH    13       0.816   9.300   1.866  1.00  0.00           H  
+HETATM   39  H   HOH    13       0.069   9.300   0.539  1.00  0.00           H  
+HETATM   40  O   HOH    14      -0.067   9.300   4.594  1.00  0.00           O  
+HETATM   41  H   HOH    14       0.816   9.300   4.966  1.00  0.00           H  
+HETATM   42  H   HOH    14       0.069   9.300   3.639  1.00  0.00           H  
+HETATM   43  O   HOH    15      -0.067   9.300   7.694  1.00  0.00           O  
+HETATM   44  H   HOH    15       0.816   9.300   8.066  1.00  0.00           H  
+HETATM   45  H   HOH    15       0.069   9.300   6.739  1.00  0.00           H  
+HETATM   46  O   HOH    16      -0.067   9.300  10.794  1.00  0.00           O  
+HETATM   47  H   HOH    16       0.816   9.300  11.166  1.00  0.00           H  
+HETATM   48  H   HOH    16       0.069   9.300   9.839  1.00  0.00           H  
+HETATM   49  O   HOH    17       3.033   0.000   1.494  1.00  0.00           O  
+HETATM   50  H   HOH    17       3.916   0.000   1.866  1.00  0.00           H  
+HETATM   51  H   HOH    17       3.169   0.000   0.539  1.00  0.00           H  
+HETATM   52  O   HOH    18       3.033   0.000   4.594  1.00  0.00           O  
+HETATM   53  H   HOH    18       3.916   0.000   4.966  1.00  0.00           H  
+HETATM   54  H   HOH    18       3.169   0.000   3.639  1.00  0.00           H  
+HETATM   55  O   HOH    19       3.033   0.000   7.694  1.00  0.00           O  
+HETATM   56  H   HOH    19       3.916   0.000   8.066  1.00  0.00           H  
+HETATM   57  H   HOH    19       3.169   0.000   6.739  1.00  0.00           H  
+HETATM   58  O   HOH    20       3.033   0.000  10.794  1.00  0.00           O  
+HETATM   59  H   HOH    20       3.916   0.000  11.166  1.00  0.00           H  
+HETATM   60  H   HOH    20       3.169   0.000   9.839  1.00  0.00           H  
+HETATM   61  O   HOH    21       3.033   3.100   1.494  1.00  0.00           O  
+HETATM   62  H   HOH    21       3.916   3.100   1.866  1.00  0.00           H  
+HETATM   63  H   HOH    21       3.169   3.100   0.539  1.00  0.00           H  
+HETATM   64  O   HOH    22       3.033   3.100   4.594  1.00  0.00           O  
+HETATM   65  H   HOH    22       3.916   3.100   4.966  1.00  0.00           H  
+HETATM   66  H   HOH    22       3.169   3.100   3.639  1.00  0.00           H  
+HETATM   67  O   HOH    23       3.033   3.100   7.694  1.00  0.00           O  
+HETATM   68  H   HOH    23       3.916   3.100   8.066  1.00  0.00           H  
+HETATM   69  H   HOH    23       3.169   3.100   6.739  1.00  0.00           H  
+HETATM   70  O   HOH    24       3.033   3.100  10.794  1.00  0.00           O  
+HETATM   71  H   HOH    24       3.916   3.100  11.166  1.00  0.00           H  
+HETATM   72  H   HOH    24       3.169   3.100   9.839  1.00  0.00           H  
+HETATM   73  O   HOH    25       3.033   6.200   1.494  1.00  0.00           O  
+HETATM   74  H   HOH    25       3.916   6.200   1.866  1.00  0.00           H  
+HETATM   75  H   HOH    25       3.169   6.200   0.539  1.00  0.00           H  
+HETATM   76  O   HOH    26       3.033   6.200   4.594  1.00  0.00           O  
+HETATM   77  H   HOH    26       3.916   6.200   4.966  1.00  0.00           H  
+HETATM   78  H   HOH    26       3.169   6.200   3.639  1.00  0.00           H  
+HETATM   79  O   HOH    27       3.033   6.200   7.694  1.00  0.00           O  
+HETATM   80  H   HOH    27       3.916   6.200   8.066  1.00  0.00           H  
+HETATM   81  H   HOH    27       3.169   6.200   6.739  1.00  0.00           H  
+HETATM   82  O   HOH    28       3.033   6.200  10.794  1.00  0.00           O  
+HETATM   83  H   HOH    28       3.916   6.200  11.166  1.00  0.00           H  
+HETATM   84  H   HOH    28       3.169   6.200   9.839  1.00  0.00           H  
+HETATM   85  O   HOH    29       3.033   9.300   1.494  1.00  0.00           O  
+HETATM   86  H   HOH    29       3.916   9.300   1.866  1.00  0.00           H  
+HETATM   87  H   HOH    29       3.169   9.300   0.539  1.00  0.00           H  
+HETATM   88  O   HOH    30       3.033   9.300   4.594  1.00  0.00           O  
+HETATM   89  H   HOH    30       3.916   9.300   4.966  1.00  0.00           H  
+HETATM   90  H   HOH    30       3.169   9.300   3.639  1.00  0.00           H  
+HETATM   91  O   HOH    31       3.033   9.300   7.694  1.00  0.00           O  
+HETATM   92  H   HOH    31       3.916   9.300   8.066  1.00  0.00           H  
+HETATM   93  H   HOH    31       3.169   9.300   6.739  1.00  0.00           H  
+HETATM   94  O   HOH    32       3.033   9.300  10.794  1.00  0.00           O  
+HETATM   95  H   HOH    32       3.916   9.300  11.166  1.00  0.00           H  
+HETATM   96  H   HOH    32       3.169   9.300   9.839  1.00  0.00           H  
+HETATM   97  O   HOH    33       6.133   0.000   1.494  1.00  0.00           O  
+HETATM   98  H   HOH    33       7.016   0.000   1.866  1.00  0.00           H  
+HETATM   99  H   HOH    33       6.269   0.000   0.539  1.00  0.00           H  
+HETATM  100  O   HOH    34       6.133   0.000   4.594  1.00  0.00           O  
+HETATM  101  H   HOH    34       7.016   0.000   4.966  1.00  0.00           H  
+HETATM  102  H   HOH    34       6.269   0.000   3.639  1.00  0.00           H  
+HETATM  103  O   HOH    35       6.133   0.000   7.694  1.00  0.00           O  
+HETATM  104  H   HOH    35       7.016   0.000   8.066  1.00  0.00           H  
+HETATM  105  H   HOH    35       6.269   0.000   6.739  1.00  0.00           H  
+HETATM  106  O   HOH    36       6.133   0.000  10.794  1.00  0.00           O  
+HETATM  107  H   HOH    36       7.016   0.000  11.166  1.00  0.00           H  
+HETATM  108  H   HOH    36       6.269   0.000   9.839  1.00  0.00           H  
+HETATM  109  O   HOH    37       6.133   3.100   1.494  1.00  0.00           O  
+HETATM  110  H   HOH    37       7.016   3.100   1.866  1.00  0.00           H  
+HETATM  111  H   HOH    37       6.269   3.100   0.539  1.00  0.00           H  
+HETATM  112  O   HOH    38       6.133   3.100   4.594  1.00  0.00           O  
+HETATM  113  H   HOH    38       7.016   3.100   4.966  1.00  0.00           H  
+HETATM  114  H   HOH    38       6.269   3.100   3.639  1.00  0.00           H  
+HETATM  115  O   HOH    39       6.133   3.100   7.694  1.00  0.00           O  
+HETATM  116  H   HOH    39       7.016   3.100   8.066  1.00  0.00           H  
+HETATM  117  H   HOH    39       6.269   3.100   6.739  1.00  0.00           H  
+HETATM  118  O   HOH    40       6.133   3.100  10.794  1.00  0.00           O  
+HETATM  119  H   HOH    40       7.016   3.100  11.166  1.00  0.00           H  
+HETATM  120  H   HOH    40       6.269   3.100   9.839  1.00  0.00           H  
+HETATM  121  O   HOH    41       6.133   6.200   1.494  1.00  0.00           O  
+HETATM  122  H   HOH    41       7.016   6.200   1.866  1.00  0.00           H  
+HETATM  123  H   HOH    41       6.269   6.200   0.539  1.00  0.00           H  
+HETATM  124  O   HOH    42       6.133   6.200   4.594  1.00  0.00           O  
+HETATM  125  H   HOH    42       7.016   6.200   4.966  1.00  0.00           H  
+HETATM  126  H   HOH    42       6.269   6.200   3.639  1.00  0.00           H  
+HETATM  127  O   HOH    43       6.133   6.200   7.694  1.00  0.00           O  
+HETATM  128  H   HOH    43       7.016   6.200   8.066  1.00  0.00           H  
+HETATM  129  H   HOH    43       6.269   6.200   6.739  1.00  0.00           H  
+HETATM  130  O   HOH    44       6.133   6.200  10.794  1.00  0.00           O  
+HETATM  131  H   HOH    44       7.016   6.200  11.166  1.00  0.00           H  
+HETATM  132  H   HOH    44       6.269   6.200   9.839  1.00  0.00           H  
+HETATM  133  O   HOH    45       6.133   9.300   1.494  1.00  0.00           O  
+HETATM  134  H   HOH    45       7.016   9.300   1.866  1.00  0.00           H  
+HETATM  135  H   HOH    45       6.269   9.300   0.539  1.00  0.00           H  
+HETATM  136  O   HOH    46       6.133   9.300   4.594  1.00  0.00           O  
+HETATM  137  H   HOH    46       7.016   9.300   4.966  1.00  0.00           H  
+HETATM  138  H   HOH    46       6.269   9.300   3.639  1.00  0.00           H  
+HETATM  139  O   HOH    47       6.133   9.300   7.694  1.00  0.00           O  
+HETATM  140  H   HOH    47       7.016   9.300   8.066  1.00  0.00           H  
+HETATM  141  H   HOH    47       6.269   9.300   6.739  1.00  0.00           H  
+HETATM  142  O   HOH    48       6.133   9.300  10.794  1.00  0.00           O  
+HETATM  143  H   HOH    48       7.016   9.300  11.166  1.00  0.00           H  
+HETATM  144  H   HOH    48       6.269   9.300   9.839  1.00  0.00           H  
+HETATM  145  O   HOH    49       9.233   0.000   1.494  1.00  0.00           O  
+HETATM  146  H   HOH    49      10.116   0.000   1.866  1.00  0.00           H  
+HETATM  147  H   HOH    49       9.369   0.000   0.539  1.00  0.00           H  
+HETATM  148  O   HOH    50       9.233   0.000   4.594  1.00  0.00           O  
+HETATM  149  H   HOH    50      10.116   0.000   4.966  1.00  0.00           H  
+HETATM  150  H   HOH    50       9.369   0.000   3.639  1.00  0.00           H  
+HETATM  151  O   HOH    51       9.233   0.000   7.694  1.00  0.00           O  
+HETATM  152  H   HOH    51      10.116   0.000   8.066  1.00  0.00           H  
+HETATM  153  H   HOH    51       9.369   0.000   6.739  1.00  0.00           H  
+HETATM  154  O   HOH    52       9.233   0.000  10.794  1.00  0.00           O  
+HETATM  155  H   HOH    52      10.116   0.000  11.166  1.00  0.00           H  
+HETATM  156  H   HOH    52       9.369   0.000   9.839  1.00  0.00           H  
+HETATM  157  O   HOH    53       9.233   3.100   1.494  1.00  0.00           O  
+HETATM  158  H   HOH    53      10.116   3.100   1.866  1.00  0.00           H  
+HETATM  159  H   HOH    53       9.369   3.100   0.539  1.00  0.00           H  
+HETATM  160  O   HOH    54       9.233   3.100   4.594  1.00  0.00           O  
+HETATM  161  H   HOH    54      10.116   3.100   4.966  1.00  0.00           H  
+HETATM  162  H   HOH    54       9.369   3.100   3.639  1.00  0.00           H  
+HETATM  163  O   HOH    55       9.233   3.100   7.694  1.00  0.00           O  
+HETATM  164  H   HOH    55      10.116   3.100   8.066  1.00  0.00           H  
+HETATM  165  H   HOH    55       9.369   3.100   6.739  1.00  0.00           H  
+HETATM  166  O   HOH    56       9.233   3.100  10.794  1.00  0.00           O  
+HETATM  167  H   HOH    56      10.116   3.100  11.166  1.00  0.00           H  
+HETATM  168  H   HOH    56       9.369   3.100   9.839  1.00  0.00           H  
+HETATM  169  O   HOH    57       9.233   6.200   1.494  1.00  0.00           O  
+HETATM  170  H   HOH    57      10.116   6.200   1.866  1.00  0.00           H  
+HETATM  171  H   HOH    57       9.369   6.200   0.539  1.00  0.00           H  
+HETATM  172  O   HOH    58       9.233   6.200   4.594  1.00  0.00           O  
+HETATM  173  H   HOH    58      10.116   6.200   4.966  1.00  0.00           H  
+HETATM  174  H   HOH    58       9.369   6.200   3.639  1.00  0.00           H  
+HETATM  175  O   HOH    59       9.233   6.200   7.694  1.00  0.00           O  
+HETATM  176  H   HOH    59      10.116   6.200   8.066  1.00  0.00           H  
+HETATM  177  H   HOH    59       9.369   6.200   6.739  1.00  0.00           H  
+HETATM  178  O   HOH    60       9.233   6.200  10.794  1.00  0.00           O  
+HETATM  179  H   HOH    60      10.116   6.200  11.166  1.00  0.00           H  
+HETATM  180  H   HOH    60       9.369   6.200   9.839  1.00  0.00           H  
+HETATM  181  O   HOH    61       9.233   9.300   1.494  1.00  0.00           O  
+HETATM  182  H   HOH    61      10.116   9.300   1.866  1.00  0.00           H  
+HETATM  183  H   HOH    61       9.369   9.300   0.539  1.00  0.00           H  
+HETATM  184  O   HOH    62       9.233   9.300   4.594  1.00  0.00           O  
+HETATM  185  H   HOH    62      10.116   9.300   4.966  1.00  0.00           H  
+HETATM  186  H   HOH    62       9.369   9.300   3.639  1.00  0.00           H  
+HETATM  187  O   HOH    63       9.233   9.300   7.694  1.00  0.00           O  
+HETATM  188  H   HOH    63      10.116   9.300   8.066  1.00  0.00           H  
+HETATM  189  H   HOH    63       9.369   9.300   6.739  1.00  0.00           H  
+HETATM  190  O   HOH    64       9.233   9.300  10.794  1.00  0.00           O  
+HETATM  191  H   HOH    64      10.116   9.300  11.166  1.00  0.00           H  
+HETATM  192  H   HOH    64       9.369   9.300   9.839  1.00  0.00           H  
+CONECT    1    2    3
+CONECT    2    1
+CONECT    3    1
+CONECT    4    5    6
+CONECT    5    4
+CONECT    6    4
+CONECT    7    8    9
+CONECT    8    7
+CONECT    9    7
+CONECT   10   11   12
+CONECT   11   10
+CONECT   12   10
+CONECT   13   14   15
+CONECT   14   13
+CONECT   15   13
+CONECT   16   17   18
+CONECT   17   16
+CONECT   18   16
+CONECT   19   20   21
+CONECT   20   19
+CONECT   21   19
+CONECT   22   23   24
+CONECT   23   22
+CONECT   24   22
+CONECT   25   26   27
+CONECT   26   25
+CONECT   27   25
+CONECT   28   29   30
+CONECT   29   28
+CONECT   30   28
+CONECT   31   32   33
+CONECT   32   31
+CONECT   33   31
+CONECT   34   35   36
+CONECT   35   34
+CONECT   36   34
+CONECT   37   38   39
+CONECT   38   37
+CONECT   39   37
+CONECT   40   41   42
+CONECT   41   40
+CONECT   42   40
+CONECT   43   44   45
+CONECT   44   43
+CONECT   45   43
+CONECT   46   47   48
+CONECT   47   46
+CONECT   48   46
+CONECT   49   50   51
+CONECT   50   49
+CONECT   51   49
+CONECT   52   53   54
+CONECT   53   52
+CONECT   54   52
+CONECT   55   56   57
+CONECT   56   55
+CONECT   57   55
+CONECT   58   59   60
+CONECT   59   58
+CONECT   60   58
+CONECT   61   62   63
+CONECT   62   61
+CONECT   63   61
+CONECT   64   65   66
+CONECT   65   64
+CONECT   66   64
+CONECT   67   68   69
+CONECT   68   67
+CONECT   69   67
+CONECT   70   71   72
+CONECT   71   70
+CONECT   72   70
+CONECT   73   74   75
+CONECT   74   73
+CONECT   75   73
+CONECT   76   77   78
+CONECT   77   76
+CONECT   78   76
+CONECT   79   80   81
+CONECT   80   79
+CONECT   81   79
+CONECT   82   83   84
+CONECT   83   82
+CONECT   84   82
+CONECT   85   86   87
+CONECT   86   85
+CONECT   87   85
+CONECT   88   89   90
+CONECT   89   88
+CONECT   90   88
+CONECT   91   92   93
+CONECT   92   91
+CONECT   93   91
+CONECT   94   95   96
+CONECT   95   94
+CONECT   96   94
+CONECT   97   98   99
+CONECT   98   97
+CONECT   99   97
+CONECT  100  101  102
+CONECT  101  100
+CONECT  102  100
+CONECT  103  104  105
+CONECT  104  103
+CONECT  105  103
+CONECT  106  107  108
+CONECT  107  106
+CONECT  108  106
+CONECT  109  110  111
+CONECT  110  109
+CONECT  111  109
+CONECT  112  113  114
+CONECT  113  112
+CONECT  114  112
+CONECT  115  116  117
+CONECT  116  115
+CONECT  117  115
+CONECT  118  119  120
+CONECT  119  118
+CONECT  120  118
+CONECT  121  122  123
+CONECT  122  121
+CONECT  123  121
+CONECT  124  125  126
+CONECT  125  124
+CONECT  126  124
+CONECT  127  128  129
+CONECT  128  127
+CONECT  129  127
+CONECT  130  131  132
+CONECT  131  130
+CONECT  132  130
+CONECT  133  134  135
+CONECT  134  133
+CONECT  135  133
+CONECT  136  137  138
+CONECT  137  136
+CONECT  138  136
+CONECT  139  140  141
+CONECT  140  139
+CONECT  141  139
+CONECT  142  143  144
+CONECT  143  142
+CONECT  144  142
+CONECT  145  146  147
+CONECT  146  145
+CONECT  147  145
+CONECT  148  149  150
+CONECT  149  148
+CONECT  150  148
+CONECT  151  152  153
+CONECT  152  151
+CONECT  153  151
+CONECT  154  155  156
+CONECT  155  154
+CONECT  156  154
+CONECT  157  158  159
+CONECT  158  157
+CONECT  159  157
+CONECT  160  161  162
+CONECT  161  160
+CONECT  162  160
+CONECT  163  164  165
+CONECT  164  163
+CONECT  165  163
+CONECT  166  167  168
+CONECT  167  166
+CONECT  168  166
+CONECT  169  170  171
+CONECT  170  169
+CONECT  171  169
+CONECT  172  173  174
+CONECT  173  172
+CONECT  174  172
+CONECT  175  176  177
+CONECT  176  175
+CONECT  177  175
+CONECT  178  179  180
+CONECT  179  178
+CONECT  180  178
+CONECT  181  182  183
+CONECT  182  181
+CONECT  183  181
+CONECT  184  185  186
+CONECT  185  184
+CONECT  186  184
+CONECT  187  188  189
+CONECT  188  187
+CONECT  189  187
+CONECT  190  191  192
+CONECT  191  190
+CONECT  192  190
+END

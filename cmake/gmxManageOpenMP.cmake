@@ -48,12 +48,18 @@ if(ACT_OPENMP)
                 set(OpenMP_LINKER_FLAGS "-Wl,-static -lgomp -lrt -Wl,-Bdynamic -lpthread")
                 set(OpenMP_SHARED_LINKER_FLAGS "")
             else()
-                # Only set a linker flag if the user didn't set them manually
+                # Only set a linker flag if the user didn't set them manually.
+                # With a compiler whose flag does not link the runtime, such
+                # as Apple clang with -Xclang -fopenmp, the libraries that
+                # were found are needed as well.
                 if(NOT DEFINED OpenMP_LINKER_FLAGS)
                     set(OpenMP_LINKER_FLAGS "${OpenMP_C_FLAGS}")
+                    foreach(_omp_lib ${OpenMP_CXX_LIBRARIES})
+                        string(APPEND OpenMP_LINKER_FLAGS " ${_omp_lib}")
+                    endforeach()
                 endif()
                 if(NOT DEFINED OpenMP_SHARED_LINKER_FLAGS)
-                    set(OpenMP_SHARED_LINKER_FLAGS "${OpenMP_C_FLAGS}")
+                    set(OpenMP_SHARED_LINKER_FLAGS "${OpenMP_LINKER_FLAGS}")
                 endif()
             endif()
         endif()

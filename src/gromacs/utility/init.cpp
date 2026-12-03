@@ -50,6 +50,12 @@
 #include "gromacs/utility/gmxassert.h"
 #if GMX_LIB_MPI
 #include "gromacs/utility/gmxmpi.h"
+
+#include <cstdlib>
+
+#if GMX_OPENMP
+#include <omp.h>
+#endif
 #endif
 
 namespace gmx
@@ -118,6 +124,17 @@ void init(int *argc, char ***argv) // NOLINT(readability-non-const-parameter)
     }
     // Bump the counter to record this initialization event
     g_initializationCounter++;
+#    if GMX_OPENMP
+    // With several processes, each computes with one OpenMP thread unless
+    // OMP_NUM_THREADS says otherwise, since the processes usually take all
+    // cores already
+    int nranks = 1;
+    MPI_Comm_size(MPI_COMM_WORLD, &nranks);
+    if (nranks > 1 && std::getenv("OMP_NUM_THREADS") == nullptr)
+    {
+        omp_set_num_threads(1);
+    }
+#    endif
 
 #else
     GMX_UNUSED_VALUE(argc);
