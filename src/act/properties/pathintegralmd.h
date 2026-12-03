@@ -167,8 +167,12 @@ struct PathIntegralResults
     double                                  temperature  = 0;
     //! The number of steps done
     int                                     nsteps       = 0;
-    //! The number of steps at the start that are not in the averages
+    //! The number of steps at the start that are not in the averages, with annealing also those up to the end of the schedule
     int                                     nequil       = 0;
+    //! Whether there was simulated annealing, then the temperature is the last of the schedule
+    bool                                    annealing    = false;
+    //! Whether the annealing was periodic, then there are no averages
+    bool                                    periodic     = false;
     //! Whether all steps were done, false if an observer ended the simulation
     bool                                    finished     = true;
     //! The number of fragments (compounds)
@@ -239,8 +243,15 @@ struct PathIntegralFiles
  * centroid virial estimator (EKIN), which includes the translation of the
  * center of mass, the sum of the potential and the kinetic energy (ETOT),
  * the temperature of the momenta of the beads (TEMPERATURE), the spread of
- * the beads (RGYR, nm) and, with more than one fragment, the distance
- * between them (DISTANCE, nm). The trajectory has the centroids.
+ * the beads (RGYR, nm), with more than one fragment, the distance
+ * between them (DISTANCE, nm) and, with simulated annealing, the
+ * temperature of the thermostat (TREF, K). The trajectory has the
+ * centroids.
+ *
+ * With simulated annealing, see AnnealingSchedule, the temperature of the
+ * thermostat follows the schedule of the settings, and the averages are
+ * over the steps after both the equilibration and the last point of the
+ * schedule, at its last temperature. A periodic schedule has no averages.
  *
  * \param[in] msghandler For output and warnings
  * \param[in] pd         The force field

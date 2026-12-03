@@ -50,6 +50,7 @@
 #include "act/basics/msg_handler.h"
 #include "act/forcefield/forcefield.h"
 #include "act/forces/forcecomputer.h"
+#include "act/properties/annealing.h"
 #include "act/properties/fragmentwall.h"
 #include "act/properties/ringpolymer.h"
 #include "act/topology/actatom.h"
@@ -82,11 +83,14 @@ const size_t maxBins = 50000;
  * \param[in] terms    The energy terms
  * \param[in] wall     Whether there is a wall
  * \param[in] distance Whether there is a distance between fragments
+ * \param[in] annealing Whether there is simulated annealing, with the
+ *                      temperature of the thermostat in the last column
  * \return the names
  */
 std::vector<std::string> energyNames(const std::map<InteractionType, double> &terms,
                                      bool                                     wall,
-                                     bool                                     distance)
+                                     bool                                     distance,
+                                     bool                                     annealing)
 {
     std::vector<std::string> names;
     for(const auto &t : terms)
@@ -105,6 +109,10 @@ std::vector<std::string> energyNames(const std::map<InteractionType, double> &te
     {
         names.emplace_back("DISTANCE");
     }
+    if (annealing)
+    {
+        names.emplace_back("TREF");
+    }
     return names;
 }
 
@@ -121,6 +129,10 @@ struct Sample
     double ekin        = 0;
     //! The temperature of the momenta
     double temperature = 0;
+    //! Whether there is simulated annealing
+    bool   annealing   = false;
+    //! The temperature of the thermostat, with annealing
+    double reference   = 0;
     //! The spread of the beads
     double gyration    = 0;
     //! The distance between the fragments
@@ -129,7 +141,8 @@ struct Sample
 
 /*! \brief Write the progress of a simulation as one line with a JSON object
  * As MolHandler::simulate does, with the number of beads, the spread of
- * the beads and the distance between the fragments in addition.
+ * the beads, the distance between the fragments and, with simulated
+ * annealing, the temperature of the thermostat in addition.
  * \param[in] fp       The file
  * \param[in] sample   The configuration
  * \param[in] nsteps   The number of steps of the simulation
@@ -153,6 +166,10 @@ void printProgress(FILE                                    *fp,
     js["nsteps"]      = nsteps;
     js["time"]        = { { "value", sample.step*deltat }, { "unit", "ps" } };
     js["temperature"] = { { "value", sample.temperature }, { "unit", "K" } };
+    if (sample.annealing)
+    {
+        js["reference_temperature"] = { { "value", sample.reference }, { "unit", "K" } };
+    }
     nlohmann::ordered_json jener;
     jener["unit"] = "kJ/mol";
     for (const auto &e : terms)
@@ -376,14 +393,31 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
     const int    nstener = simConfig.nstener();
     const int    nstxout = simConfig.nstxout();
     const double deltat  = simConfig.deltat();
+    // With simulated annealing the sampler is made at the highest
+    // temperature, which has the stiffest springs, such that the time step
+    // is checked for all temperatures, and starts at the first one
+    const AnnealingSchedule &annealing = simConfig.annealing();
     RingPolymerSettings settings;
     settings.nbeads      = nbeads;
-    settings.temperature = simConfig.temperature();
+    settings.temperature = annealing.active() ? annealing.maxTemperature() : simConfig.temperature();
     settings.timeStep    = deltat;
     settings.centroidTau = simConfig.tau();
     settings.seed        = seed;
     settings.planckScale = planckScale;
     RingPolymerSampler sampler(pd, top, forceComp, settings);
+    if (annealing.active())
+    {
+        sampler.setTemperature(annealing.temperature(0));
+    }
+    // The averages are at one temperature: with annealing they start after
+    // the last point of the schedule, a periodic schedule has none
+    int firstAverage = nequil;
+    if (annealing.active())
+    {
+        firstAverage = annealing.periodic() ? nsteps :
+            std::max(nequil, static_cast<int>(std::min(std::ceil(annealing.endTime()/deltat - 1e-6),
+                                                       static_cast<double>(nsteps))));
+    }
     // The fragments, and the wall that keeps them together
     const auto         &atoms = top->atoms();
     std::vector<double> mass;
@@ -399,8 +433,10 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
                                      { return wall.compute(xc, fc); });
     }
     results.nbeads      = nbeads;
-    results.temperature = settings.temperature;
-    results.nequil      = nequil;
+    results.temperature = annealing.active() ? annealing.finalTemperature() : settings.temperature;
+    results.nequil      = firstAverage;
+    results.annealing   = annealing.active();
+    results.periodic    = annealing.periodic();
     results.nfragments  = wall.nfragments();
     results.wall        = wall.active();
 
@@ -439,9 +475,9 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
         }
     }
     // The averages over the steps after the equilibration
-    const size_t  nsample = nsteps - nequil;
+    const size_t  nsample = nsteps - firstAverage;
     size_t        nterm   = 0;
-    for(int step = nequil; nstener > 0 && step < nsteps; step++)
+    for(int step = firstAverage; nstener > 0 && step < nsteps; step++)
     {
         nterm += (step % nstener == 0) ? 1 : 0;
     }
@@ -461,8 +497,19 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
     bool                   keepGoing  = true;
 
     msghandler->write(gmx::formatString("\nWill start a simulation of %d steps at %g K with %d bead%s: %s.", nsteps,
-                                        settings.temperature, nbeads, nbeads == 1 ? "" : "s",
+                                        sampler.temperature(), nbeads, nbeads == 1 ? "" : "s",
                                         nbeads == 1 ? "classical dynamics with a thermostat" : "path integral molecular dynamics"));
+    if (annealing.active())
+    {
+        std::string points;
+        for(size_t i = 0; i < annealing.times().size(); i++)
+        {
+            points += gmx::formatString("%s%g K at %g ps", i > 0 ? ", " : "",
+                                        annealing.temperatures()[i], annealing.times()[i]);
+        }
+        msghandler->write(gmx::formatString("Simulated annealing%s: %s.", annealing.periodic() ? ", periodic" : "",
+                                            points.c_str()));
+    }
     if (wall.active())
     {
         msghandler->write(gmx::formatString("A wall with the radius %g nm and the force constant %g kJ/mol nm^2 keeps the %zu compounds together.",
@@ -476,9 +523,16 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
     int step = 0;
     for (; keepGoing && step < nsteps; step++)
     {
+        // The temperature of the thermostat at this time
+        if (annealing.active() && step > 0)
+        {
+            sampler.setTemperature(annealing.temperature(step*deltat));
+        }
         // The configuration at this time, before integrating
         Sample sample;
         sample.step        = step;
+        sample.annealing   = annealing.active();
+        sample.reference   = sampler.temperature();
         sample.epot        = sampler.potentialEnergy();
         sample.ewall       = sampler.centroidEnergy();
         sample.ekin        = sampler.kineticEnergy();
@@ -505,7 +559,7 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
                                                   step, sample.distance, distance0));
             }
         }
-        if (step >= nequil)
+        if (step >= firstAverage)
         {
             epot.add(sample.epot);
             ekin.add(sample.ekin);
@@ -537,7 +591,7 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
         if (writeEnergies)
         {
             const auto &eterms = sampler.energyTerms();
-            if (step >= nequil)
+            if (step >= firstAverage)
             {
                 for(const auto &t : eterms)
                 {
@@ -553,7 +607,7 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
             {
                 if (!legendDone)
                 {
-                    const auto                names = energyNames(eterms, wall.active(), haveDistance);
+                    const auto                names = energyNames(eterms, wall.active(), haveDistance, annealing.active());
                     std::vector<const char *> cnames;
                     for(const auto &name : names)
                     {
@@ -576,6 +630,10 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
                 if (haveDistance)
                 {
                     fprintf(exvg, " %.6f", sample.distance);
+                }
+                if (sample.annealing)
+                {
+                    fprintf(exvg, " %.4f", sample.reference);
                 }
                 fprintf(exvg, "\n");
             }
@@ -637,9 +695,10 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
     results.ekin     = ekin.result();
     results.etot     = etot.result();
     results.ekinPrimitive = ekinPrimitive.result();
+    if (results.temperature > 0)
     {
         // The heat capacity from the fluctuations of the energy
-        const double kT   = BOLTZ*settings.temperature;
+        const double kT   = BOLTZ*results.temperature;
         const auto   cov  = fluctuation.result();
         results.heatCapacity.n       = cov.n;
         results.heatCapacity.average = BOLTZ*(cov.average/(kT*kT) + 0.5*sampler.ncoordinates());
@@ -676,13 +735,23 @@ void reportPathIntegral(MsgHandler                *msghandler,
 {
     if (0 == results.epot.n)
     {
-        msghandler->write(gmx::formatString("\nNo averages for %s: the simulation ended within the %d steps of equilibration.",
-                                            title.c_str(), results.nequil));
+        if (results.periodic)
+        {
+            msghandler->write(gmx::formatString("\nNo averages for %s: with periodic annealing the temperature is not constant.",
+                                                title.c_str()));
+        }
+        else
+        {
+            msghandler->write(gmx::formatString("\nNo averages for %s: the simulation ended within the %d steps of %s.",
+                                                title.c_str(), results.nequil,
+                                                results.annealing ? "equilibration and annealing" : "equilibration"));
+        }
         return;
     }
-    msghandler->write(gmx::formatString("\nAverages for %s at %g K with %d bead%s, over %zu steps after %d steps of equilibration.",
+    msghandler->write(gmx::formatString("\nAverages for %s at %g K with %d bead%s, over %zu steps after %d steps of %s.",
                                         title.c_str(), results.temperature, results.nbeads,
-                                        results.nbeads == 1 ? "" : "s", results.epot.n, results.nequil));
+                                        results.nbeads == 1 ? "" : "s", results.epot.n, results.nequil,
+                                        results.annealing ? "equilibration and annealing" : "equilibration"));
     msghandler->write("The standard errors are from eight blocks, they are too small if the simulation is short.");
     JsonTree tree(title);
     tree.addObject("Beads", results.nbeads);

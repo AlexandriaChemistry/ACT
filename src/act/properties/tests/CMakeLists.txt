@@ -40,6 +40,7 @@ gmx_add_unit_test(
     ${testname}
     ${exename}
     # files with code for tests
+    annealingTest.cpp
     b2Test.cpp
     dimergeneratorTest.cpp
     minimizeTest.cpp

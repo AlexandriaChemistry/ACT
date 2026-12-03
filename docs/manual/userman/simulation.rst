@@ -55,6 +55,13 @@ The log file, and the JSON file if *-json* is given, have the averages of the po
 
 Two or more compounds in vacuum that move apart do not come back. The program warns when that happens. A wall on the distance between the centers of mass of the compounds keeps them together, with the radius *-rwall* (nm) and the force constant *-kwall*, see Eqn. :eq:`fragmentwall`. The wall acts on the centers of mass only. For two compounds the option *-hist* writes the distribution of that distance, and the potential of mean force along it, :math:`W(R) = -k_BT\ln\left[p(R)/R^2\right]`, shifted to zero at its minimum. The potential of mean force at all distances, without a simulation of the dimer, is given by *alexandria b2 -pmf*, see :ref:`sec-b2-flexible`. At low temperature the simulation is the better source close to the minimum, since in *alexandria b2* few orientations then dominate the average.
 
+With *-anneal_time* and *-anneal_temp* the temperature of the thermostat is not constant but follows a schedule of simulated annealing, for instance to search for low energy structures of a cluster. The schedule has points of time (ps) and temperature (K), and the temperature changes linearly between them and stays at the last temperature after the last point. A water dimer that is kept at 300 K for 10 ps and then cooled to 0 K in 20 ps, with one bead::
+
+    alexandria simulate -ff actff.xml -f dimer.pdb -nbeads 1 -rwall 1
+    -anneal_time '0 10 30' -anneal_temp '300 300 0' -nsteps 200000 -o cold.pdb
+
+The simulation starts at the first temperature, *-temp* is not used. With *-anneal_periodic* the schedule repeats itself, the last point being the first of the next period. The energy file and the progress file have the temperature of the thermostat (TREF) in addition. The averages are those at the last temperature, over the steps after both *-equil* and the last point, and a periodic schedule has none. Zero kelvin is possible with one bead only, since the springs of the ring polymers vanish at zero kelvin, and *-thermo* and *-monomers* cannot be combined with annealing. The algorithm is in :ref:`sec-pimd`.
+
 With *-monomers* each compound is simulated alone as well, with the same settings, and the program prints the energy and the enthalpy of binding of :math:`n` compounds
 
 .. math:: \Delta U(T) ~=~ \left<E\right>_{all} - \sum_{c=1}^{n}\left<E\right>_c, \qquad \Delta H(T) ~=~ \Delta U(T) - (n-1)\,k_BT,
