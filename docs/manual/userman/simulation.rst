@@ -26,6 +26,11 @@ The energy of a molecule or small cluster can be minimized using *alexandria min
 where *actff.xml* is the force field file, *coords.pdb* is a structure file (*xyz* and *sdf*
 are supported as well). The *-charges mp2.xml* option indicates a molprop file (database) with monomeric (optimized) structures used for generating charges. The files *afterem.pdb* and *minimize.log* are output files. The minimization algorithm is selected with *-minalg*, atoms can be frozen using an index file with *-freeze* and bond lengths or angles can be constrained with *-constrain*, see :ref:`sec-constraints`. The same minimization can be done using *alexandria simulate -minimize*, which can in addition run a simulation starting from the minimized structure.
 
+.. index::
+   single: bond orders
+
+A structure file needs all hydrogen atoms. The bonds and their orders are taken from an *sdf* file and from the CONECT records of a *pdb* file, where a double bond is listed twice. Without them, for an *xyz* file and for a *pdb* file without CONECT records, or with CONECT records for some atoms only, as is usual for the hetero groups of a protein, the bonds are found from the distances between the atoms. The bond orders and formal charges then follow from the valences of the elements: carbon has four bonds, nitrogen three, or four with a positive charge, oxygen two, or one with a negative charge, and so on, and the structure with the fewest charges is chosen. This takes a fraction of a second also for a protein. Only if no such structure has the total charge, the RDKit library :cite:p:`rdkit2025` searches the charges itself, which only works for small compounds. For a *pdb* file, the total charge follows from the hydrogens unless it is given with *-qtot*, and the first of alternate locations is read. An atom with a number of bonds that fits no valence of its element, often because a hydrogen is missing, is reported by name, and so are two atoms closer than 0.6 Å. The PDB files that ACT writes list a double bond twice, also in aromatic rings and groups such as carboxylate, which are written as one of their resonance structures.
+
 .. _sec-simulate-beads:
 
 ---------------------------------------------------------
