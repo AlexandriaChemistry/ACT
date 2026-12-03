@@ -40,6 +40,7 @@
 #include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gmx
@@ -360,6 +361,24 @@ public:
  * Positive definite pairs do not make a positive definite Hessian, so this
  * is a stricter test for a minimum than that of all pairs.
  */
+/*! \brief A direction in which the chi-squared hardly changes
+ * An eigenvector of the scaled Hessian with an eigenvalue that is small
+ * compared to the largest one. The parameters with large components act
+ * nearly in a fixed combination for the training set, see the manual.
+ */
+struct SoftMode
+{
+    //! The eigenvalue of the scaled Hessian
+    double                                   eigenvalue = 0;
+    //! The eigenvalue divided by the largest eigenvalue
+    double                                   ratio      = 0;
+    /*! The index of each parameter with a large component and the
+     * component, in units of the range of the parameter, the largest first.
+     * The eigenvector has length one.
+     */
+    std::vector<std::pair<size_t, double>>   components;
+};
+
 struct HessianDiagnostic
 {
     //! Whether the Hessian is positive definite
@@ -373,12 +392,28 @@ struct HessianDiagnostic
      * The bounds are not taken into account.
      */
     std::optional<double> maxNewtonStepFraction;
+    //! The soft directions, the smallest eigenvalue first
+    std::vector<SoftMode> softModes;
 
-    //! \return the diagnostic in machine readable form
-    nlohmann::ordered_json toJson() const;
+    /*! \brief The diagnostic in machine readable form
+     * \param[in] names The names of the parameters, for the soft
+     *                  modes, or empty to give their indices
+     * \return a JSON object
+     */
+    nlohmann::ordered_json toJson(const std::vector<std::string> &names = {}) const;
 };
 
+//! Eigenvalues up to this fraction of the largest one are soft
+constexpr double softModeRatio     = 1e-3;
+//! At most this many soft modes are reported
+constexpr size_t softModeMax       = 10;
+//! Components of a soft mode below this are not reported
+constexpr double softComponentMin  = 0.1;
+
 /*! \brief Diagnose the full Hessian of the chi-squared
+ * Also finds the soft modes: eigenvalues of at most softModeRatio times the
+ * largest one, at most softModeMax of them, with the components of at
+ * least softComponentMin.
  * \param[in] hessian  The symmetric Hessian, N x N
  * \param[in] gradient The gradient, N
  * \param[in] range    The range of each parameter, N, all positive

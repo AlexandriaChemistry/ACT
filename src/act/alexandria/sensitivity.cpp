@@ -551,7 +551,7 @@ nlohmann::ordered_json Sensitivity2D::toJson(size_t             i,
     return js;
 }
 
-nlohmann::ordered_json HessianDiagnostic::toJson() const
+nlohmann::ordered_json HessianDiagnostic::toJson(const std::vector<std::string> &names) const
 {
     using json = nlohmann::ordered_json;
     json js;
@@ -559,6 +559,31 @@ nlohmann::ordered_json HessianDiagnostic::toJson() const
     js["eigenvalue_min"]           = eigenvalueMin;
     js["eigenvalue_max"]           = eigenvalueMax;
     js["max_newton_step_fraction"] = maxNewtonStepFraction.has_value() ? json(*maxNewtonStepFraction) : json();
+    auto modes = json::array();
+    for (const auto &m : softModes)
+    {
+        json jm;
+        jm["eigenvalue"] = m.eigenvalue;
+        jm["ratio"]      = m.ratio;
+        auto comps       = json::array();
+        for (const auto &c : m.components)
+        {
+            json jc;
+            if (c.first < names.size())
+            {
+                jc["parameter"] = names[c.first];
+            }
+            else
+            {
+                jc["index"] = c.first;
+            }
+            jc["component"] = c.second;
+            comps.push_back(jc);
+        }
+        jm["components"] = comps;
+        modes.push_back(jm);
+    }
+    js["soft_modes"] = modes;
     return js;
 }
 
@@ -592,12 +617,38 @@ HessianDiagnostic diagnoseHessian(const std::vector<std::vector<double>> &hessia
     hd.eigenvalueMax = eval.maxCoeff();
     double scale     = std::max(std::abs(hd.eigenvalueMin), std::abs(hd.eigenvalueMax));
     hd.positiveDefinite = hd.eigenvalueMin > determinantPrecision*scale;
+    const auto &evec = solver.eigenvectors();
     if (hd.positiveDefinite)
     {
         // The Newton step in scaled coordinates, -S^-1 g
-        const auto     &evec = solver.eigenvectors();
         const Eigen::VectorXd step = -evec*((evec.transpose()*sg).cwiseQuotient(eval));
         hd.maxNewtonStepFraction = step.cwiseAbs().maxCoeff();
+    }
+    // The eigenvalues are in increasing order
+    for (Eigen::Index k = 0; k < n && hd.softModes.size() < softModeMax && hd.eigenvalueMax > 0; k++)
+    {
+        if (eval(k) > softModeRatio*hd.eigenvalueMax)
+        {
+            break;
+        }
+        SoftMode mode;
+        mode.eigenvalue = eval(k);
+        mode.ratio      = eval(k)/hd.eigenvalueMax;
+        // The sign of an eigenvector is arbitrary, make the largest component positive
+        Eigen::Index imax = 0;
+        evec.col(k).cwiseAbs().maxCoeff(&imax);
+        const double sign = evec(imax, k) < 0 ? -1 : 1;
+        for (Eigen::Index i = 0; i < n; i++)
+        {
+            if (std::abs(evec(i, k)) >= softComponentMin)
+            {
+                mode.components.emplace_back(static_cast<size_t>(i), sign*evec(i, k));
+            }
+        }
+        std::sort(mode.components.begin(), mode.components.end(),
+                  [](const std::pair<size_t, double> &a, const std::pair<size_t, double> &b)
+                  { return std::abs(a.second) > std::abs(b.second); });
+        hd.softModes.push_back(std::move(mode));
     }
     return hd;
 }

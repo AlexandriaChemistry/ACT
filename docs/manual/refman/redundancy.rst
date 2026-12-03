@@ -150,3 +150,10 @@ trains, with the option *-redundancy*:
 
 The parameters that are left out keep their value and mutability in the force
 field that is written. The report is in the log file and in the JSON output.
+
+Parameters that are only *nearly* redundant, such as :math:`D^e`, :math:`D^0` and
+:math:`\beta` of a Morse potential, whose minimum :math:`D^0 - D^e` and curvature
+:math:`2D^e\beta^2` determine most of what is trained, are not found from the
+topologies. The two-dimensional sensitivity analysis (*-sensitivity 2D*, see
+:ref:`sec-sensitivity`) reports them as soft modes of the Hessian of
+:math:`\chi^2` after training.

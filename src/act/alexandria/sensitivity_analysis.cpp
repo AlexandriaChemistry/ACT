@@ -395,7 +395,7 @@ bool SensitivityAnalysis::run(MsgHandler           *msghandler,
     if (twoD)
     {
         sens["pairs"]              = pairs;
-        sens["hessian_diagnostic"] = result_.hessian->toJson();
+        sens["hessian_diagnostic"] = result_.hessian->toJson(paramNames);
     }
     json_["sensitivity"]           = sens;
     if (tw)
@@ -414,6 +414,21 @@ bool SensitivityAnalysis::run(MsgHandler           *msghandler,
                                      minimum ? "in a minimum" : "not in a minimum");
             tw->writeStringFormatted("The Hessian of all parameters is %spositive definite.\n",
                                      result_.hessian->positiveDefinite ? "" : "not ");
+            const auto &soft = result_.hessian->softModes;
+            if (!soft.empty())
+            {
+                tw->writeStringFormatted("%zu soft directions, in which chi2 changes at most %g times as much as in the stiffest one: the parameters act nearly in a fixed combination (components in units of their ranges).\n",
+                                         soft.size(), softModeRatio);
+                for (const auto &m : soft)
+                {
+                    std::string line = gmx::formatString("  eigenvalue %10.3e (ratio %9.2e):", m.eigenvalue, m.ratio);
+                    for (const auto &c : m.components)
+                    {
+                        line += gmx::formatString(" %+.2f %s", c.second, paramNames[c.first].c_str());
+                    }
+                    tw->writeStringFormatted("%s\n", line.c_str());
+                }
+            }
         }
         else
         {
