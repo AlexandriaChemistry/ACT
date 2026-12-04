@@ -157,6 +157,8 @@ void ReRunner::addOptions(std::vector<t_pargs>      *pargs,
           "Temperature increment for calculation of second virial." },
         { "-totalOnly", FALSE, etBOOL, {&totalOnly_},
           "Plot the total B2(T) only and not the components" },
+        { "-dbdt", FALSE, etBOOL, {&derivatives_},
+          "Compute the first and second temperature derivatives of the second virial and of its quantum corrections, from the same dimers as the second virial itself. They are in the log and the json file, and plotted with [TT]-db2[tt]. Only for rigid monomers." },
         { "-block", FALSE, etINT, {&blockSize_},
           "Largest number of distances of an orientation that are computed together, the distances are divided into blocks of equal size. 0 means all of them. Blocks of a few hundred distances fit in the cache of a core, which is faster than computing all distances at once, in particular when many processes share a processor." },
         { "-emin", FALSE, etREAL, {&eMin_},
@@ -185,7 +187,8 @@ void ReRunner::addOptions(std::vector<t_pargs>      *pargs,
         const std::vector<t_filenm> fnm = {
             { efXVG, "-eh", "mayer",      ffOPTWR },
             { efXVG, "-b2", "B2T",        ffOPTWR },
-            { efXVG, "-pmf", "pmf",       ffOPTWR }
+            { efXVG, "-pmf", "pmf",       ffOPTWR },
+            { efXVG, "-db2", "dB2dT",     ffOPTWR }
         };
         for(const auto &fn : fnm)
         {
@@ -207,6 +210,8 @@ void ReRunner::finishOptions(const std::vector<t_filenm> &filenm)
         b2File_           = b2 ? b2 : "";
         const char *pmf   = opt2fn_null("-pmf", filenm.size(), filenm.data());
         pmfFile_          = pmf ? pmf : "";
+        const char *db2   = opt2fn_null("-db2", filenm.size(), filenm.data());
+        db2File_          = db2 ? db2 : "";
     }
     gendimers_.finishOptions(filenm);
     if (computeB2_ && gendimers_.flexible() && 0 == nbeads_)
@@ -274,6 +279,10 @@ void ReRunner::validate() const
         {
             GMX_THROW(gmx::InvalidInputError("Flexible monomers (-nbeads, -flex) cannot be combined with dimers from a trajectory (-traj)"));
         }
+        if (derivatives_)
+        {
+            GMX_THROW(gmx::InvalidInputError("The temperature derivatives of the second virial (-dbdt) are only computed for rigid monomers, not with -nbeads or -flex"));
+        }
     }
 }
 
@@ -309,6 +318,11 @@ void ReRunner::addB2(JsonTree *jtree)
     }
     JsonTree b2tree("Second virial coefficients");
     b2tree.addObject(JsonTree("Unit", "cm^3/mol"));
+    if (derivatives_ && nbeads_ == 0)
+    {
+        b2tree.addObject(JsonTree("Unit of dB2/dT", "cm^3/(mol K)"));
+        b2tree.addObject(JsonTree("Unit of d2B2/dT2", "cm^3/(mol K^2)"));
+    }
     bool flexible = nbeads_ > 0 && b2err_.size() == T.size();
     if (flexible)
     {
@@ -328,6 +342,18 @@ void ReRunner::addB2(JsonTree *jtree)
             for(const auto &b2b : b2Type2str)
             {
                 ttree.addObject(JsonTree(b2b.second, b2t_[b2b.first][ii]));
+            }
+            if (derivatives_ && db2dT_[b2Type::Total].size() == T.size())
+            {
+                JsonTree d1("dB2/dT");
+                JsonTree d2("d2B2/dT2");
+                for(const auto &b2b : b2Type2str)
+                {
+                    d1.addObject(JsonTree(b2b.second, db2dT_[b2b.first][ii]));
+                    d2.addObject(JsonTree(b2b.second, d2b2dT2_[b2b.first][ii]));
+                }
+                ttree.addObject(d1);
+                ttree.addObject(d2);
             }
         }
         b2tree.addObject(ttree);
@@ -382,6 +408,78 @@ void ReRunner::plotB2temp(const char *b2file)
         }
     }
     xvgrclose(b2p);
+}
+
+void ReRunner::plotB2Derivatives(const std::string &file)
+{
+    auto T = temperatures();
+    if (file.empty() || db2dT_[b2Type::Total].size() != T.size())
+    {
+        return;
+    }
+    FILE *fp = xvgropen(file.c_str(), "Temperature derivatives of the second virial",
+                        "Temperature (K)", "cm^3/(mol K), cm^3/(mol K^2)", oenv_);
+    std::vector<b2Type> types = { b2Type::Total };
+    if (!totalOnly_)
+    {
+        types = { b2Type::Total, b2Type::Classical, b2Type::Force, b2Type::Torque1, b2Type::Torque2 };
+    }
+    const std::map<b2Type, std::string> names = {
+        { b2Type::Total, "Total" }, { b2Type::Classical, "Classical" }, { b2Type::Force, "Force" },
+        { b2Type::Torque1, "Torque1" }, { b2Type::Torque2, "Torque2" }
+    };
+    std::vector<std::string> legend;
+    for(const char *d : { "dB2/dT", "d2B2/dT2" })
+    {
+        for(auto t : types)
+        {
+            legend.push_back(gmx::formatString("%s %s", d, names.at(t).c_str()));
+        }
+    }
+    xvgrLegend(fp, legend, oenv_);
+    for(size_t ii = 0; ii < T.size(); ii++)
+    {
+        fprintf(fp, "%10g", T[ii]);
+        for(const auto *d : { &db2dT_, &d2b2dT2_ })
+        {
+            for(auto t : types)
+            {
+                fprintf(fp, "  %12.6g", d->at(t)[ii]);
+            }
+        }
+        fprintf(fp, "\n");
+    }
+    xvgrclose(fp);
+}
+
+void ReRunner::writeB2Derivatives(MsgHandler *msghandler)
+{
+    auto T = temperatures();
+    if (db2dT_[b2Type::Total].size() != T.size())
+    {
+        return;
+    }
+    for(int d = 0; d < 2; d++)
+    {
+        const auto &values = d == 0 ? db2dT_ : d2b2dT2_;
+        msghandler->write(d == 0 ? "\nFirst temperature derivative of the second virial coefficient dB2/dT (cm^3/(mol K))"
+                                 : "\nSecond temperature derivative of the second virial coefficient d2B2/dT2 (cm^3/(mol K^2))");
+        auto header = gmx::formatString("Temperature");
+        for(const auto &b2b : b2Type2str)
+        {
+            header += gmx::formatString("  %16s", b2b.second.c_str());
+        }
+        msghandler->write(header);
+        for(size_t ii = 0; ii < T.size(); ii++)
+        {
+            std::string out = gmx::formatString("%11.2f", T[ii]);
+            for(const auto &b2b : b2Type2str)
+            {
+                out += gmx::formatString("  %16.6g", values.at(b2b.first)[ii]);
+            }
+            msghandler->write(out);
+        }
+    }
 }
 
 /*! \brief Make the coordinates of all particles from those of the atoms
@@ -1115,7 +1213,15 @@ void ReRunner::runB2(CommunicationRecord *cr,
         b2t_[b2b.first].resize(Temperature.size());
     }
     // Temporary arrays for weighted properties.
-    B2Data b2data(gendimers_.ndist(), Temperature, eMin_);
+    B2Data b2data(gendimers_.ndist(), Temperature, eMin_, derivatives_);
+    if (derivatives_)
+    {
+        for(const auto &b2b : b2Type2str)
+        {
+            db2dT_[b2b.first].assign(Temperature.size(), 0.0);
+            d2b2dT2_[b2b.first].assign(Temperature.size(), 0.0);
+        }
+    }
     
     const gmx::RVec rvnul = { 0, 0, 0 };
     // Moments of inertia, averaged over all dimers. The sum is over many
@@ -1139,7 +1245,7 @@ void ReRunner::runB2(CommunicationRecord *cr,
     // Collect all generated dimer coordinates for -ox output (only when requested)
     std::vector<std::vector<gmx::RVec>> allCoords;
     // The data of all nodes of all rounds so far, on the master
-    B2Data b2total(gendimers_.ndist(), Temperature, eMin_);
+    B2Data b2total(gendimers_.ndist(), Temperature, eMin_, derivatives_);
     // The total B2 of each round, for the convergence table
     std::vector<std::vector<double>> b2rounds;
     // The molecules of the dimers, the same in all dimers
@@ -1506,6 +1612,22 @@ void ReRunner::runB2(CommunicationRecord *cr,
                     b2t_[b2Type::Torque1][iTemp]   = BqmTorque1*fac;
                     b2t_[b2Type::Torque2][iTemp]   = BqmTorque2*fac;
                     b2t_[b2Type::Total][iTemp]     = Btot;
+                    if (derivatives_)
+                    {
+                        // The same combination of the terms as the total
+                        B2Data::Terms first, second;
+                        b2total.integrateDerivatives(msghandler, iTemp, masses, inertia, &first, &second);
+                        for(int d = 0; d < 2; d++)
+                        {
+                            auto       &out = d == 0 ? db2dT_ : d2b2dT2_;
+                            const auto &t   = d == 0 ? first : second;
+                            out[b2Type::Classical][iTemp] = t.classical*fac;
+                            out[b2Type::Force][iTemp]     = t.force*fac;
+                            out[b2Type::Torque1][iTemp]   = t.torque1*fac;
+                            out[b2Type::Torque2][iTemp]   = t.torque2*fac;
+                            out[b2Type::Total][iTemp]     = (t.classical + t.force + 0.5*(t.torque1 + t.torque2))*fac;
+                        }
+                    }
 
                     std::string out = gmx::formatString("%11.2f", T);
                     for(const auto &b2b : b2Type2str)
@@ -1612,6 +1734,12 @@ void ReRunner::runB2(CommunicationRecord *cr,
         if (!b2File_.empty())
         {
             plotB2temp(b2File_.c_str());
+        }
+        // The temperature derivatives, with -dbdt
+        if (derivatives_)
+        {
+            writeB2Derivatives(msghandler);
+            plotB2Derivatives(db2File_);
         }
     }
     // The orientations that were used, with -dbgGD

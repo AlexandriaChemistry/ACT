@@ -65,9 +65,21 @@ private:
         sumT1 = sumT0 + DIM,
         //! The weights
         sumN  = sumT1 + DIM,
-        //! Number of sums
-        nSum
+        //! Number of sums without the derivatives
+        nSum,
+        /*! With the temperature derivatives, see the constructor: the energy
+         * U times the terms of sumU12 to sumT1+ZZ, of which that of the Mayer
+         * function is the Boltzmann factor g, and U squared times them
+         */
+        sumUg  = nSum,
+        sumU2g = sumUg + sumN,
+        //! Number of sums with the derivatives
+        nSumDerivatives = sumU2g + sumN
     };
+    //! Whether the sums of the temperature derivatives are kept
+    bool                                derivatives_ = false;
+    //! Number of sums of a distance, nSum or nSumDerivatives
+    size_t                              nsum_        = nSum;
     /*! All sums. Those of a distance are contiguous, with the temperatures
      * of each sum in the inner loop, such that adding the dimers of a range
      * of distances accesses a contiguous range of memory, and the loops over
@@ -98,7 +110,7 @@ private:
      */
     double &sum(size_t j, size_t iTemp, int k)
     {
-        return sums_[(j*nSum + k)*tstride_ + iTemp];
+        return sums_[(j*nsum_ + k)*tstride_ + iTemp];
     }
     //! Mayer functions
     std::vector<std::vector<double>>    mayer_;
@@ -171,10 +183,17 @@ public:
      * \param[in] temperatures Ts at which to compute the second virial
      * \param[in] eMin         Dimers with a lower energy are treated as
      *                         overlapping atoms, see addOrientation
+     * \param[in] derivatives  Whether to keep the sums of the energies
+     *                         times the terms, for the temperature
+     *                         derivatives, see integrateDerivatives
      */
     B2Data(int                        nbins,
            const std::vector<double> &temperatures,
-           double                     eMin = -std::numeric_limits<double>::infinity());
+           double                     eMin        = -std::numeric_limits<double>::infinity(),
+           bool                       derivatives = false);
+
+    //! \return whether the sums of the temperature derivatives are kept
+    bool derivatives() const { return derivatives_; }
 
     //! \return the number of dimers added with addOrientation
     double nDimer() const { return nDimer_; }
@@ -287,6 +306,39 @@ public:
                    double                       *BqmForce,
                    double                       *BqmTorque1,
                    double                       *BqmTorque2);
+
+    //! The terms of the second virial, see integrate
+    struct Terms
+    {
+        double classical = 0;
+        double force     = 0;
+        double torque1   = 0;
+        double torque2   = 0;
+    };
+
+    /*! \brief The first and second temperature derivatives of the terms of integrate
+     * From the same dimers, at the same temperature: the derivative of
+     * the Boltzmann factor g = exp(-beta U) with respect to beta is -U g,
+     * so the derivatives of the averages of g - 1, g F^2 and g tau^2 are
+     * those of U g and U^2 g times them, see the constructor. The quantum
+     * corrections are proportional to beta^3. Below the shortest distance
+     * the Mayer function is -1 at all temperatures, which adds nothing.
+     * The dimers added with addData have no energy and add nothing to the
+     * derivatives.
+     * \param[in]  msghandler For errors
+     * \param[in]  iTemp      Temperature index
+     * \param[in]  mass       The masses, as for integrate
+     * \param[in]  inertia    The moments of inertia, as for integrate
+     * \param[out] first      dB/dT of each term, in the units of integrate per K
+     * \param[out] second     d^2B/dT^2 of each term, per K^2
+     * \throws gmx::InternalError if the derivatives are not kept
+     */
+    void integrateDerivatives(MsgHandler                   *msghandler,
+                              int                           iTemp,
+                              const std::vector<double>    &mass,
+                              const std::vector<gmx::RVec> &inertia,
+                              Terms                        *first,
+                              Terms                        *second);
 
     /*! \brief The Mayer function at the shortest distance, see integrate
      * Below that distance it is taken as -1.

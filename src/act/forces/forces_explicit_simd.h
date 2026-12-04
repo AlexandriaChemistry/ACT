@@ -232,7 +232,8 @@ bool coulombKernelsExplicitSimd(Potential                   mypot,
  * for overlapping atoms or if energy*beta[t] is 700 or more. Row k of the
  * sums is s[k*stride ...]: row 0 gets weight*(g - 1), rows 1 to 8 get
  * g*wx[k-1] and row 9 gets weight. Temperatures with a beta of zero get no
- * terms.
+ * terms. With the derivatives, rows 10 to 18 get energy*g times weight
+ * and wx, and rows 19 to 27 energy^2*g times them, see B2Data.
  * \param[in]    nT       Number of temperatures, a multiple of explicitSimdWidth<double>()
  * \param[in]    beta     1/(kB T) of each temperature
  * \param[in]    energy   The energy of the dimer
@@ -242,6 +243,7 @@ bool coulombKernelsExplicitSimd(Potential                   mypot,
  *                         components, all finite
  * \param[inout] s        The sums
  * \param[in]    stride   Distance between the rows of the sums
+ * \param[in]    derivatives Whether to add the rows of the temperature derivatives
  * Only call this if useExplicitSimd() returns true.
  * \return false if there is no explicit SIMD
  */
@@ -252,7 +254,8 @@ bool addB2TermsExplicitSimd(size_t        nT,
                             double        weight,
                             const double  wx[8],
                             double       *s,
-                            size_t        stride);
+                            size_t        stride,
+                            bool          derivatives);
 
 } // namespace alexandria
 

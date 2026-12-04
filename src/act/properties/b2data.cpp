@@ -58,13 +58,15 @@ namespace alexandria
 
 B2Data::B2Data(int                        nbins,
                const std::vector<double> &temperatures,
-               double                     eMin) : eMin_(eMin)
+               double                     eMin,
+               bool                       derivatives) : derivatives_(derivatives), eMin_(eMin)
 {
+    nsum_         = derivatives ? static_cast<size_t>(nSumDerivatives) : static_cast<size_t>(nSum);
     temperatures_ = temperatures;
     nbins_        = nbins;
     size_t width  = explicitSimdWidth<double>();
     tstride_      = ((temperatures.size() + width - 1)/width)*width;
-    sums_.resize(nbins_*tstride_*nSum, 0.0);
+    sums_.resize(nbins_*tstride_*nsum_, 0.0);
     mayer_.resize(temperatures.size());
     for(auto T : temperatures)
     {
@@ -129,7 +131,8 @@ void B2Data::add(B2Data *other)
 {
     flush();
     other->flush();
-    if (other->sums_.size() != sums_.size() || other->temperatures_ != temperatures_)
+    if (other->sums_.size() != sums_.size() || other->temperatures_ != temperatures_ ||
+        other->derivatives_ != derivatives_)
     {
         GMX_THROW(gmx::InternalError("Adding second virial data for other distances or temperatures"));
     }
@@ -288,6 +291,36 @@ void B2Data::addTerms(const Orientation &o,
     {
         s[sumN*stride + t] += w;
     }
+    if (!derivatives_)
+    {
+        return;
+    }
+    // The energy times the terms above and its square times them, for the
+    // temperature derivatives: U g for the Mayer function, U g F^2 and
+    // U g tau^2 for the others. With g zero they are zero.
+    double u = o.energy[ii];
+    for(int k = sumU12; k < sumN; k++)
+    {
+        double x = w;
+        if (k == sumF0 || k == sumF1)
+        {
+            x *= o.force2[k - sumF0][ii];
+        }
+        else if (k >= sumT0)
+        {
+            int    kk  = (k >= sumT1) ? 1 : 0;
+            double tau = o.torque[kk][ii][k - (kk == 0 ? sumT0 : sumT1)];
+            x *= tau*tau;
+        }
+        double *s1 = s + (sumUg + k)*stride;
+        double *s2 = s + (sumU2g + k)*stride;
+        for(size_t t = 0; t < nT; t++)
+        {
+            double ug = g[t] > 0 ? u*g[t]*x : 0.0;
+            s1[t] += ug;
+            s2[t] += g[t] > 0 ? u*ug : 0.0;
+        }
+    }
 }
 
 void B2Data::addRange(const Orientation &o,
@@ -331,7 +364,7 @@ void B2Data::addRange(const Orientation &o,
             // of zero would not be zero
             if (finite &&
                 addB2TermsExplicitSimd(tstride_, betaPadded_.data(), energy, overlap, w, wx,
-                                       &sum(j, 0, 0), tstride_))
+                                       &sum(j, 0, 0), tstride_, derivatives_))
             {
                 nsimd += 1;
                 continue;
@@ -370,7 +403,9 @@ void B2Data::addRange(const Orientation &o,
     // see Timings::addFlops. With explicit SIMD the forces and torques are
     // multiplied by the weight once per dimer, 14, and added with 2 per
     // temperature.
-    Timings::instance().addFlops(65.0*(i1 - i0 - nsimd)*ntemp + nsimd*(14.0 + 51.0*ntemp));
+    // The derivatives add 4 per sum, 36 per dimer and temperature.
+    double perTemp = derivatives_ ? 36.0 : 0.0;
+    Timings::instance().addFlops((65.0 + perTemp)*(i1 - i0 - nsimd)*ntemp + nsimd*(14.0 + (51.0 + perTemp)*ntemp));
 }
 
 void B2Data::flush()
@@ -464,6 +499,102 @@ void B2Data::integrate(MsgHandler *msghandler,
     *BqmForce   =  0.5*hbarfac*simpsonIntegrate(msghandler, true, dist_, myBforce);
     *BqmTorque1 = hbarfac*simpsonIntegrate(msghandler, true, dist_, myBtorq[0]);
     *BqmTorque2 = hbarfac*simpsonIntegrate(msghandler, true, dist_, myBtorq[1]);
+}
+
+void B2Data::integrateDerivatives(MsgHandler                   *msghandler,
+                                  int                           iTemp,
+                                  const std::vector<double>    &mass,
+                                  const std::vector<gmx::RVec> &inertia,
+                                  Terms                        *first,
+                                  Terms                        *second)
+{
+    if (!derivatives_)
+    {
+        GMX_THROW(gmx::InternalError("The sums of the temperature derivatives of the second virial were not kept"));
+    }
+    flush();
+    *first  = Terms();
+    *second = Terms();
+    double T    = temperatures_[iTemp];
+    double beta = beta_[iTemp];
+    if (beta <= 0)
+    {
+        return;
+    }
+    // The averages of the terms of integrate and their first and second
+    // derivatives with respect to beta at each distance: d/dbeta of
+    // <g X> is -<U g X>, the second derivative <U^2 g X>.
+    const int   base[3] = { 0, sumUg, sumU2g };
+    const double sign[3] = { 1, -1, 1 };
+    std::vector<double> mayer[3], force[3], torque[2][3];
+    for(int d = 0; d < 3; d++)
+    {
+        mayer[d].assign(nbins_, 0.0);
+        force[d].assign(nbins_, 0.0);
+        torque[0][d].assign(nbins_, 0.0);
+        torque[1][d].assign(nbins_, 0.0);
+    }
+    for(size_t ii = 0; ii < nbins_; ii++)
+    {
+        double n = sum(ii, iTemp, sumN);
+        if (n <= 0)
+        {
+            // Reported by integrate
+            continue;
+        }
+        for(int d = 0; d < 3; d++)
+        {
+            double f = sign[d]/n;
+            // The Mayer function g - 1, its derivatives are those of g
+            mayer[d][ii] = f*sum(ii, iTemp, base[d] + sumU12);
+            for(int kk = 0; kk < 2; kk++)
+            {
+                force[d][ii] += f*sum(ii, iTemp, base[d] + sumF0 + kk)/mass[kk];
+                for(int m = 0; m < DIM; m++)
+                {
+                    if (inertia[kk][m] > 0)
+                    {
+                        torque[kk][d][ii] += f*sum(ii, iTemp, base[d] + (kk == 0 ? sumT0 : sumT1) + m)/inertia[kk][m];
+                    }
+                }
+            }
+        }
+    }
+    // The terms as functions of beta, as in integrate, and their derivatives.
+    // The quantum corrections are c beta^3 times an average.
+    double c       = gmx::square(PLANCK/(2*M_PI))/24;
+    const double h[3]    = { c*beta*beta*beta, 3*c*beta*beta, 6*c*beta };
+    Terms  dbeta[3];
+    for(int d = 1; d < 3; d++)
+    {
+        dbeta[d].classical = -0.5*simpsonIntegrate(msghandler, true, dist_, mayer[d]);
+    }
+    double a[4][3];
+    for(int d = 0; d < 3; d++)
+    {
+        a[0][d] = 0.5*simpsonIntegrate(msghandler, true, dist_, force[d]);
+        a[1][d] = simpsonIntegrate(msghandler, true, dist_, torque[0][d]);
+        a[2][d] = simpsonIntegrate(msghandler, true, dist_, torque[1][d]);
+    }
+    double *terms1[3] = { &dbeta[1].force, &dbeta[1].torque1, &dbeta[1].torque2 };
+    double *terms2[3] = { &dbeta[2].force, &dbeta[2].torque1, &dbeta[2].torque2 };
+    for(int q = 0; q < 3; q++)
+    {
+        *terms1[q] = h[1]*a[q][0] + h[0]*a[q][1];
+        *terms2[q] = h[2]*a[q][0] + 2*h[1]*a[q][1] + h[0]*a[q][2];
+    }
+    // dbeta/dT = -beta/T, d^2beta/dT^2 = 2 beta/T^2
+    double b1 = -beta/T;
+    double b2 = 2*beta/(T*T);
+    const auto convert = [b1, b2](double d1, double d2, double *t1, double *t2)
+    {
+        *t1 = b1*d1;
+        *t2 = b1*b1*d2 + b2*d1;
+    };
+    convert(dbeta[1].classical, dbeta[2].classical, &first->classical, &second->classical);
+    convert(dbeta[1].force, dbeta[2].force, &first->force, &second->force);
+    convert(dbeta[1].torque1, dbeta[2].torque1, &first->torque1, &second->torque1);
+    convert(dbeta[1].torque2, dbeta[2].torque2, &first->torque2, &second->torque2);
 }
 
 void plotPotentialOfMeanForce(const std::string                      &file,

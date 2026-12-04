@@ -30,6 +30,7 @@
  * Implements part of the alexandria program.
  * \author David van der Spoel <david.vanderspoel@icm.uu.se>
  */
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
@@ -432,6 +433,13 @@ TEST_F(SecondVirialWithoutCommandLineTest, WrongOptions)
         o.rerun.setRingPolymers(64, 10, 0.002, 0.05, 10, 10);
         wrong.emplace_back(o, "time step");
     }
+    {
+        // The temperature derivatives are only computed for rigid monomers
+        auto o = shortCalculation("w16");
+        o.rerun.setBeads(1);
+        o.rerun.setDerivatives(true);
+        wrong.emplace_back(o, "-dbdt");
+    }
     CommunicationRecord cr;
     cr.init(cr.size());
     for (const auto &w : wrong)
@@ -457,6 +465,92 @@ TEST_F(SecondVirialWithoutCommandLineTest, WrongOptions)
     cmd.addOption("-T1", -10.0);
     cmd.addOption("-g", fileManager().getTemporaryFilePath("wrong.log"));
     EXPECT_EQ(1, b2(cmd.argc(), cmd.argv()));
+}
+
+/*! \brief The second virial and its derivatives at each temperature, from the json file of b2
+ * \param[in] file The json file
+ * \return For each temperature key the total, its first and its second derivative
+ */
+static std::map<std::string, std::array<double, 3>> totalsWithDerivatives(const std::string &file)
+{
+    std::map<std::string, std::array<double, 3>> totals;
+    const auto json = readJsonOutput(file);
+    const auto &b2  = json["SecondVirialCoefficient"]["Second virial coefficients"];
+    const std::string total("B2(Total)");
+    for (auto it = b2.begin(); it != b2.end(); ++it)
+    {
+        if (it.value().is_object() && it.value().contains(total))
+        {
+            const auto &t = it.value();
+            totals[it.key()] = { t[total].get<double>(),
+                                 t.contains("dB2/dT") ? t["dB2/dT"][total].get<double>() : 0.0,
+                                 t.contains("d2B2/dT2") ? t["d2B2/dT2"][total].get<double>() : 0.0 };
+        }
+    }
+    return totals;
+}
+
+// Test: The temperature derivatives of the second virial of the water
+// dimer, with its quantum corrections, are those of the second virial at
+// neighbouring temperatures, which comes from the same dimers. The second
+// virial itself does not change with -dbdt.
+TEST_F(SecondVirialWithoutCommandLineTest, TemperatureDerivatives)
+{
+    CommunicationRecord cr;
+    cr.init(cr.size());
+    auto with    = shortCalculation("with");
+    auto without = shortCalculation("without");
+    const double h = 1;
+    for (auto *o : { &with, &without })
+    {
+        o->rerun.setTemperatures(400 - h, 400 + h, h);
+    }
+    const auto db2 = fileManager().getTemporaryFilePath("with-dB2dT.xvg");
+    with.rerun.setDerivatives(true, db2);
+    for (const auto *o : { &with, &without })
+    {
+        MsgHandler msghandler;
+        msghandler.setPrintLevel(ACTStatus::Fatal);
+        ASSERT_EQ(0, runSecondVirial(&cr, &msghandler, *o));
+    }
+    const auto b2  = totalsWithDerivatives(with.jsonFile);
+    const auto b2o = totalsWithDerivatives(without.jsonFile);
+    ASSERT_EQ(3U, b2.size());
+    for (const auto &t : b2)
+    {
+        ASSERT_TRUE(b2o.find(t.first) != b2o.end()) << t.first;
+        EXPECT_EQ(t.second[0], b2o.at(t.first)[0]) << t.first;
+    }
+    const auto &lo  = b2.at("T = 399 K");
+    const auto &mid = b2.at("T = 400 K");
+    const auto &hi  = b2.at("T = 401 K");
+    const double d1 = (hi[0] - lo[0])/(2*h);
+    const double d2 = (hi[0] - 2*mid[0] + lo[0])/(h*h);
+    EXPECT_NE(0, mid[1]);
+    EXPECT_NEAR(d1, mid[1], 1e-3*std::abs(d1));
+    EXPECT_NEAR(d2, mid[2], 1e-3*std::abs(d2));
+    // The plot has the total and the four components of both derivatives
+    const auto rows = textWithoutComments(db2);
+    std::istringstream in(rows);
+    std::string        line;
+    int                nrow = 0;
+    while (std::getline(in, line))
+    {
+        if (line.empty() || line[0] == '@')
+        {
+            continue;
+        }
+        std::istringstream words(line);
+        std::vector<double> v;
+        double              x;
+        while (words >> x)
+        {
+            v.push_back(x);
+        }
+        EXPECT_EQ(11U, v.size()) << line;
+        nrow += 1;
+    }
+    EXPECT_EQ(3, nrow);
 }
 
 //! The second virial with flexible monomers
@@ -1249,6 +1343,125 @@ TEST(B2DataTest, ExplicitSimdSameAsScalar)
         EXPECT_NEAR(rs.torque2, rv.torque2, 1e-12*std::abs(rs.torque2));
         EXPECT_EQ(scalar.mayerAtShortestDistance(iTemp), simd.mayerAtShortestDistance(iTemp));
     }
+}
+
+// Test: The temperature derivatives of the terms of the second virial,
+// classical and quantum corrections, are those of the terms at
+// neighbouring temperatures from the same dimers, with and without the
+// explicit SIMD, and keeping them does not change the terms themselves.
+TEST(B2DataTest, TemperatureDerivatives)
+{
+    const std::vector<double>    mass    = { 18, 18 };
+    const gmx::RVec              I       = { 0.006, 0.012, 0.018 };
+    const std::vector<gmx::RVec> inertia = { I, I };
+    const int                    nbins   = 53;
+    const double                 eMin    = -40;
+    // Three temperatures around each, close enough for the central differences
+    const std::vector<double>    centers = { 100, 300, 700 };
+    std::vector<double>          temperatures;
+    for (auto T : centers)
+    {
+        for (int k = -1; k <= 1; k++)
+        {
+            temperatures.push_back(T*(1 + k*1e-4));
+        }
+    }
+    const auto terms = [](const B2Data::Terms &t)
+    {
+        return std::array<double, 4>{ t.classical, t.force, t.torque1, t.torque2 };
+    };
+    std::vector<std::array<double, 4>> firstOf[2], secondOf[2];
+    bool explicitSimd = setUseExplicitSimd(true);
+    for (int useSimd = 0; useSimd < 2; useSimd++)
+    {
+        SCOPED_TRACE(useSimd ? "explicit SIMD" : "scalar");
+        setUseExplicitSimd(useSimd == 1);
+        B2Data       with(nbins, temperatures, eMin, true), without(nbins, temperatures, eMin);
+        EXPECT_TRUE(with.derivatives());
+        EXPECT_FALSE(without.derivatives());
+        unsigned int seed   = 2027;
+        const auto   random = [&seed]()
+        {
+            seed = 1103515245*seed + 12345;
+            return ((seed >> 8) % 2001)/1000.0 - 1.0;
+        };
+        for (int orient = 0; orient < 40; orient++)
+        {
+            std::vector<size_t>    index;
+            std::vector<double>    dist, energy, weight;
+            std::vector<double>    force2[2];
+            std::vector<gmx::RVec> torque[2];
+            for (int i = 0; i < nbins; i++)
+            {
+                double r  = 0.2 + i*0.01;
+                double sr = 0.3/r;
+                index.push_back(i);
+                dist.push_back(r);
+                double e = 4*(1 + 0.3*random())*(std::pow(sr, 12) - std::pow(sr, 6));
+                energy.push_back((i % 17 == 5) ? 2*eMin : e);
+                weight.push_back(1 + 0.5*random());
+                for (int kk = 0; kk < 2; kk++)
+                {
+                    force2[kk].push_back((1 + kk + random())*std::pow(sr, 14));
+                    torque[kk].emplace_back(static_cast<real>((1.0+kk)*sr*random()), static_cast<real>(-0.5*sr*sr), static_cast<real>(sr*random()));
+                }
+            }
+            with.addOrientation(index, dist, energy, force2, torque, weight);
+            without.addOrientation(index, dist, energy, force2, torque, weight);
+        }
+        MsgHandler msghandler;
+        for (size_t c = 0; c < centers.size(); c++)
+        {
+            SCOPED_TRACE(gmx::formatString("T = %g", centers[c]));
+            std::array<double, 4> value[3];
+            for (int k = 0; k < 3; k++)
+            {
+                size_t   iTemp = 3*c + k;
+                double   beta  = 1.0/(BOLTZ*temperatures[iTemp]);
+                B2Result r, ro;
+                with.integrate(&msghandler, iTemp, beta, mass, inertia, &r.classical, &r.force, &r.torque1, &r.torque2);
+                without.integrate(&msghandler, iTemp, beta, mass, inertia, &ro.classical, &ro.force, &ro.torque1, &ro.torque2);
+                value[k] = { r.classical, r.force, r.torque1, r.torque2 };
+                EXPECT_EQ(r.classical, ro.classical);
+                EXPECT_EQ(r.force, ro.force);
+                EXPECT_EQ(r.torque1, ro.torque1);
+                EXPECT_EQ(r.torque2, ro.torque2);
+            }
+            B2Data::Terms first, second;
+            with.integrateDerivatives(&msghandler, 3*c + 1, mass, inertia, &first, &second);
+            EXPECT_TRUE(msghandler.ok());
+            const double h  = temperatures[3*c + 2] - temperatures[3*c + 1];
+            const double hl = temperatures[3*c + 1] - temperatures[3*c];
+            const auto   d1 = terms(first);
+            const auto   d2 = terms(second);
+            firstOf[useSimd].push_back(d1);
+            secondOf[useSimd].push_back(d2);
+            const char *names[4] = { "classical", "force", "torque1", "torque2" };
+            for (int q = 0; q < 4; q++)
+            {
+                double fd1 = (value[2][q] - value[0][q])/(h + hl);
+                double fd2 = 2*((value[2][q] - value[1][q])/h - (value[1][q] - value[0][q])/hl)/(h + hl);
+                EXPECT_NE(0, d1[q]) << names[q];
+                EXPECT_NEAR(fd1, d1[q], 1e-5*std::abs(fd1)) << names[q];
+                EXPECT_NEAR(fd2, d2[q], 1e-3*std::abs(fd2)) << names[q];
+            }
+        }
+    }
+    setUseExplicitSimd(explicitSimd);
+    // The exponential of the explicit SIMD can differ in the last bits
+    for (size_t c = 0; c < centers.size(); c++)
+    {
+        for (int q = 0; q < 4; q++)
+        {
+            EXPECT_NEAR(firstOf[0][c][q], firstOf[1][c][q], 1e-12*std::abs(firstOf[0][c][q]));
+            EXPECT_NEAR(secondOf[0][c][q], secondOf[1][c][q], 1e-12*std::abs(secondOf[0][c][q]));
+        }
+    }
+    // Without the sums of the derivatives there are none
+    B2Data none(nbins, temperatures);
+    MsgHandler msghandler;
+    B2Data::Terms first, second;
+    EXPECT_THROW(none.integrateDerivatives(&msghandler, 0, mass, inertia, &first, &second), gmx::InternalError);
 }
 
 // Test: A dimer with an energy far below any physical one, as when a charge
