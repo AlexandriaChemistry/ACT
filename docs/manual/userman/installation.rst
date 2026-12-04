@@ -543,6 +543,13 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_GPU_SYSTEM_INFO     | Reports the amount of work of the kernels when the molecules   |
    |                         | are put on the GPU.                                            |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_HOST_SKIP_CHECK     | Computes all molecules, also those the processor would skip    |
+   |                         | since their parameters did not change, and compares their      |
+   |                         | deviations with those kept, see the chapter on performance.    |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_HOST_SKIP_STATS     | As ACT_GPU_SKIP_STATS, for the molecules that the processor    |
+   |                         | computes.                                                      |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_EXPLICIT_SIMD    | Turns off the explicit SIMD routines, see above.               |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_CHAIN        | Does not run the Monte Carlo chain on the GPU: the steps are   |
@@ -563,6 +570,9 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |
    |                         | parameters did not change, see the chapter on performance.     |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_HOST_SKIP        | As ACT_NO_GPU_SKIP, for the molecules that the processor       |
+   |                         | computes.                                                      |
    +-------------------------+----------------------------------------------------------------+
    | ACT_PEAK_GFLOPS         | The peak performance of a core in GFlop/s in double precision, |
    |                         | for a processor that ACT does not recognize, see above.        |

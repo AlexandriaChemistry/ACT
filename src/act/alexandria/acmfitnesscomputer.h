@@ -38,6 +38,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <set>
 #include <string>
@@ -133,6 +134,34 @@ private:
 
     //! The number of molecules computed and skipped, for the log
     size_t                                         nComputedMol_ = 0, nSkippedMol_ = 0;
+    /*! \brief The molecules the processor computes and the parameters each depends on
+     * For a dataset, see buildHostDependencies. Molecules whose parameters
+     * did not change are not computed again, see prepareDeviation.
+     */
+    struct HostDependencies
+    {
+        //! The molecules, in the order in which they are computed
+        std::vector<const ACTMol *>  mols;
+        //! For each the optimized parameters it depends on
+        std::vector<std::vector<int>> deps;
+    };
+    //! The dependencies of each dataset
+    std::map<iMolSelect, HostDependencies>         hostDeps_;
+    //! The increases of the targets by a molecule for a set of the parameters it depends on
+    struct HostCacheEntry
+    {
+        bool                                                valid = false;
+        std::vector<double>                                 key;
+        std::vector<ForceEnergyDevComputer::TargetIncrease> increases;
+        //! The penalty of the charges, see BoundsDevComputer::moleculeBound
+        double                                              bound = 0;
+    };
+    //! For each dataset and molecule, the increases of the last two sets of its parameters
+    std::map<iMolSelect, std::vector<std::array<HostCacheEntry, 2>>> hostCache_;
+    //! The number of molecules the processor computed and skipped
+    size_t                                         nHostComputed_ = 0, nHostSkipped_ = 0;
+    //! The molecules compared with the cache and those that differed, see ACT_HOST_SKIP_CHECK in finishHostDeviation
+    size_t                                         hostChecks_ = 0, hostDiffer_ = 0;
     //! Whether ForceComputer::gpuResidentWhyNot was written to the log
     bool                                           gpuWhyNotReported_ = false;
     //! For each dataset, whether its molecules have data of the targets of the charge properties, see needChargeProperties
@@ -182,6 +211,18 @@ private:
                          size_t      imol,
                          bool        needQProps);
 
+    /*! \brief Whether parameters of a molecule may have changed
+     * For the interaction types whose parameters are identified only those
+     * of the identifiers of its interactions matter, see
+     * StaticIndividualInfo::identifierVersion, for others any change.
+     * \param[in] actmol  The molecule
+     * \param[in] imol    Its index in the molecules of MolGen
+     * \param[in] itype   The interaction type
+     * \param[in] since   The parameter version that its topologies were filled with
+     * \return true if the topologies may have to be filled again
+     */
+    bool parametersChanged(const ACTMol *actmol, size_t imol, InteractionType itype, size_t since);
+
     /*! \brief Update the topology and the charges of a molecule for the parameters now
      * As in prepareDeviation.
      * \param[in]    msghandler Message Handler
@@ -196,20 +237,10 @@ private:
      *                          its parameter tables, see hostNeedsParameters.
      *                          The others then keep their version, such that
      *                          they are filled the next time all are.
+     * \return whether the parameters of its topologies were filled or its
+     *         charges were generated, see buildHostDependencies
      */
-    /*! \brief Whether parameters of a molecule may have changed
-     * For the interaction types whose parameters are identified only those
-     * of the identifiers of its interactions matter, see
-     * StaticIndividualInfo::identifierVersion, for others any change.
-     * \param[in] actmol  The molecule
-     * \param[in] imol    Its index in the molecules of MolGen
-     * \param[in] itype   The interaction type
-     * \param[in] since   The parameter version that its topologies were filled with
-     * \return true if the topologies may have to be filled again
-     */
-    bool parametersChanged(const ACTMol *actmol, size_t imol, InteractionType itype, size_t since);
-
-    void updateMolecule(MsgHandler                      *msghandler,
+    bool updateMolecule(MsgHandler                      *msghandler,
                         ACTMol                          *actmol,
                         size_t                           imol,
                         const std::set<InteractionType> &itUpdate,
@@ -233,6 +264,41 @@ private:
                            const std::set<InteractionType> &itUpdate,
                            bool                             needQProps);
 
+    /*! \brief Whether the processor can skip molecules whose parameters did not change
+     * Only the energies, the forces and the bounds of the charges are
+     * targets, which the processor computes, see finishDeviation, without
+     * shells, of which the relaxation may start from where it ended
+     * before, see ForceComputer::setKeepShells.
+     * \param[in] task       The task
+     * \param[in] gpuCharges Whether the GPU computes the charges and energies
+     * \return whether it can
+     */
+    bool hostSkipCandidate(CalcDev task, bool gpuCharges) const;
+
+    /*! \brief Find which molecules each optimized parameter changes, on the processor
+     * As buildDependencies, but from the parameters of the topologies of
+     * the molecules and their fragments and the charges of their
+     * particles, see hostSignature.
+     * \param[in] msghandler Message Handler
+     * \param[in] ims        The dataset
+     * \param[in] selected   The molecules the processor computes
+     * \param[in] itUpdate   The interaction types that are optimized
+     * \param[in] needQProps Whether the charge properties are needed
+     */
+    void buildHostDependencies(MsgHandler                      *msghandler,
+                               iMolSelect                       ims,
+                               const std::vector<ACTMol *>     &selected,
+                               const std::set<InteractionType> &itUpdate,
+                               bool                             needQProps);
+
+    /*! \brief A hash of everything of a molecule that its energies depend on
+     * The parameters of the interactions of its topology and those of its
+     * fragments, and the charges and widths of their particles.
+     * \param[in] actmol The molecule
+     * \return The hash
+     */
+    static uint64_t hostSignature(const ACTMol *actmol);
+
     //! \return the values of the optimized parameters in the force field now
     std::vector<double> parameterValues();
     //! The loss function
@@ -254,6 +320,9 @@ private:
                           bool        haveInductionCorrectionData);
 
 public:
+    //! \return The number of molecules the processor did not compute since their parameters did not change, see hostSkipCandidate
+    size_t hostSkipped() const { return nHostSkipped_; }
+
 
     /*! \brief Whether to compare ForceEnergyDevComputer::calcDeviationCompact with calcDeviation
      * For developers, with the environment variable ACT_GPU_DEVIATION_CHECK.
@@ -453,6 +522,8 @@ public:
         size_t                         replica = 0;
         //! Whether molecules whose parameters did not change are skipped, see prepareDeviation
         bool                           skipping = false;
+        //! Whether the processor skips molecules whose parameters did not change, see hostSkipCandidate
+        bool                           hostSkipping = false;
         //! For each molecule: whether it is computed, the values of the parameters
         //! it depends on, and the entry of molCache_ with its deviations if it is not computed
         std::vector<char>                active;
@@ -473,6 +544,13 @@ public:
      * \return Whether the GPU has it
      */
     bool setupChain(const DeviationTask &dt);
+
+    /*! \brief Add the deviations of the molecules, those that were skipped from the cache
+     * See prepareDeviation and hostSkipCandidate.
+     * \param[in] msghandler For messages
+     * \param[in] dt         The evaluation
+     */
+    void finishHostDeviation(MsgHandler *msghandler, DeviationTask *dt);
 
     /*! \brief The cache of a replica as the chain on the GPU has it, see GpuTrainingSystem::chainCache
      * \param[in]  replica The replica

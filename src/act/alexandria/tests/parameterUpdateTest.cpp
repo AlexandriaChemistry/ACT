@@ -55,7 +55,9 @@
 #include <cstdlib>
 #include <functional>
 #include <gtest/gtest.h>
+#include <limits>
 #include <map>
+#include <numeric>
 #include <random>
 #include <set>
 #include <string>
@@ -81,6 +83,7 @@
 #include "act/forcefield/parameterrecipes.h"
 #include "act/forcefield/potential.h"
 #include "act/forces/forcecomputer.h"
+#include "act/forces/forces_gpu.h"
 #include "act/gpu/gpu.h"
 #include "act/molprop/molprop.h"
 #include "act/molprop/molprop_xml.h"
@@ -270,6 +273,19 @@ bool resultChanged(const Evaluation &a, const Evaluation &b)
 {
     return std::abs(a.chi2 - b.chi2) > 1e-9*std::abs(b.chi2);
 }
+
+/*! \brief The processor computes all molecules while this exists
+ * It skips those whose parameters did not change, of which the topologies
+ * and charges then stay as they were, see
+ * ACMFitnessComputer::hostSkipCandidate. Tests of those turn it off.
+ */
+struct NoHostSkip
+{
+    NoHostSkip() { setenv("ACT_NO_HOST_SKIP", "1", 1); }
+    ~NoHostSkip() { unsetenv("ACT_NO_HOST_SKIP"); }
+    NoHostSkip(const NoHostSkip &)            = delete;
+    NoHostSkip &operator=(const NoHostSkip &) = delete;
+};
 
 /*! \brief Compare two evaluations
  * \param[in] a         One
@@ -652,8 +668,10 @@ void checkUpdates(gmx::test::TestFileManager *fileManager,
     GaTestHelper incremental(1, fit, uc.targets, baseFiles, makeForceComputer());
     ASSERT_TRUE(incremental.msghandler->ok());
     auto *sii = incremental.sii;
-    // The charges are only on the processor if it generates them
+    // The charges are only on the processor if it generates them, and
+    // the processor updates those of all molecules
     const bool charges = !gpu;
+    const NoHostSkip noSkip;
     auto values = parameterValues(sii);
     const auto before = evaluate(&incremental, values, {}, charges);
     EXPECT_GT(before.chi2, 0);
@@ -1106,6 +1124,8 @@ TEST_F(ParameterUpdateTest, RecipesGiveTopologyParameters)
         baseForceField(&fileManager_, uc.second, false, &fit, &baseFiles);
         auto fc = new ForceComputer();
         fc->setKeepShells(false);
+        // The topologies of all molecules are updated
+        const NoHostSkip noSkip;
         GaTestHelper     helper(1, fit, uc.second.targets, baseFiles, fc);
         auto            *sii    = helper.sii;
         auto             values = parameterValues(sii);
@@ -1592,6 +1612,100 @@ TEST_F(ParameterUpdateTest, ProcessorMatchesGpu)
     {
         SCOPED_TRACE(c.first);
         processorMatchesGpu(&fileManager_, c.first, c.second);
+    }
+}
+
+/*! \brief Skipping the molecules whose parameters did not change gives the same as computing all
+ * On the processor, see ACMFitnessComputer::hostSkipCandidate. Steps as
+ * in processorMatchesGpu: a random parameter changes, then the change is
+ * undone as in a rejected Monte Carlo step, for which the deviations kept
+ * of the parameters before are used.
+ * \param[in] fileManager For temporary files
+ * \param[in] uc          The force field and molecules
+ */
+void hostSkipMatches(gmx::test::TestFileManager *fileManager, const UpdateCase &uc)
+{
+    // The Coulomb interactions on the processor, not on the GPU if there
+    // is one, for which it depends on the molecules computed together
+    const size_t minimumWork = setGpuMinimumWork(std::numeric_limits<size_t>::max());
+    std::vector<std::string> fit;
+    GaTestFiles              baseFiles;
+    baseForceField(fileManager, uc, false, &fit, &baseFiles);
+    std::vector<GaTestHelper *> helpers;
+    for (int h = 0; h < 2; h++)
+    {
+        auto fc = new ForceComputer();
+        fc->setGpuResident(false);
+        helpers.push_back(new GaTestHelper(1, fit, uc.targets, baseFiles, fc));
+    }
+    auto               *sii    = helpers[0]->sii;
+    auto                values = parameterValues(sii);
+    std::vector<size_t> candidates(values.size());
+    std::iota(candidates.begin(), candidates.end(), 0);
+    std::mt19937        gen(1756);
+    std::set<int>       changed;
+    std::vector<double> beforeChange = values;
+    const size_t        nsteps       = 30;
+    for (size_t step = 0; step <= nsteps; step++)
+    {
+        SCOPED_TRACE(gmx::formatString("step %zu", step));
+        Evaluation all;
+        {
+            const NoHostSkip noSkip;
+            all = evaluate(helpers[0], values, changed, false);
+        }
+        const auto skipping = evaluate(helpers[1], values, changed, false);
+        compare(skipping, all, 0);
+        if (step % 2 == 1)
+        {
+            changed = { };
+            for (size_t k = 0; k < values.size(); k++)
+            {
+                if (values[k] != beforeChange[k])
+                {
+                    changed.insert(static_cast<int>(k));
+                }
+            }
+            values = beforeChange;
+        }
+        else
+        {
+            std::uniform_int_distribution<size_t> pick(0, candidates.size() - 1);
+            size_t k     = candidates[pick(gen)];
+            auto   p     = parameter(sii, k);
+            std::uniform_real_distribution<double> value(p->minimum(), p->maximum());
+            beforeChange = values;
+            values[k]    = value(gen);
+            changed      = { static_cast<int>(k) };
+        }
+    }
+    EXPECT_EQ(0U, helpers[0]->fitnessComputer->hostSkipped());
+    EXPECT_GT(helpers[1]->fitnessComputer->hostSkipped(), 0U) << "No molecule was skipped";
+    for (auto h : helpers)
+    {
+        delete h;
+    }
+    (void) setGpuMinimumWork(minimumWork);
+}
+
+// Test: The processor skips the molecules whose parameters did not change,
+// with the same results as when it computes all, for monomers with their
+// energies and forces as targets and for dimers with virtual sites and
+// several van der Waals potentials with their interaction energies
+TEST_F(ParameterUpdateTest, HostSkipMatchesAll)
+{
+    auto cases = updateCases();
+    {
+        SCOPED_TRACE("alcohols with forces");
+        auto uc    = cases["alcohols"];
+        uc.targets = { eRMS::EPOT, eRMS::Force2 };
+        hostSkipMatches(&fileManager_, uc);
+    }
+    for (const std::string label : { "hf-lj14-7-vsites", "hf-TT2b", "hf-rules3-LJ12_6" })
+    {
+        SCOPED_TRACE(label);
+        ASSERT_TRUE(cases.find(label) != cases.end()) << label;
+        hostSkipMatches(&fileManager_, cases[label]);
     }
 }
 

@@ -882,13 +882,52 @@ void ForceEnergyDevComputer::calcDeviation(MsgHandler                     *msgha
                                            const ForceField               *forcefield,
                                            LossFunction                    lossFunction)
 {
+    const auto task = energyTask(*targets);
+    if (!task.compute)
+    {
+        return;
+    }
+    // Compute all energies at once, and the forces if needed, unless
+    // the caller did, see energyTask
+    if (computeEnergies_)
+    {
+        forceComputer->computeRelaxedEnergies(msghandler, forcefield, actmols, true,
+                                              separateInductionCorrection_, task.forces);
+    }
+    std::vector<TargetIncrease> increases;
+    for(auto actmol : actmols)
+    {
+        increases.clear();
+        moleculeIncreases(msghandler, actmol, *targets, lossFunction, &increases);
+        addIncreases(increases, targets);
+    }
+}
+
+void ForceEnergyDevComputer::addIncreases(const std::vector<TargetIncrease> &increases,
+                                          std::map<eRMS, FittingTarget>     *targets)
+{
+    auto last = targets->end();
+    for (const auto &inc : increases)
+    {
+        if (last == targets->end() || last->first != inc.rms)
+        {
+            last = targets->find(inc.rms);
+        }
+        last->second.increase(inc.weight, inc.loss);
+    }
+}
+
+void ForceEnergyDevComputer::moleculeIncreases(MsgHandler                          *msghandler,
+                                               ACTMol                              *actmol,
+                                               const std::map<eRMS, FittingTarget> &targets,
+                                               LossFunction                         lossFunction,
+                                               std::vector<TargetIncrease>         *increases)
+{
     // Check what we need to do first!
-    auto ermse    = eRMS::EPOT;
-    const auto te       = targets->find(ermse);
-    bool doEpot   = (te != targets->end() && te->second.weight() > 0);
-    const auto tf       = targets->find(eRMS::Force2);
-    bool doForce2 = (tf != targets->end() && tf->second.weight() > 0);
-    bool doInter  = false;
+    const auto te       = targets.find(eRMS::EPOT);
+    bool       doEpot   = (te != targets.end() && te->second.weight() > 0);
+    const auto tf       = targets.find(eRMS::Force2);
+    bool       doForce2 = (tf != targets.end() && tf->second.weight() > 0);
     typedef struct {
         eRMS            rms;
         InteractionType itype;
@@ -908,91 +947,79 @@ void ForceEnergyDevComputer::calcDeviation(MsgHandler                     *msgha
     };
     // Remove the terms without a target or with zero weight
     rmsE.erase(std::remove_if(rmsE.begin(), rmsE.end(),
-                              [targets](const rmsInter &r)
+                              [&targets](const rmsInter &r)
                               {
-                                  const auto ttt = targets->find(r.rms);
-                                  return ttt == targets->end() || ttt->second.weight() <= 0;
+                                  const auto ttt = targets.find(r.rms);
+                                  return ttt == targets.end() || ttt->second.weight() <= 0;
                               }), rmsE.end());
-    doInter = !rmsE.empty();
+    bool doInter = !rmsE.empty();
     // Whether to treat the induction correction separately is set by the
     // caller, see ACMFitnessComputer::fillDevComputers.
     bool sepInductionTerms = separateInductionCorrection_;
-    if (doForce2 || doEpot || doInter)
+    if (doForce2)
     {
-        // Compute all energies at once, and the forces if needed, unless
-        // the caller did, see energyTask
-        if (computeEnergies_)
+        // Forces can be from dimers or monomers
+        double weight = 0, loss = 0;
+        const std::vector<ActAtom> *atoms = nullptr;
+        const auto *cdata = forceConformations(actmol, &atoms);
+        calc_force_loss(msghandler, actmol->getMolname(), *atoms, cdata, lossFunction, &weight, &loss);
+        increases->push_back({ eRMS::Force2, weight, loss });
+    }
+    if (doInter)
+    {
+        // Store weights and losses per interaction term
+        for (auto iter = rmsE.begin(); iter < rmsE.end(); ++iter)
         {
-            forceComputer->computeRelaxedEnergies(msghandler, forcefield, actmols, true, sepInductionTerms, doForce2);
+            iter->weight = 0;
+            iter->loss   = 0;
         }
-        for(auto actmol : actmols)
+        double     beta   = computeBeta(eRMS::Interaction);
+        // The ACT energies are taken from the conformation data,
+        // the QM energies and weights from the reference data.
+        auto      *cdata  = actmol->conformationData(2);
+        auto      &ener   = cdata->energies;
+        std::vector<InteractionType> itypes;
+        for (const auto &r : rmsE)
         {
-            if (doForce2)
+            itypes.push_back(r.itype);
+        }
+        const auto &ref   = interactionReference(cdata, itypes, beta, sepInductionTerms);
+        size_t      nconf = std::min(cdata->confs.size(), ener.nconf());
+        for (size_t j = 0; j < rmsE.size(); j++)
+        {
+            auto &rms  = rmsE[j];
+            const auto eact = ener.find(rms.itype);
+            if (eact.have)
             {
-                // Forces can be from dimers or monomers
-                double weight = 0, loss = 0;
-                const std::vector<ActAtom> *atoms = nullptr;
-                const auto *cdata = forceConformations(actmol, &atoms);
-                calc_force_loss(msghandler, actmol->getMolname(), *atoms, cdata, lossFunction, &weight, &loss);
-                tf->second.increase(weight, loss);
+                addLosses(lossFunction, nconf, ref.weight.data(), ref.energy[j].data(),
+                          ref.have[j].data(), eact.act, eact.have,
+                          &rms.weight, &rms.loss);
             }
-            if (doInter)
+        }
+        // Collect losses, maybe they need to be per dimer conf to allow SIMD above
+        for (auto iter = rmsE.begin(); iter != rmsE.end(); ++iter)
+        {
+            increases->push_back({ iter->rms, iter->weight, iter->loss });
+        }
+    }
+    if (doEpot)
+    {
+        double     beta   = computeBeta(eRMS::EPOT);
+        auto      *cdata  = actmol->conformationData(0);
+        auto      &ener   = cdata->energies;
+        const auto epot   = ener.find(InteractionType::EPOT);
+        const auto &ref   = epotReference(cdata, beta);
+        const auto &eqm   = ref.energy[0];
+        const auto &have  = ref.have[0];
+        const auto &w     = ref.weight;
+        size_t      nconf = std::min(cdata->confs.size(), ener.nconf());
+        for(size_t i = 0; i < nconf; i++)
+        {
+            // std::isfinite checks for both Inf and NaN values.
+            if (have[i] && epot.has(i) && std::isfinite(epot.act[i]))
             {
-                // Store weights and losses per interaction term
-                for (auto iter = rmsE.begin(); iter < rmsE.end(); ++iter)
-                {
-                    iter->weight = 0;
-                    iter->loss   = 0;
-                }
-                double     beta   = computeBeta(eRMS::Interaction);
-                // The ACT energies are taken from the conformation data,
-                // the QM energies and weights from the reference data.
-                auto      *cdata  = actmol->conformationData(2);
-                auto      &ener   = cdata->energies;
-                std::vector<InteractionType> itypes;
-                for (const auto &r : rmsE)
-                {
-                    itypes.push_back(r.itype);
-                }
-                const auto &ref   = interactionReference(cdata, itypes, beta, sepInductionTerms);
-                size_t      nconf = std::min(cdata->confs.size(), ener.nconf());
-                for (size_t j = 0; j < rmsE.size(); j++)
-                {
-                    auto &rms  = rmsE[j];
-                    const auto eact = ener.find(rms.itype);
-                    if (eact.have)
-                    {
-                        addLosses(lossFunction, nconf, ref.weight.data(), ref.energy[j].data(),
-                                  ref.have[j].data(), eact.act, eact.have,
-                                  &rms.weight, &rms.loss);
-                    }
-                }
-                // Collect losses, maybe they need to be per dimer conf to allow SIMD above
-                for (auto iter = rmsE.begin(); iter != rmsE.end(); ++iter)
-                {
-                    targets->find(iter->rms)->second.increase(iter->weight, iter->loss);
-                }    
-            }
-            if (doEpot)
-            {
-                double     beta   = computeBeta(eRMS::EPOT);
-                auto      *cdata  = actmol->conformationData(0);
-                auto      &ener   = cdata->energies;
-                const auto epot   = ener.find(InteractionType::EPOT);
-                const auto &ref   = epotReference(cdata, beta);
-                const auto &eqm   = ref.energy[0];
-                const auto &have  = ref.have[0];
-                const auto &w     = ref.weight;
-                size_t      nconf = std::min(cdata->confs.size(), ener.nconf());
-                for(size_t i = 0; i < nconf; i++)
-                {
-                    // std::isfinite checks for both Inf and NaN values.
-                    if (have[i] && epot.has(i) && std::isfinite(epot.act[i]))
-                    {
-                        double myloss = w[i] * loss(lossFunction, 1, eqm[i]-epot.act[i]);
-                        te->second.increase(w[i], myloss);
-                    }
-                }
+                double myloss = w[i] * loss(lossFunction, 1, eqm[i]-epot.act[i]);
+                increases->push_back({ eRMS::EPOT, w[i], myloss });
             }
         }
     }

@@ -470,6 +470,40 @@ public:
      */
     void setComputeEnergies(bool compute) { computeEnergies_ = compute; }
 
+    //! An increase of a fitting target, see FittingTarget::increase
+    struct TargetIncrease
+    {
+        //! The target
+        eRMS   rms;
+        //! The weight
+        double weight;
+        //! The loss
+        double loss;
+    };
+
+    /*! \brief The increases of the targets by one molecule, from its energies and forces
+     * As calcDeviation does for each molecule, in the same order, such that
+     * adding them with addIncreases gives the same targets. The energies
+     * and forces must have been computed.
+     * \param[in]  msghandler   For messages
+     * \param[in]  actmol       The molecule
+     * \param[in]  targets      The fitting targets, only their weights are used
+     * \param[in]  lossFunction The loss function
+     * \param[out] increases    The increases are appended to this
+     */
+    void moleculeIncreases(MsgHandler                          *msghandler,
+                           ACTMol                              *actmol,
+                           const std::map<eRMS, FittingTarget> &targets,
+                           LossFunction                         lossFunction,
+                           std::vector<TargetIncrease>         *increases);
+
+    /*! \brief Add increases to the targets, in their order
+     * \param[in]    increases The increases, see moleculeIncreases
+     * \param[inout] targets   The fitting targets
+     */
+    static void addIncreases(const std::vector<TargetIncrease> &increases,
+                             std::map<eRMS, FittingTarget>     *targets);
+
     /*! \brief Create a new ForceEnergyDevComputer
      * \param[in] boltzmannTemperature Map from the different eRMS terms to a number
      *                                 indicating whether (>0) or not (0) Boltzmann weighting
