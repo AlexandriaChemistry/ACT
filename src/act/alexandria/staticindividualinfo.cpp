@@ -192,6 +192,7 @@ void StaticIndividualInfo::updateForceField(MsgHandler                *msghandle
     {
         types.insert(InteractionType::POLARIZATION);
     }
+    makeIdentifierIndex();
     for(int n : mychanged)
     {
         if (!optIndex_[n].particleType().empty())
@@ -199,6 +200,10 @@ void StaticIndividualInfo::updateForceField(MsgHandler                *msghandle
             all = true;
         }
         types.insert(optIndex_[n].iType());
+        if (optIdentifier_[n] >= 0)
+        {
+            identifierUpdate_[optIdentifier_[n]] = nUpdate_;
+        }
     }
     // Interaction types that the charges do not depend on, unless shells
     // are relaxed in the field of all interactions.
@@ -228,6 +233,45 @@ void StaticIndividualInfo::updateForceField(MsgHandler                *msghandle
     {
         optIndex_[n].forceFieldParameter()->setUpdated(false);
     }
+}
+
+bool StaticIndividualInfo::identifiedParameters(InteractionType itype)
+{
+    // Not the non-bonded types and the polarization, of which parameters
+    // are generated, nor the virtual sites, of which the positions change
+    static const std::set<InteractionType> identified = {
+        InteractionType::BONDS, InteractionType::ANGLES, InteractionType::LINEAR_ANGLES,
+        InteractionType::PROPER_DIHEDRALS, InteractionType::IMPROPER_DIHEDRALS
+    };
+    return identified.count(itype) > 0;
+}
+
+void StaticIndividualInfo::makeIdentifierIndex()
+{
+    if (optIdentifier_.size() == optIndex_.size())
+    {
+        return;
+    }
+    identifierIndex_.clear();
+    optIdentifier_.assign(optIndex_.size(), -1);
+    for(size_t n = 0; n < optIndex_.size(); n++)
+    {
+        const auto &oi = optIndex_[n];
+        if (oi.particleType().empty() && identifiedParameters(oi.iType()))
+        {
+            const auto key   = std::make_pair(oi.iType(), oi.id());
+            const int  index = static_cast<int>(identifierIndex_.size());
+            optIdentifier_[n] = identifierIndex_.insert({ key, index }).first->second;
+        }
+    }
+    identifierUpdate_.assign(identifierIndex_.size(), 0);
+}
+
+int StaticIndividualInfo::identifierIndex(InteractionType itype, const Identifier &id)
+{
+    makeIdentifierIndex();
+    const auto ii = identifierIndex_.find(std::make_pair(itype, id));
+    return identifierIndex_.end() == ii ? -1 : ii->second;
 }
 
 void StaticIndividualInfo::saveState(bool updateCheckSum)

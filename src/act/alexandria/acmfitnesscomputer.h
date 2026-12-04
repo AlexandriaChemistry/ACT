@@ -94,6 +94,12 @@ private:
      * StaticIndividualInfo::parameterVersion.
      */
     std::vector<std::map<InteractionType, size_t>> filledVersion_;
+    /*! For each molecule and interaction type whose parameters are
+     * identified, see StaticIndividualInfo::identifiedParameters, the
+     * indices of the trained identifiers of its interactions, made when
+     * needed, see parametersChanged
+     */
+    std::vector<std::map<InteractionType, std::vector<int>>> molIdentifiers_;
     //! For each molecule, the parameter version that its charges were generated with
     std::vector<size_t>                            chargeVersion_;
     //! The parameter version for which only the fixed charges were set, as the GPU generates the others
@@ -191,6 +197,18 @@ private:
      *                          The others then keep their version, such that
      *                          they are filled the next time all are.
      */
+    /*! \brief Whether parameters of a molecule may have changed
+     * For the interaction types whose parameters are identified only those
+     * of the identifiers of its interactions matter, see
+     * StaticIndividualInfo::identifierVersion, for others any change.
+     * \param[in] actmol  The molecule
+     * \param[in] imol    Its index in the molecules of MolGen
+     * \param[in] itype   The interaction type
+     * \param[in] since   The parameter version that its topologies were filled with
+     * \return true if the topologies may have to be filled again
+     */
+    bool parametersChanged(const ACTMol *actmol, size_t imol, InteractionType itype, size_t since);
+
     void updateMolecule(MsgHandler                      *msghandler,
                         ACTMol                          *actmol,
                         size_t                           imol,
