@@ -275,8 +275,10 @@ bool resultChanged(const Evaluation &a, const Evaluation &b)
  * \param[in] a         One
  * \param[in] b         The other
  * \param[in] tolerance Relative tolerance
+ * \param[in] looser    Relative tolerances of targets that need another one
  */
-void compare(const Evaluation &a, const Evaluation &b, double tolerance)
+void compare(const Evaluation &a, const Evaluation &b, double tolerance,
+             const std::map<eRMS, double> &looser = {})
 {
     EXPECT_NEAR(a.chi2, b.chi2, tolerance*std::abs(b.chi2)) << "objective function";
     ASSERT_EQ(a.targets.size(), b.targets.size());
@@ -284,7 +286,9 @@ void compare(const Evaluation &a, const Evaluation &b, double tolerance)
     {
         const auto at = a.targets.find(t.first);
         ASSERT_TRUE(at != a.targets.end());
-        EXPECT_NEAR(at->second, t.second, tolerance*std::abs(t.second))
+        const auto   lt  = looser.find(t.first);
+        const double tol = lt == looser.end() ? tolerance : lt->second;
+        EXPECT_NEAR(at->second, t.second, tol*std::abs(t.second))
             << "target " << rmsName(t.first);
     }
     ASSERT_EQ(a.charges.size(), b.charges.size());
@@ -1524,8 +1528,13 @@ void processorMatchesGpu(gmx::test::TestFileManager *fileManager, const std::str
         const auto onProcessor = evaluate(helpers[0], values, changed, false);
         const auto onGpu       = evaluate(helpers[1], values, changed, false);
         // The relaxation of the shells stops at a force tolerance, at which
-        // the processor and the GPU differ a little
-        compare(onGpu, onProcessor, 1e-4);
+        // the processor and the GPU differ a little. The induction is the
+        // difference of large electrostatic energies, in which single
+        // precision alone gives relative differences up to 1e-4 with
+        // respect to double precision, also with relaxed shells that
+        // converged to a much smaller force (water and ions with VSITE3FAD
+        // sites, issue 1758). The processor and the GPU round differently.
+        compare(onGpu, onProcessor, 1e-4, { { eRMS::Induction, 3e-4 } });
         if (step > 0 && onProcessor.chi2 != previous)
         {
             ndiffer += 1;
