@@ -385,6 +385,23 @@ public:
         }
     }
 
+    /*! \brief Add forces kept in the same layout to those of the computed slots
+     * \param[in] src The forces, with the same stride and order
+     */
+    void addForces(const std::vector<T> &src)
+    {
+        GMX_RELEASE_ASSERT(src.size() == f.size(), "Forces kept with another layout");
+        for(size_t row = 0; row < DIM*natom; row++)
+        {
+            const T *gmx_restrict s = src.data() + row*stride;
+            T       *gmx_restrict d = f.data() + row*stride;
+            for(size_t c = 0; c < nslot; c++)
+            {
+                d[c] += s[c];
+            }
+        }
+    }
+
 private:
     template <typename U> friend class ConformationArrays;
     //! The slot of each conformation, empty if slot c holds conformation c
@@ -635,6 +652,49 @@ struct CachedEnergies
     size_t              confStride        = 0;
     //! Distance between the energy terms of a conformation
     size_t              termStride        = 0;
+    /*! Whether the forces of this interaction type are kept as well, in
+     * forces or forcesDouble, see ConformationArrays::addForces. Only for
+     * all conformations in the arrays, in the order of the conformations.
+     */
+    bool                forcesValid       = false;
+    //! The forces of this interaction type in the layout of ConformationArrays<real>
+    std::vector<real>   forces;
+    //! The same for ConformationArrays<double>, in a single precision build
+    std::vector<double> forcesDouble;
+    //! The number of particles of the forces
+    size_t              forceNatom        = 0;
+    //! The stride of the forces
+    size_t              forceStride       = 0;
+    //! The number of computed slots of the forces
+    size_t              forceNslot        = 0;
+
+    /*! \brief The forces in the layout of ConformationArrays<T>
+     * \tparam T The floating point type of the arrays
+     * \return forces or forcesDouble
+     */
+    template <typename T>
+    std::vector<T> &forcesOf()
+    {
+        if constexpr (std::is_same_v<T, real>)
+        {
+            return forces;
+        }
+        else
+        {
+            return forcesDouble;
+        }
+    }
+
+    /*! \brief Whether the forces kept fit arrays
+     * \param[in] ca The arrays
+     * \return true if forces are kept in their layout
+     */
+    template <typename T>
+    bool forcesFit(const ConformationArrays<T> &ca)
+    {
+        return (forcesValid && forceNatom == ca.natom && forceStride == ca.stride &&
+                forceNslot == ca.nslot && forcesOf<T>().size() == ca.f.size());
+    }
     /*! For Coulomb, the energy of each term of each interaction in each
      * slot of the arrays for charges of one, see coulombKernelsExplicitSimd.
      * The energies for other charges follow from it for the interactions

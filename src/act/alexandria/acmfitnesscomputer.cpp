@@ -576,6 +576,12 @@ void ACMFitnessComputer::updateMolecule(MsgHandler                      *msghand
             const auto fv = filled.find(itype);
             if (filled.end() == fv || fv->second != sii_->parameterVersion(itype))
             {
+                if (filled.end() != fv && !parametersChanged(actmol, imol, itype, fv->second))
+                {
+                    // None of the parameters of this molecule changed
+                    fv->second = sii_->parameterVersion(itype);
+                    continue;
+                }
                 itFill.insert(itype);
             }
         }
@@ -622,6 +628,51 @@ void ACMFitnessComputer::updateMolecule(MsgHandler                      *msghand
             makeHostCharges(msghandler, actmol, imol, needQProps);
         }
     }
+}
+
+bool ACMFitnessComputer::parametersChanged(const ACTMol    *actmol,
+                                           size_t           imol,
+                                           InteractionType  itype,
+                                           size_t           since)
+{
+    if (!StaticIndividualInfo::identifiedParameters(itype) ||
+        sii_->allParameterVersion() > since)
+    {
+        return true;
+    }
+    if (molIdentifiers_.size() <= imol)
+    {
+        molIdentifiers_.resize(imol + 1);
+    }
+    auto &known = molIdentifiers_[imol];
+    auto  ids   = known.find(itype);
+    if (known.end() == ids)
+    {
+        // The trained identifiers of the interactions of the molecule and its fragments
+        std::set<int> indices;
+        const auto add = [this, itype, &indices](const Topology &top)
+        {
+            if (top.hasEntry(itype))
+            {
+                for (const auto &entry : top.entry(itype))
+                {
+                    int index = sii_->identifierIndex(itype, entry->id());
+                    if (index >= 0)
+                    {
+                        indices.insert(index);
+                    }
+                }
+            }
+        };
+        add(*actmol->topology());
+        for (const auto &ft : actmol->fragmentHandler()->topologies())
+        {
+            add(ft);
+        }
+        ids = known.insert({ itype, std::vector<int>(indices.begin(), indices.end()) }).first;
+    }
+    return std::any_of(ids->second.begin(), ids->second.end(),
+                       [this, since](int index) { return sii_->identifierVersion(index) > since; });
 }
 
 void ACMFitnessComputer::makeHostCharges(MsgHandler *msghandler,

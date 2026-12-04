@@ -83,6 +83,18 @@ private:
     size_t                                               allUpdate_        = 0;
     //! Last update that may have changed the charges
     size_t                                               chargeUpdate_     = 0;
+    /*! The index of each interaction type and identifier of the trained
+     * parameters of interaction types whose parameters are identified,
+     * see identifiedParameters
+     */
+    std::map<std::pair<InteractionType, Identifier>, int> identifierIndex_;
+    //! For each element of optIndex_ the index of its identifier, -1 if none
+    std::vector<int>                                     optIdentifier_;
+    //! Last update of the parameters of each identifier
+    std::vector<size_t>                                  identifierUpdate_;
+
+    //! Make identifierIndex_ and optIdentifier_ for optIndex_ if needed
+    void makeIdentifierIndex();
     //! Base targets_ from which to make copies
     std::map<iMolSelect, std::map<eRMS, FittingTarget>>  targets_;
     //! Default parameter values as specified by input file
@@ -207,6 +219,37 @@ public:
      * parameters that the charges depend on.
      */
     size_t chargeParameterVersion() const { return chargeUpdate_; }
+
+    /*! \brief Whether the parameters of an interaction in a topology are
+     * those of the force field with the same identifier only
+     * Then the interaction only changes when that parameter changes, or
+     * when all may have changed, see identifierVersion. Those of other
+     * interaction types are also generated from others, see
+     * generateDependentParameter.
+     * \param[in] itype The interaction type
+     * \return true for the bonded interaction types
+     */
+    static bool identifiedParameters(InteractionType itype);
+
+    /*! \brief The index of the trained parameters of an identifier
+     * \param[in] itype The interaction type, see identifiedParameters
+     * \param[in] id    The identifier
+     * \return the index for identifierVersion, -1 if no parameter of it is trained
+     */
+    int identifierIndex(InteractionType itype, const Identifier &id);
+
+    /*! \brief Version of the parameters of an identifier
+     * \param[in] index The index, see identifierIndex
+     * \return A number that changes when updateForceField may have changed
+     *         the parameters of the identifier, comparable with parameterVersion
+     */
+    size_t identifierVersion(int index) const
+    {
+        return std::max(allUpdate_, identifierUpdate_[index]);
+    }
+
+    //! \return the last update that may have changed the parameters of all interaction types
+    size_t allParameterVersion() const { return allUpdate_; }
     
     /*! \brief Save the current state of the Force Field to the output file
      * \param[in] updateCheckSum If true, the checksum is updated, typically

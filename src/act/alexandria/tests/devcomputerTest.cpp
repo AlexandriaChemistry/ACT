@@ -1240,12 +1240,14 @@ static std::vector<double> allEnergies(std::vector<ACTMol> *mols)
  * \param[in]    pd            The force field
  * \param[inout] mols          The molecules
  * \param[in]    fresh         Whether to forget the energies of earlier calls first
- * \return the energies, see allEnergies
+ * \param[in]    forces        Whether to compute the forces too, which follow the energies
+ * \return the energies, see allEnergies, and the forces of the conformations
  */
 static std::vector<double> computeAll(const ForceComputer *forceComputer,
                                       const ForceField    *pd,
                                       std::vector<ACTMol> *mols,
-                                      bool                 fresh)
+                                      bool                 fresh,
+                                      bool                 forces = false)
 {
     if (fresh)
     {
@@ -1258,9 +1260,27 @@ static std::vector<double> computeAll(const ForceComputer *forceComputer,
         }
     }
     MsgHandler msghandler;
-    forceComputer->computeRelaxedEnergies(&msghandler, pd, pointers(mols), true, false, false);
+    forceComputer->computeRelaxedEnergies(&msghandler, pd, pointers(mols), true, false, forces);
     EXPECT_TRUE(msghandler.ok());
-    return allEnergies(mols);
+    auto e = allEnergies(mols);
+    if (forces)
+    {
+        for(auto &mol : *mols)
+        {
+            for(size_t what = 0; what < 3; what++)
+            {
+                const auto &ra = mol.conformationData(what)->arrays;
+                for(size_t row = 0; row < DIM*ra.natom; row++)
+                {
+                    for(size_t c = 0; c < ra.nconf; c++)
+                    {
+                        e.push_back(ra.f[row*ra.stride + ra.slot(c)]);
+                    }
+                }
+            }
+        }
+    }
+    return e;
 }
 
 /*! \brief Fill the parameters of the topologies of the molecules
@@ -1752,11 +1772,14 @@ protected:
      * \param[in] mpFile    The molecules, the monomer file if empty
      * \param[in] molecules The molecules to use, all if empty
      * \param[in] vsite     Whether to change a virtual site parameter too
+     * \param[in] forces    Whether the forces are computed and compared as well,
+     *                      which are kept with the energies, see CachedEnergies
      */
     void testEnergiesUsedAgain(const std::string             &ffName,
                                const std::string             &mpFile,
                                const std::set<std::string>   &molecules,
-                               bool                           vsite)
+                               bool                           vsite,
+                               bool                           forces = false)
     {
         const ForceComputer forceComputer;
         MsgHandler    msghandler;
@@ -1767,17 +1790,17 @@ protected:
         ASSERT_FALSE(mols.empty());
         auto &timings = Timings::instance();
         auto  reused  = timings.index("Energies used again");
-        const auto e0      = computeAll(&forceComputer, &pd, &mols, false);
+        const auto e0      = computeAll(&forceComputer, &pd, &mols, false, forces);
         // Nothing changed, all energies are used again
         double ncalls = timings.calls()[reused];
-        EXPECT_EQ(e0, computeAll(&forceComputer, &pd, &mols, false));
+        EXPECT_EQ(e0, computeAll(&forceComputer, &pd, &mols, false, forces));
         EXPECT_LT(ncalls, timings.calls()[reused]);
         // Van der Waals parameters
         changeParameters(&pd, InteractionType::VDW, 1.1, true);
         fillAll(&pd, &mols);
-        const auto e1 = computeAll(&forceComputer, &pd, &mols, false);
+        const auto e1 = computeAll(&forceComputer, &pd, &mols, false, forces);
         EXPECT_NE(e0, e1);
-        EXPECT_EQ(e1, computeAll(&forceComputer, &pd, &mols, true));
+        EXPECT_EQ(e1, computeAll(&forceComputer, &pd, &mols, true, forces));
         // Charges, virtual sites get a charge such that their position matters
         const auto newCharge = [](ActAtom *atom)
         {
@@ -1797,17 +1820,17 @@ protected:
                 }
             }
         }
-        const auto e2 = computeAll(&forceComputer, &pd, &mols, false);
+        const auto e2 = computeAll(&forceComputer, &pd, &mols, false, forces);
         EXPECT_NE(e1, e2);
-        EXPECT_EQ(e2, computeAll(&forceComputer, &pd, &mols, true));
+        EXPECT_EQ(e2, computeAll(&forceComputer, &pd, &mols, true, forces));
         if (vsite)
         {
             // Virtual sites move, and with them the coordinates
             changeParameters(&pd, InteractionType::VSITE3FD, 1.2, false);
             fillAll(&pd, &mols);
-            const auto e3 = computeAll(&forceComputer, &pd, &mols, false);
+            const auto e3 = computeAll(&forceComputer, &pd, &mols, false, forces);
             EXPECT_NE(e2, e3);
-            EXPECT_EQ(e3, computeAll(&forceComputer, &pd, &mols, true));
+            EXPECT_EQ(e3, computeAll(&forceComputer, &pd, &mols, true, forces));
         }
     }
 
@@ -3481,6 +3504,21 @@ TEST_F(PropertyDevComputerTest, EnergiesUsedAgainVsite)
 {
     testEnergiesUsedAgain("ACS-v3fds", fileManager().getInputFilePath("molprop/water-butanol.xml"),
                           { "water#1-butanol" }, true);
+}
+
+// Test: Energies and forces used again are the same as computed from scratch,
+// to the last bit, since the forces of each interaction type are added
+// whether they are kept or not
+TEST_F(PropertyDevComputerTest, ForcesUsedAgain)
+{
+    testEnergiesUsedAgain("ACS-g2", "", {}, false, true);
+}
+
+// Test: The same with a dimer with a virtual site, whose forces are spread
+TEST_F(PropertyDevComputerTest, ForcesUsedAgainVsite)
+{
+    testEnergiesUsedAgain("ACS-v3fds", fileManager().getInputFilePath("molprop/water-butanol.xml"),
+                          { "water#1-butanol" }, true, true);
 }
 
 // Test: Without a BOUNDS target nothing is computed
