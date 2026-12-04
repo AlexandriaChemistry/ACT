@@ -809,6 +809,55 @@ TEST_F(SecondVirialFlexibleTest, QuantumArgonDerivative)
     EXPECT_NEAR(error, rows[0][2], 1e-3*error);
 }
 
+TEST_F(SecondVirialFlexibleTest, QuantumWaterDerivative)
+{
+    // For flexible water the intramolecular forces of the dimer and of the
+    // monomers cancel in the derivative. The integral of the derivatives
+    // from 550 to 650 K, with Simpson's rule, should be the change of the
+    // second virial, within their standard errors. With more sampling,
+    // 131072 orientations and 48000 structures of each compound, the
+    // derivatives are 1.906, 1.196 and 0.817 cm^3/(mol K) with standard
+    // errors of 0.02, and the change of the second virial 124.0 +/- 2.7
+    // cm^3/mol, the integral 125.1.
+    auto o = options("water-beads-d", "SPCE.xml", 16384);
+    o.rerun.setTemperatures(550, 650, 50);
+    o.rerun.gendimers()->setDistances(0.2, 1.5, 66);
+    o.rerun.gendimers()->finishSettings();
+    o.rerun.setRingPolymers(8, 2000, 0.00025, 0.05, 2000, 50);
+    o.rerun.setDerivatives(true);
+    const auto res = run(o);
+    double       b2[3], b2err[3], db2[3], db2err[3];
+    const double reference[3] = { 1.906, 1.196, 0.817 };
+    int    i = 0;
+    for(const auto &T : { "T = 550 K", "T = 600 K", "T = 650 K" })
+    {
+        ASSERT_TRUE(res.contains(T) && res[T].contains("dB2/dT"));
+        b2[i]     = jsonNumber(res[T]["B2(Total)"]);
+        b2err[i]  = jsonNumber(res[T]["Standard error"]);
+        db2[i]    = jsonNumber(res[T]["dB2/dT"]);
+        db2err[i] = jsonNumber(res[T]["Standard error of dB2/dT"]);
+        EXPECT_GT(db2err[i], 0) << T;
+        EXPECT_LT(db2err[i], 0.3) << T;
+        // The structures depend on the random numbers of the standard
+        // library, the standard errors here are about 0.05 to 0.15
+        EXPECT_NEAR(reference[i], db2[i], 4*db2err[i] + 0.02) << T;
+        i++;
+    }
+    // B2 increases with the temperature, less and less
+    EXPECT_GT(db2[0], db2[1]);
+    EXPECT_GT(db2[1], db2[2]);
+    EXPECT_GT(db2[2], 0);
+    double h        = 100.0/6;
+    double integral = h*(db2[0] + 4*db2[1] + db2[2]);
+    double change   = b2[2] - b2[0];
+    double error    = std::sqrt(gmx::square(b2err[0]) + gmx::square(b2err[2]) +
+                                gmx::square(h)*(gmx::square(db2err[0]) + 16*gmx::square(db2err[1]) +
+                                                gmx::square(db2err[2])));
+    // Four standard errors, about 12 cm^3/mol
+    EXPECT_NEAR(change, integral, 4*error);
+    EXPECT_NEAR(124.0, integral, 4*error + 3);
+}
+
 TEST_F(SecondVirialFlexibleTest, PotentialOfMeanForceArgon)
 {
     // For two atoms the classical potential of mean force along their
