@@ -438,6 +438,19 @@ Several algorithms can be used to sample orientations (*-randalg*).
 
 The result is plotted in :numref:`fig-b2`.
 
+.. index::
+   single: second virial coefficient; temperature derivatives
+
+With the option *-dbdt* the first and second derivatives of :math:`B_2(T)` with respect to the temperature are computed as well, from the same dimers, by differentiating the integrands analytically. With :math:`\partial e^{-\beta u_{12}}/\partial\beta = -u_{12}e^{-\beta u_{12}}`, the classical part gives
+
+.. math:: \frac{\partial B_2^{cl}}{\partial\beta} = -2\pi\int_0^{\infty} r^2 \left< -u_{12}\,e^{-\beta u_{12}} \right> dr, \qquad \frac{\partial^2 B_2^{cl}}{\partial\beta^2} = -2\pi\int_0^{\infty} r^2 \left< u_{12}^2\,e^{-\beta u_{12}} \right> dr
+
+and the quantum corrections, which are :math:`\beta^3` times an integral with the weight :math:`e^{-\beta u_{12}}`, are differentiated in the same way. The derivatives with respect to the temperature follow from
+
+.. math:: \frac{dB_2}{dT} = -\frac{\beta}{T}\frac{\partial B_2}{\partial\beta}, \qquad \frac{d^2B_2}{dT^2} = \frac{\beta^2}{T^2}\frac{\partial^2 B_2}{\partial\beta^2} + \frac{2\beta}{T^2}\frac{\partial B_2}{\partial\beta}.
+
+The derivatives of all components are printed in the log file and stored in the json output, and the file given with *-db2* gets the temperature in the first column, followed by :math:`dB_2/dT` (cm\ :sup:`3`/(mol K)) and :math:`d^2B_2/dT^2` (cm\ :sup:`3`/(mol K\ :sup:`2`)) of the total and, unless *-totalOnly* is given, of the classical, force and two torque components. The derivatives are needed for, for instance, the Joule-Thomson coefficient and the second acoustic virial coefficient. The option is not available for path integral calculations (*-nbeads*).
+
 .. _Quasi-Random: https://en.wikipedia.org/wiki/Sobol_sequence
 
 .. _sec-b2-flexible:

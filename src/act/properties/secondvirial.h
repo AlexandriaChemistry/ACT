@@ -98,6 +98,8 @@ private:
     bool                computeB2_   = false;
     //! Plot only the total B2
     bool                totalOnly_   = false;
+    //! Whether to compute the temperature derivatives of the second virial (-dbdt)
+    bool                derivatives_ = false;
     //! Dimers with a lower energy (kJ/mol) are treated as overlapping atoms
     real                eMin_        = -1000;
     //! Largest number of distances of an orientation computed together, 0 means all
@@ -120,12 +122,16 @@ private:
     std::string         b2File_;
     //! The file for the potential of mean force along the distance (-pmf), none if empty
     std::string         pmfFile_;
+    //! The file for the temperature derivatives of the second virial (-db2), none if empty
+    std::string         db2File_;
     //! The temperature array
     std::vector<double> Temperatures_;
     //! Second virial as a function of T for all components (see function temperatures)
     std::map<b2Type, std::vector<double>> b2t_;
     //! Standard error of the total second virial at each temperature, with flexible monomers only
     std::vector<double> b2err_;
+    //! First and second temperature derivatives of the components of b2t_, with -dbdt
+    std::map<b2Type, std::vector<double>> db2dT_, d2b2dT2_;
     /*! \brief Distribute a range of orientations over the processes
      * The master takes the first ones, including the rest of the division,
      * and sends the random numbers of the others. They are added to those
@@ -170,6 +176,16 @@ private:
      * \param[in] b2file    The B2(T) output file name
      */
     void plotB2temp(const char *b2file);
+
+    /*! \brief Plot the temperature derivatives of the second virial, see -dbdt
+     * \param[in] file The output file name
+     */
+    void plotB2Derivatives(const std::string &file);
+
+    /*! \brief Write the temperature derivatives of the second virial to the log
+     * \param[in] msghandler For the output
+     */
+    void writeB2Derivatives(MsgHandler *msghandler);
 
 
 public:
@@ -226,6 +242,28 @@ public:
         deltaT_ = deltaT;
         Temperatures_.clear();
     }
+
+    /*! \brief Compute the temperature derivatives of the second virial, as -dbdt and -db2
+     * \param[in] derivatives Whether to compute them
+     * \param[in] file        The file to plot them in, none if empty
+     */
+    void setDerivatives(bool derivatives, const std::string &file = "")
+    {
+        derivatives_ = derivatives;
+        db2File_     = file;
+    }
+
+    /*! \brief The first temperature derivative of a component of the second virial, see -dbdt
+     * \param[in] b2t The component
+     * \return dB2/dT in cm^3/(mol K) at each temperature, empty without -dbdt
+     */
+    const std::vector<double> &firstDerivative(b2Type b2t) { return db2dT_[b2t]; }
+
+    /*! \brief The second temperature derivative of a component of the second virial, see -dbdt
+     * \param[in] b2t The component
+     * \return d2B2/dT2 in cm^3/(mol K^2) at each temperature, empty without -dbdt
+     */
+    const std::vector<double> &secondDerivative(b2Type b2t) { return d2b2dT2_[b2t]; }
 
     /*! \brief Set the energy below which dimers are taken as overlapping, as -emin
      * \param[in] eMin The energy in kJ/mol

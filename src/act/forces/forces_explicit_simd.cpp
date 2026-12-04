@@ -2580,7 +2580,8 @@ bool addB2TermsExplicitSimd(size_t        nT,
                             double        weight,
                             const double  wx[8],
                             double       *s,
-                            size_t        stride)
+                            size_t        stride,
+                            bool          derivatives)
 {
     using simd::SimdBool;
     using simd::SimdDouble;
@@ -2610,6 +2611,23 @@ bool addB2TermsExplicitSimd(size_t        nT,
         }
         double *sn = st + 9*stride;
         simd::store(sn, simd::load(sn) + simd::select(valid, w, zero));
+        if (derivatives)
+        {
+            // The energy times g and its square times g, zero with g zero
+            SimdDouble ug  = simd::select(g > zero, e*g, zero);
+            SimdDouble u2g = simd::select(g > zero, e*ug, zero);
+            double    *s1  = st + 10*stride;
+            double    *s2  = st + 19*stride;
+            simd::store(s1, simd::fma(ug, w, simd::load(s1)));
+            simd::store(s2, simd::fma(u2g, w, simd::load(s2)));
+            for(int k = 0; k < 8; k++)
+            {
+                double *s1k = s1 + (k + 1)*stride;
+                double *s2k = s2 + (k + 1)*stride;
+                simd::store(s1k, simd::fma(ug, wxs[k], simd::load(s1k)));
+                simd::store(s2k, simd::fma(u2g, wxs[k], simd::load(s2k)));
+            }
+        }
     }
     return true;
 }
@@ -2656,7 +2674,7 @@ bool computeExplicitSimd(Potential, TopologyEntryRange, const std::vector<ActAto
 }
 
 bool addB2TermsExplicitSimd(size_t, const double *, double, bool, double, const double[8],
-                            double *, size_t)
+                            double *, size_t, bool)
 {
     return false;
 }
