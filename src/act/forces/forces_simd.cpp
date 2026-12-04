@@ -3291,6 +3291,7 @@ static bool calcCoulombKernel(Potential, const Range &, const std::vector<ActAto
  * \param[in]    active   The conformations to store the energies of, all
  *                         if nullptr
  * \param[in]    slots    The slot of each of active
+ * \param[out]   cached   If not nullptr, the energies are kept here
  */
 template <typename Range, typename T>
 static void applyGpuResults(Potential                   mypot,
@@ -3302,7 +3303,8 @@ static void applyGpuResults(Potential                   mypot,
                             ConformationEnergies       *cener,
                             bool                        forces,
                             const std::vector<size_t>  *active,
-                            const std::vector<size_t>  *slots)
+                            const std::vector<size_t>  *slots,
+                            CachedEnergies             *cached = nullptr)
 {
     const ScopedTimer timer(potentialTimer(mypot));
     auto &energies = ca->energies;
@@ -3323,6 +3325,7 @@ static void applyGpuResults(Potential                   mypot,
     {
         storeEnergies(mypot, ca->nconf, nullptr, nullptr, cener, energies.data(), 1, ca->stride);
     }
+    keepEnergies(energies.data(), energies.size(), 1, ca->stride, cached);
     // The padding conformations are computed as well, but not counted
     if (Timings::instance().countFlops())
     {
@@ -3538,10 +3541,32 @@ static void lowComputeEnergiesT(MsgHandler                *msghandler,
     // Compute the interactions of one type, given as TopologyEntryRange or PairRange
     auto computeEntries = [&](InteractionType itype, Potential mypot, const auto &entries)
     {
-        // On the GPU together with the other molecules, without the
-        // energies of the previous call, see gpuBatch
+        // Use the energies of the previous call if nothing changed. The
+        // forces are kept as well if all conformations are computed in the
+        // arrays in their order, as in training without shells: then the
+        // forces of each interaction type are computed on their own and
+        // added, on the processor or the GPU, whether they are used again
+        // or not, such that the sum does not depend on what was kept.
+        bool            keepForces = (forces && useArrays && !splitShell && ca.inOrder() &&
+                                      ca.nslot >= ca.nconf);
+        CachedEnergies *cached     = nullptr;
+        bool            hit        = false;
+        if (reuse && (!forces || keepForces))
+        {
+            cached = &cdata->cache[itype];
+            hit    = (cached->valid && cached->potential == mypot &&
+                      cached->parameterVersion == top->parameterVersion(itype) &&
+                      cached->coordinateVersion == cdata->coordinates.value() &&
+                      cached->nentries == entries.size() &&
+                      cached->nconf == coords->size() &&
+                      sameCharges(mypot, top->atoms(), cached->charges) &&
+                      (!forces || cached->forcesFit(ca)));
+        }
+        // On the GPU together with the other molecules, see gpuBatch, unless
+        // the energies of the previous call are used. Without forces those
+        // are computed on the processor, see calcCoulombKernel.
         bool onGpu = (std::is_same_v<T, float> && gpuBatch && useArrays && !(reuse && !forces) &&
-                      GpuBatch::canCompute(mypot, top->atoms()));
+                      !hit && GpuBatch::canCompute(mypot, top->atoms()));
         if (collect)
         {
             if (onGpu)
@@ -3550,52 +3575,25 @@ static void lowComputeEnergiesT(MsgHandler                *msghandler,
             }
             return;
         }
-        if (onGpu && gpuBatch->computed())
+        if (hit)
         {
-            if (forces && !forcesInArrays)
+            static const size_t timer = Timings::instance().index("Energies used again");
+            const ScopedTimer   scoped(timer);
+            storeEnergies(mypot, coords->size(), nullptr, nullptr, &cener, cached->energies.data(),
+                          cached->confStride, cached->termStride);
+            if (forces)
             {
-                ca.copyForces(ra);
-                forcesInArrays = true;
+                if (!forcesInArrays)
+                {
+                    ca.copyForces(ra);
+                    forcesInArrays = true;
+                }
+                ca.addForces(cached->template forcesOf<T>());
             }
-            applyGpuResults(mypot, entries, top->atoms(), *gpuBatch, (*gpuNext)++, &ca, &cener,
-                            forces, ndone > 0 ? &active : nullptr, &activeSlots);
             return;
         }
-        // Use the energies of the previous call if nothing changed. The
-        // forces are kept as well if all conformations are computed in the
-        // arrays in their order, as in training without shells: then the
-        // forces of each interaction type are computed on their own and
-        // added, whether they are used again or not, such that the sum
-        // does not depend on what was kept.
-        bool            keepForces = (forces && useArrays && !splitShell && ca.inOrder() &&
-                                      ca.nslot >= ca.nconf);
-        CachedEnergies *cached     = nullptr;
-        if (reuse && (!forces || keepForces))
+        if (cached)
         {
-            cached = &cdata->cache[itype];
-            if (cached->valid && cached->potential == mypot &&
-                cached->parameterVersion == top->parameterVersion(itype) &&
-                cached->coordinateVersion == cdata->coordinates.value() &&
-                cached->nentries == entries.size() &&
-                cached->nconf == coords->size() &&
-                sameCharges(mypot, top->atoms(), cached->charges) &&
-                (!forces || cached->forcesFit(ca)))
-            {
-                static const size_t timer = Timings::instance().index("Energies used again");
-                const ScopedTimer   scoped(timer);
-                storeEnergies(mypot, coords->size(), nullptr, nullptr, &cener, cached->energies.data(),
-                              cached->confStride, cached->termStride);
-                if (forces)
-                {
-                    if (!forcesInArrays)
-                    {
-                        ca.copyForces(ra);
-                        forcesInArrays = true;
-                    }
-                    ca.addForces(cached->template forcesOf<T>());
-                }
-                return;
-            }
             cached->valid             = false;
             cached->forcesValid       = false;
             cached->potential         = mypot;
@@ -3604,6 +3602,35 @@ static void lowComputeEnergiesT(MsgHandler                *msghandler,
             cached->nentries          = entries.size();
             cached->nconf             = coords->size();
             keepCharges(mypot, top->atoms(), &cached->charges);
+        }
+        if (onGpu && gpuBatch->computed())
+        {
+            if (forces && !forcesInArrays)
+            {
+                ca.copyForces(ra);
+                forcesInArrays = true;
+            }
+            if (cached)
+            {
+                // The forces of this type on their own, kept and added
+                auto &kept = cached->template forcesOf<T>();
+                kept.assign(ca.f.size(), 0);
+                std::swap(ca.f, kept);
+                applyGpuResults(mypot, entries, top->atoms(), *gpuBatch, (*gpuNext)++, &ca, &cener,
+                                forces, nullptr, nullptr, cached);
+                std::swap(ca.f, kept);
+                ca.addForces(kept);
+                cached->forcesValid = true;
+                cached->forceNatom  = ca.natom;
+                cached->forceStride = ca.stride;
+                cached->forceNslot  = ca.nslot;
+            }
+            else
+            {
+                applyGpuResults(mypot, entries, top->atoms(), *gpuBatch, (*gpuNext)++, &ca, &cener,
+                                forces, ndone > 0 ? &active : nullptr, &activeSlots);
+            }
+            return;
         }
         if (useArrays)
         {

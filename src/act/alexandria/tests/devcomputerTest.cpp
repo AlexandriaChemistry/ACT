@@ -57,6 +57,7 @@
 #include "act/forcefield/generate_dependent.h"
 #include "act/forcefield/potential.h"
 #include "act/forces/conformationdata.h"
+#include "act/forces/forces_gpu.h"
 #include "act/gpu/gpu.h"
 #include "act/molprop/experiment.h"
 #include "act/molprop/molprop.h"
@@ -3519,6 +3520,29 @@ TEST_F(PropertyDevComputerTest, ForcesUsedAgainVsite)
 {
     testEnergiesUsedAgain("ACS-v3fds", fileManager().getInputFilePath("molprop/water-butanol.xml"),
                           { "water#1-butanol" }, true, true);
+}
+
+// Test: The same with the Coulomb interactions on the GPU, see GpuBatch,
+// for monomers and for a dimer: the GPU computes Coulomb only when it is
+// not used again, its forces are kept like those of the processor
+TEST_F(PropertyDevComputerTest, ForcesUsedAgainGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    // The molecules of the tests are less work than the GPU gets otherwise
+    size_t     minWork = setGpuMinimumWork(0);
+    auto      &timings = Timings::instance();
+    auto       onGpu   = timings.index("GPU pair potentials");
+    double     ncalls  = timings.calls()[onGpu];
+    testEnergiesUsedAgain("ACS-g2", "", {}, false, true);
+    EXPECT_LT(ncalls, timings.calls()[onGpu]);
+    ncalls = timings.calls()[onGpu];
+    testEnergiesUsedAgain("ACS-v3fds", fileManager().getInputFilePath("molprop/water-butanol.xml"),
+                          { "water#1-butanol" }, true, true);
+    EXPECT_LT(ncalls, timings.calls()[onGpu]);
+    setGpuMinimumWork(minWork);
 }
 
 // Test: Without a BOUNDS target nothing is computed
