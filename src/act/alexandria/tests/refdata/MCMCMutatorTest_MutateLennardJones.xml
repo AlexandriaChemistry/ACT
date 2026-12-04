@@ -32,7 +32,7 @@
     <Real>0.25514072248544806</Real>
   </Sequence>
   <Int64 Name="numberObjectiveFunctionCalls">61</Int64>
-  <Int64 Name="numEvaluations ForceComputer">244</Int64>
+  <Int64 Name="numEvaluations ForceComputer">200</Int64>
   <Int64 Name="numShellIterations ForceComputer">0</Int64>
   <Int64 Name="numShellConvergenceFailed ForceComputer">0</Int64>
   <Sequence Name="Random numbers">
@@ -313,7 +313,7 @@
       <Real>0.2795284608327413</Real>
     </Sequence>
     <Int64 Name="numberObjectiveFunctionCalls">61</Int64>
-    <Int64 Name="numEvaluations ForceComputer">244</Int64>
+    <Int64 Name="numEvaluations ForceComputer">203</Int64>
     <Int64 Name="numShellIterations ForceComputer">0</Int64>
     <Int64 Name="numShellConvergenceFailed ForceComputer">0</Int64>
     <Sequence Name="Random numbers">

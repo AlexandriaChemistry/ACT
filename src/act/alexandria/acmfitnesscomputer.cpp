@@ -37,6 +37,7 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
@@ -103,6 +104,17 @@ ACMFitnessComputer::~ACMFitnessComputer()
     {
         fprintf(stderr, "GPU skip statistics: %zu molecules computed, %zu skipped\n",
                 nComputedMol_, nSkippedMol_);
+    }
+    // For developers, how many molecules the processor computed and skipped
+    if ((std::getenv("ACT_HOST_SKIP_STATS") || hostChecks_ > 0) && nHostComputed_ + nHostSkipped_ > 0)
+    {
+        fprintf(stderr, "Host skip statistics: %zu molecules computed, %zu skipped\n",
+                nHostComputed_, nHostSkipped_);
+    }
+    if (hostChecks_ > 0)
+    {
+        fprintf(stderr, "Host skip check: %zu molecules compared with the deviations kept, %zu differ\n",
+                hostChecks_, hostDiffer_);
     }
     for(auto &d : devComputers_)
     {
@@ -546,7 +558,7 @@ static bool hostNeedsParameters(InteractionType itype, bool hostCharges)
     return hostCharges && (InteractionType::POLARIZATION == itype || isVsite(itype));
 }
 
-void ACMFitnessComputer::updateMolecule(MsgHandler                      *msghandler,
+bool ACMFitnessComputer::updateMolecule(MsgHandler                      *msghandler,
                                         ACTMol                          *actmol,
                                         size_t                           imol,
                                         const std::set<InteractionType> &itUpdate,
@@ -558,6 +570,7 @@ void ACMFitnessComputer::updateMolecule(MsgHandler                      *msghand
     // charge properties are computed
     bool gpuSqe      = gpuCharges && actmol->fragmentHandler()->sqeOnGpu(sii_->forcefield());
     bool hostCharges = needQProps || !gpuSqe;
+    bool changed     = false;
     // Without anything to fill, see hostNeedsParameters
     if (allTypes || hostCharges)
     {
@@ -587,6 +600,7 @@ void ACMFitnessComputer::updateMolecule(MsgHandler                      *msghand
         }
         if (!itFill.empty())
         {
+            changed = true;
             actmol->topologyPtr()->fillParameters(msghandler, sii_->forcefield(),
                                                   missingParameters::Error, &itFill);
             // Fill the fragments too if there are any
@@ -605,7 +619,7 @@ void ACMFitnessComputer::updateMolecule(MsgHandler                      *msghand
     // outdated, the next evaluation on the processor makes them.
     if (gpuSqe && !allTypes && forceComp_->gpuChargeRecipes())
     {
-        return;
+        return changed;
     }
     if (chargeVersion_[imol] != sii_->chargeParameterVersion())
     {
@@ -627,7 +641,9 @@ void ACMFitnessComputer::updateMolecule(MsgHandler                      *msghand
         {
             makeHostCharges(msghandler, actmol, imol, needQProps);
         }
+        changed = true;
     }
+    return changed;
 }
 
 bool ACMFitnessComputer::parametersChanged(const ACTMol    *actmol,
@@ -867,6 +883,263 @@ void ACMFitnessComputer::buildDependencies(MsgHandler                      *msgh
     }
 }
 
+bool ACMFitnessComputer::hostSkipCandidate(CalcDev task, bool gpuCharges) const
+{
+    // For developers, ACT_NO_HOST_SKIP turns this off, read each time such
+    // that a test can compare with and without
+    if (task != CalcDev::Compute || gpuCharges || compactCheck() || devComputers_.empty() ||
+        std::getenv("ACT_NO_HOST_SKIP") != nullptr || sii_->forcefield()->polarizable())
+    {
+        return false;
+    }
+    return std::all_of(devComputers_.begin(), devComputers_.end(),
+                       [](DevComputer *d)
+                       {
+                           return (dynamic_cast<ForceEnergyDevComputer *>(d) != nullptr ||
+                                   dynamic_cast<BoundsDevComputer *>(d) != nullptr);
+                       });
+}
+
+uint64_t ACMFitnessComputer::hostSignature(const ACTMol *actmol)
+{
+    // FNV-1a of the bits of the values
+    uint64_t   hash = 14695981039346656037ULL;
+    const auto add  = [&hash](double value)
+    {
+        uint64_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        for (size_t i = 0; i < sizeof(bits); i++)
+        {
+            hash ^= (bits >> (8*i)) & 0xffU;
+            hash *= 1099511628211ULL;
+        }
+    };
+    const auto addTopology = [&add](const Topology &top)
+    {
+        for (const auto &atom : top.atoms())
+        {
+            add(atom.charge());
+            add(atom.zeta());
+            add(atom.chargeVS());
+            add(atom.zetaVS());
+        }
+        for (const auto &entries : top.entries())
+        {
+            add(static_cast<double>(entries.second.size()));
+            for (const auto &entry : entries.second)
+            {
+                for (auto p : entry->params())
+                {
+                    add(p);
+                }
+            }
+        }
+        const auto &pairs = top.nonBondedPairs();
+        for (auto itype : pairs.types())
+        {
+            add(static_cast<double>(pairs.range(itype).size()));
+            const auto *types = pairs.pairTypes(itype);
+            if (types)
+            {
+                for (const auto &params : types->params)
+                {
+                    for (auto p : params)
+                    {
+                        add(p);
+                    }
+                }
+            }
+        }
+    };
+    addTopology(*actmol->topology());
+    for (const auto &ft : actmol->fragmentHandler()->topologies())
+    {
+        addTopology(ft);
+    }
+    return hash;
+}
+
+void ACMFitnessComputer::buildHostDependencies(MsgHandler                      *msghandler,
+                                               iMolSelect                       ims,
+                                               const std::vector<ACTMol *>     &selected,
+                                               const std::set<InteractionType> &itUpdate,
+                                               bool                             needQProps)
+{
+    static const size_t timer = Timings::instance().index("Parameter dependencies");
+    const ScopedTimer   scoped(timer);
+    auto mymols  = molgen_->actmolsPtr();
+    // The signatures of the molecules, of those whose topologies or charges
+    // did not change those before
+    std::vector<uint64_t> current(selected.size(), 0);
+    const auto refresh = [&](bool all)
+    {
+        for (size_t m = 0; m < selected.size(); m++)
+        {
+            auto molptr = selected[m];
+            if (updateMolecule(msghandler, molptr, molptr - &(*mymols->begin()), itUpdate, false, needQProps) || all)
+            {
+                current[m] = hostSignature(molptr);
+            }
+        }
+        return current;
+    };
+    // All parameters must be in the force field for updateForceField
+    std::vector<double> values = parameterValues();
+    {
+        const std::set<int> all;
+        sii_->updateForceField(msghandler, all, values);
+    }
+    const auto base = refresh(true);
+    auto      &hd   = hostDeps_[ims];
+    hd.mols.assign(selected.begin(), selected.end());
+    hd.deps.assign(selected.size(), {});
+    hostCache_[ims].assign(selected.size(), {});
+    size_t ndep     = 0;
+    auto  &optIndex = *sii_->optIndexPtr();
+    for (size_t k = 0; k < values.size(); k++)
+    {
+        // A small change within the bounds of the parameter, as in buildDependencies
+        auto   p  = optIndex[k].forceFieldParameter();
+        double v  = values[k];
+        double d  = 1e-3*(std::abs(v) + 1e-3);
+        double nv = v + d;
+        if (p && nv > p->maximum())
+        {
+            nv = v - d;
+        }
+        if (p && nv < p->minimum())
+        {
+            nv = 0.5*(p->minimum() + p->maximum());
+        }
+        if (!p || nv == v)
+        {
+            // It cannot be changed here, to be safe all molecules depend on it
+            for (auto &deps : hd.deps)
+            {
+                deps.push_back(k);
+            }
+            ndep += selected.size();
+            continue;
+        }
+        auto changed = values;
+        changed[k]   = nv;
+        sii_->updateForceField(msghandler, { static_cast<int>(k) }, changed);
+        const auto sig = refresh(false);
+        for (size_t m = 0; m < selected.size(); m++)
+        {
+            if (sig[m] != base[m])
+            {
+                hd.deps[m].push_back(k);
+                ndep += 1;
+            }
+        }
+        sii_->updateForceField(msghandler, { static_cast<int>(k) }, values);
+    }
+    if (refresh(false) != base)
+    {
+        // The molecules are not the same as before, nothing is skipped
+        hostDeps_.erase(ims);
+        hostCache_.erase(ims);
+        msghandler->msg(ACTStatus::Warning, "The molecules changed while the dependencies on the parameters were found, all are computed in each evaluation");
+        return;
+    }
+    if (msghandler->info() && !values.empty())
+    {
+        msghandler->write(gmx::formatString("A change of one parameter changes %.1f of the %zu molecules on average, only those are computed again",
+                                            static_cast<double>(ndep)/values.size(), selected.size()));
+    }
+}
+
+void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTask *dt)
+{
+    static const bool check   = std::getenv("ACT_HOST_SKIP_CHECK") != nullptr;
+    auto             &cache   = hostCache_[dt->ims];
+    auto             *targets = dt->targets;
+    const auto       &selected = dt->selected;
+    const size_t      nmol    = selected.size();
+    std::vector<std::vector<ForceEnergyDevComputer::TargetIncrease>> fresh(nmol);
+    std::vector<double> bounds(nmol, 0.0);
+    const auto cached = [&](size_t m) -> const HostCacheEntry &
+    {
+        return cache[m][dt->hit[m]];
+    };
+    for (size_t d = 0; d < devComputers_.size(); d++)
+    {
+        const ScopedTimer timer(devTimers_[d]);
+        auto *mydev = devComputers_[d];
+        if (auto fe = dynamic_cast<ForceEnergyDevComputer *>(mydev))
+        {
+            for (size_t m = 0; m < nmol; m++)
+            {
+                if (!dt->active[m])
+                {
+                    ForceEnergyDevComputer::addIncreases(cached(m).increases, targets);
+                    nHostSkipped_ += 1;
+                    continue;
+                }
+                fe->moleculeIncreases(msghandler, selected[m], *targets, lossFunction_, &fresh[m]);
+                ForceEnergyDevComputer::addIncreases(fresh[m], targets);
+                nHostComputed_ += 1;
+                if (check && dt->hit[m] >= 0)
+                {
+                    const auto &old  = cached(m).increases;
+                    bool        same = old.size() == fresh[m].size();
+                    for (size_t i = 0; same && i < old.size(); i++)
+                    {
+                        same = (old[i].rms == fresh[m][i].rms && old[i].weight == fresh[m][i].weight &&
+                                old[i].loss == fresh[m][i].loss);
+                    }
+                    hostChecks_ += 1;
+                    if (!same)
+                    {
+                        hostDiffer_ += 1;
+                        fprintf(stderr, "Host skip check: %s differs from the deviations kept for the same parameters\n",
+                                selected[m]->getMolname().c_str());
+                    }
+                }
+            }
+        }
+        else if (auto bdc = dynamic_cast<BoundsDevComputer *>(mydev))
+        {
+            const auto target = targets->find(eRMS::BOUNDS);
+            if (targets->end() == target)
+            {
+                continue;
+            }
+            for (size_t m = 0; m < nmol; m++)
+            {
+                if (dt->active[m])
+                {
+                    bounds[m] = (BoundsDevComputer::moleculeBound(selected[m], bdc->cachedBounds(selected[m], sii_->forcefield()), lossFunction_) +
+                                 BoundsDevComputer::shellFailurePenalty*selected[m]->shellFailures());
+                }
+                else
+                {
+                    bounds[m] = cached(m).bound;
+                }
+                target->second.increase(1, bounds[m]);
+            }
+        }
+    }
+    // Keep the new ones, and the last other one of each molecule
+    for (size_t m = 0; m < nmol && m < cache.size(); m++)
+    {
+        auto &entries = cache[m];
+        if (!dt->active[m])
+        {
+            if (dt->hit[m] == 1)
+            {
+                std::swap(entries[0], entries[1]);
+            }
+        }
+        else if (dt->hit[m] != 0)
+        {
+            entries[1] = std::move(entries[0]);
+            entries[0] = { true, dt->keys[m], std::move(fresh[m]), bounds[m] };
+        }
+    }
+}
+
 bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
                                           CalcDev        task,
                                           iMolSelect     ims,
@@ -965,7 +1238,20 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
     {
         molCache_.resize(dt->replica + 1, std::vector<std::array<MolCacheEntry, 2>>(molDeps_.size()));
     }
-    std::vector<double>   values = haveDeps ? parameterValues() : std::vector<double>();
+    // The same on the processor, see hostSkipCandidate. For developers,
+    // ACT_HOST_SKIP_CHECK computes all molecules and compares those that
+    // would have been skipped with the cache, see finishHostDeviation.
+    // Only for the training set: the others are evaluated now and then,
+    // after many parameters changed.
+    static const bool hostCheck     = std::getenv("ACT_HOST_SKIP_CHECK") != nullptr;
+    const bool        hostCandidate = hostSkipCandidate(task, gpuCharges) && iMolSelect::Train == ims;
+    const auto        hostDeps      = hostCandidate ? hostDeps_.find(ims) : hostDeps_.end();
+    const bool        haveHostDeps  = hostDeps_.end() != hostDeps;
+    if (haveHostDeps && hostCache_[ims].size() != hostDeps->second.mols.size())
+    {
+        hostCache_[ims].assign(hostDeps->second.mols.size(), {});
+    }
+    std::vector<double>   values = (haveDeps || haveHostDeps) ? parameterValues() : std::vector<double>();
     std::vector<ACTMol *> skipped;
     // When the GPU makes the rows of its parameter tables from the force
     // field, the topologies only need the parameters that the processor uses,
@@ -1017,6 +1303,22 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
                 active = !(canSkip && hit >= 0 &&
                            actmol->fragmentHandler()->sqeOnGpu(sii_->forcefield()));
             }
+            if (haveHostDeps && m < hostDeps->second.mols.size() && hostDeps->second.mols[m] == &(*actmol))
+            {
+                for (auto k : hostDeps->second.deps[m])
+                {
+                    key.push_back(values[k]);
+                }
+                const auto &entries = hostCache_[ims][m];
+                for (int e = 0; e < 2; e++)
+                {
+                    if (entries[e].valid && entries[e].key == key)
+                    {
+                        hit = e;
+                    }
+                }
+                active = hostCheck || hit < 0;
+            }
             if (active)
             {
                 updateMolecule(msghandler, &(*actmol), imol, itUpdate, gpuCharges, needQProps, allTypes);
@@ -1066,7 +1368,10 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
         skipped.clear();
         std::fill(dt->active.begin(), dt->active.end(), 1);
     };
-    if (!consistent)
+    // The same for the processor
+    bool hostConsistent = (haveHostDeps && selected.size() == hostDeps->second.mols.size() &&
+                           std::equal(selected.begin(), selected.end(), hostDeps->second.mols.begin()));
+    if (!consistent && !hostConsistent)
     {
         updateSkipped();
     }
@@ -1116,12 +1421,13 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
             updateMolecule(msghandler, molptr, molptr - &(*mymols->begin()), itUpdate, gpuCharges, needQProps);
         }
     }
-    dt->skipping = canSkip && consistent && gpuOk;
-    if (!dt->skipping)
+    dt->skipping     = canSkip && consistent && gpuOk;
+    dt->hostSkipping = hostConsistent;
+    if (!dt->skipping && !dt->hostSkipping)
     {
         std::fill(dt->active.begin(), dt->active.end(), 1);
     }
-    if (!(haveDeps && consistent && gpuOk))
+    if (!(haveDeps && consistent && gpuOk) && !dt->hostSkipping)
     {
         // Without keys nothing is kept, see finishDeviation
         for (auto &key : dt->keys)
@@ -1130,13 +1436,19 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
         }
         std::fill(dt->hit.begin(), dt->hit.end(), -1);
     }
-    dt->haveKeys = haveDeps && consistent && gpuOk;
+    dt->haveKeys = (haveDeps && consistent && gpuOk) || dt->hostSkipping;
     // Which molecules depend on which parameters, once for the molecules on
     // the GPU, but not while the parameters of the replicas are staged, see calcDeviations
     if (skipCandidate && gpuOk && dt->replica == 0 && !selected.empty() &&
         depsVersion_ != forceComp_->gpuVersion())
     {
         buildDependencies(msghandler, selected, itUpdate, needQProps);
+    }
+    // Which molecules depend on which parameters on the processor, once for
+    // each dataset, or again if its molecules changed
+    if (hostCandidate && !hostConsistent && !selected.empty())
+    {
+        buildHostDependencies(msghandler, ims, selected, itUpdate, needQProps);
     }
     dt->task     = task;
     dt->ims      = ims;
@@ -1776,6 +2088,24 @@ void ACMFitnessComputer::computeEnergies(MsgHandler *msghandler, DeviationTask *
         {
             msghandler->fatal("Molecules were skipped, but the GPU could not compute the deviations of the others");
         }
+        if (dt->hostSkipping)
+        {
+            // Only the molecules whose parameters changed, see finishHostDeviation
+            std::vector<ACTMol *> active;
+            for (size_t m = 0; m < dt->selected.size(); m++)
+            {
+                if (dt->active[m])
+                {
+                    active.push_back(dt->selected[m]);
+                }
+            }
+            if (!active.empty())
+            {
+                forceComp_->computeRelaxedEnergies(msghandler, sii_->forcefield(), active, true,
+                                                   et.separateInductionCorrection, et.forces);
+            }
+            return;
+        }
         forceComp_->computeRelaxedEnergies(msghandler, sii_->forcefield(), dt->selected, true,
                                            et.separateInductionCorrection, et.forces);
     }
@@ -1844,7 +2174,11 @@ double ACMFitnessComputer::finishDeviation(MsgHandler *msghandler, DeviationTask
         }
     }
     // Nothing of a failed evaluation is used, nor kept, see calcDeviation
-    for (size_t d = 0; d < devComputers_.size() && !dt->failed; d++)
+    if (!dt->failed && dt->hostSkipping)
+    {
+        finishHostDeviation(msghandler, dt);
+    }
+    for (size_t d = 0; d < devComputers_.size() && !dt->failed && !dt->hostSkipping; d++)
     {
         DevComputer *mydev = devComputers_[d];
         const ScopedTimer timer(devTimers_[d]);
