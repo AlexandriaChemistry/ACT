@@ -3561,10 +3561,16 @@ static void lowComputeEnergiesT(MsgHandler                *msghandler,
                             forces, ndone > 0 ? &active : nullptr, &activeSlots);
             return;
         }
-        // Use the energies of the previous call if nothing changed. Forces
-        // are not kept, so this is only possible if they are not needed.
-        CachedEnergies *cached = nullptr;
-        if (reuse && !forces)
+        // Use the energies of the previous call if nothing changed. The
+        // forces are kept as well if all conformations are computed in the
+        // arrays in their order, as in training without shells: then the
+        // forces of each interaction type are computed on their own and
+        // added, whether they are used again or not, such that the sum
+        // does not depend on what was kept.
+        bool            keepForces = (forces && useArrays && !splitShell && ca.inOrder() &&
+                                      ca.nslot >= ca.nconf);
+        CachedEnergies *cached     = nullptr;
+        if (reuse && (!forces || keepForces))
         {
             cached = &cdata->cache[itype];
             if (cached->valid && cached->potential == mypot &&
@@ -3572,15 +3578,26 @@ static void lowComputeEnergiesT(MsgHandler                *msghandler,
                 cached->coordinateVersion == cdata->coordinates.value() &&
                 cached->nentries == entries.size() &&
                 cached->nconf == coords->size() &&
-                sameCharges(mypot, top->atoms(), cached->charges))
+                sameCharges(mypot, top->atoms(), cached->charges) &&
+                (!forces || cached->forcesFit(ca)))
             {
                 static const size_t timer = Timings::instance().index("Energies used again");
                 const ScopedTimer   scoped(timer);
                 storeEnergies(mypot, coords->size(), nullptr, nullptr, &cener, cached->energies.data(),
                               cached->confStride, cached->termStride);
+                if (forces)
+                {
+                    if (!forcesInArrays)
+                    {
+                        ca.copyForces(ra);
+                        forcesInArrays = true;
+                    }
+                    ca.addForces(cached->template forcesOf<T>());
+                }
                 return;
             }
             cached->valid             = false;
+            cached->forcesValid       = false;
             cached->potential         = mypot;
             cached->parameterVersion  = top->parameterVersion(itype);
             cached->coordinateVersion = cdata->coordinates.value();
@@ -3596,14 +3613,35 @@ static void lowComputeEnergiesT(MsgHandler                *msghandler,
                 forcesInArrays = true;
             }
             // Without forces, only the charges may have changed
-            if (cached && ca.nconf == coords->size() &&
+            if (cached && !forces && ca.nconf == coords->size() &&
                 calcCoulombKernel(mypot, entries, top->atoms(), &ca, &cener, epsilonr,
                                   cdata->coordinates.value(), cached))
             {
                 return;
             }
-            if (calcConformations(mypot, entries, top->atoms(), &ca, &cener, epsilonr, forces,
-                                  ndone > 0 ? &active : nullptr, &activeSlots, cached))
+            if (cached && forces)
+            {
+                // The forces of this type on their own, kept and added
+                auto &kept = cached->template forcesOf<T>();
+                kept.assign(ca.f.size(), 0);
+                std::swap(ca.f, kept);
+                bool done = calcConformations(mypot, entries, top->atoms(), &ca, &cener, epsilonr, forces,
+                                              ndone > 0 ? &active : nullptr, &activeSlots, cached);
+                std::swap(ca.f, kept);
+                if (done)
+                {
+                    ca.addForces(kept);
+                    cached->forcesValid = true;
+                    cached->forceNatom  = ca.natom;
+                    cached->forceStride = ca.stride;
+                    cached->forceNslot  = ca.nslot;
+                    return;
+                }
+                // Not computed in the arrays, nothing was added
+                kept.clear();
+            }
+            else if (calcConformations(mypot, entries, top->atoms(), &ca, &cener, epsilonr, forces,
+                                       ndone > 0 ? &active : nullptr, &activeSlots, cached))
             {
                 return;
             }
