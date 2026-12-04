@@ -132,6 +132,8 @@ private:
     std::vector<double> b2err_;
     //! First and second temperature derivatives of the components of b2t_, with -dbdt
     std::map<b2Type, std::vector<double>> db2dT_, d2b2dT2_;
+    //! Standard error of the first temperature derivative of the total, with flexible monomers and -dbdt
+    std::vector<double> db2err_;
     /*! \brief Distribute a range of orientations over the processes
      * The master takes the first ones, including the rest of the division,
      * and sends the random numbers of the others. They are added to those

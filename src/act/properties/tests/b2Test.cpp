@@ -433,13 +433,6 @@ TEST_F(SecondVirialWithoutCommandLineTest, WrongOptions)
         o.rerun.setRingPolymers(64, 10, 0.002, 0.05, 10, 10);
         wrong.emplace_back(o, "time step");
     }
-    {
-        // The temperature derivatives are only computed for rigid monomers
-        auto o = shortCalculation("w16");
-        o.rerun.setBeads(1);
-        o.rerun.setDerivatives(true);
-        wrong.emplace_back(o, "-dbdt");
-    }
     CommunicationRecord cr;
     cr.init(cr.size());
     for (const auto &w : wrong)
@@ -602,10 +595,13 @@ protected:
     void frozenSameAsRigid(const std::string &forceField, int nbeads)
     {
         const auto label  = forceField + std::to_string(nbeads);
-        const auto rigid  = run(options("rigid" + label, forceField, 24));
+        auto       r      = options("rigid" + label, forceField, 24);
+        r.rerun.setDerivatives(true);
+        const auto rigid  = run(r);
         auto       o      = options("frozen" + label, forceField, 24);
         // No dynamics: all beads of all structures are the minimized monomer
         o.rerun.setRingPolymers(nbeads, 3, 0.00025, 0.05, 0, 0);
+        o.rerun.setDerivatives(true);
         const auto frozen = run(o);
         for(const auto &T : { "T = 400 K", "T = 500 K" })
         {
@@ -616,6 +612,12 @@ protected:
             double classical = jsonNumber(rigid[T]["B2(Classical)"]);
             double total     = jsonNumber(frozen[T]["B2(Total)"]);
             EXPECT_NEAR(classical, total, std::abs(classical)*(GMX_DOUBLE ? 1e-9 : 2e-3)) << forceField << " " << T;
+            // The structures do not change with the temperature either
+            ASSERT_TRUE(rigid[T].contains("dB2/dT") && frozen[T].contains("dB2/dT"));
+            double dclassical = jsonNumber(rigid[T]["dB2/dT"]["B2(Classical)"]);
+            double dtotal     = jsonNumber(frozen[T]["dB2/dT"]);
+            EXPECT_NEAR(dclassical, dtotal, std::abs(dclassical)*(GMX_DOUBLE ? 1e-9 : 2e-3)) << forceField << " " << T;
+            EXPECT_TRUE(frozen[T].contains("Standard error of dB2/dT"));
         }
         EXPECT_EQ(nbeads, static_cast<int>(jsonNumber(frozen["Beads"])));
     }
@@ -761,6 +763,50 @@ static std::vector<std::vector<double>> xvgRows(const std::string &fileName)
         rows.push_back(row);
     }
     return rows;
+}
+
+TEST_F(SecondVirialFlexibleTest, QuantumArgonDerivative)
+{
+    // The temperature derivative of the path integral includes the change of
+    // the ring polymers with the temperature. For argon at 80 K the
+    // Wigner-Kirkwood series converges, see QuantumArgon: the derivatives of
+    // the classical second virial and of its first quantum correction of
+    // rigid monomers give it, apart from 0.006 cm^3/(mol K) of the second
+    // correction. The quantum part is -0.34 cm^3/(mol K), and the standard
+    // error of the path integral about 0.004.
+    auto rigid = options("argon-rigid-d", "noble-halgren14-7.xml", 8);
+    rigid.compounds.setFileName(fileManager().getInputFilePath("molecules/argon#argon.pdb"));
+    rigid.rerun.setTemperatures(80, 80, 10);
+    rigid.rerun.gendimers()->setDistances(0.25, 1.5, 251);
+    rigid.rerun.gendimers()->finishSettings();
+    rigid.rerun.setDerivatives(true);
+    auto beads      = rigid;
+    beads.jsonFile  = fileManager().getTemporaryFilePath("argon-beads-d.json");
+    beads.maxDimers = 2048;
+    beads.rerun.setRingPolymers(16, 2000, 0.00025, 0.05, 2000, 100);
+    const auto db2File = fileManager().getTemporaryFilePath("argon-beads-d.xvg");
+    beads.rerun.setDerivatives(true, db2File);
+    const auto r = run(rigid);
+    const auto b = run(beads);
+    const std::string T("T = 80 K");
+    ASSERT_TRUE(r.contains(T) && b.contains(T));
+    ASSERT_TRUE(r[T].contains("dB2/dT") && b[T].contains("dB2/dT"));
+    double classical = jsonNumber(r[T]["dB2/dT"]["B2(Classical)"]);
+    double force     = jsonNumber(r[T]["dB2/dT"]["B2(Force)"]);
+    double quantum   = jsonNumber(b[T]["dB2/dT"]);
+    double error     = jsonNumber(b[T]["Standard error of dB2/dT"]);
+    EXPECT_NEAR(17.923, classical, 0.01);
+    EXPECT_NEAR(-0.337, force, 0.005);
+    EXPECT_NEAR(classical + force + 0.006, quantum, 0.05);
+    EXPECT_GT(error, 0);
+    EXPECT_LT(error, 0.03);
+    // The derivative of the total and its standard error
+    const auto rows = xvgRows(db2File);
+    ASSERT_EQ(1, rows.size());
+    ASSERT_EQ(3, rows[0].size());
+    EXPECT_EQ(80, rows[0][0]);
+    EXPECT_NEAR(quantum, rows[0][1], 1e-4*std::abs(quantum));
+    EXPECT_NEAR(error, rows[0][2], 1e-3*error);
 }
 
 TEST_F(SecondVirialFlexibleTest, PotentialOfMeanForceArgon)
@@ -1468,6 +1514,28 @@ TEST(B2DataTest, TemperatureDerivatives)
 // sits on an opposite charge in TIP5P, would make the Boltzmann factor
 // overflow. Below eMin it is treated as overlapping atoms, the same as a
 // dimer with a strong repulsion.
+TEST(B2DataTest, EnergyFluctuationsNeedDerivatives)
+{
+    const std::vector<size_t>    index  = { 0 };
+    const std::vector<double>    dist   = { 0.5 };
+    const std::vector<double>    energy = { -1 };
+    const std::vector<double>    weight = { 1 };
+    const std::vector<double>    force2[2] = { { 0 }, { 0 } };
+    const std::vector<gmx::RVec> torque[2] = { { { 0, 0, 0 } }, { { 0, 0, 0 } } };
+    const std::vector<double>    efluct = { 2 };
+    const std::vector<double>    ubeta  = { 0.5 };
+    B2Data without(1, { 300 });
+    EXPECT_THROW(without.addOrientation(index, dist, energy, force2, torque, weight, &efluct),
+                 gmx::InternalError);
+    B2Data with(1, { 300 }, -1000, true);
+    EXPECT_THROW(with.addOrientation(index, dist, energy, force2, torque, weight, nullptr, &ubeta),
+                 gmx::InternalError);
+    const std::vector<double> wrongSize = { 1, 2 };
+    EXPECT_THROW(with.addOrientation(index, dist, energy, force2, torque, weight, &wrongSize),
+                 gmx::InternalError);
+    EXPECT_NO_THROW(with.addOrientation(index, dist, energy, force2, torque, weight, &efluct, &ubeta));
+}
+
 TEST(B2DataTest, EnergyBelowEMin)
 {
     double    T    = 300;

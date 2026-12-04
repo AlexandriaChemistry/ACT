@@ -449,7 +449,7 @@ and the quantum corrections, which are :math:`\beta^3` times an integral with th
 
 .. math:: \frac{dB_2}{dT} = -\frac{\beta}{T}\frac{\partial B_2}{\partial\beta}, \qquad \frac{d^2B_2}{dT^2} = \frac{\beta^2}{T^2}\frac{\partial^2 B_2}{\partial\beta^2} + \frac{2\beta}{T^2}\frac{\partial B_2}{\partial\beta}.
 
-The derivatives of all components are printed in the log file and stored in the json output, and the file given with *-db2* gets the temperature in the first column, followed by :math:`dB_2/dT` (cm\ :sup:`3`/(mol K)) and :math:`d^2B_2/dT^2` (cm\ :sup:`3`/(mol K\ :sup:`2`)) of the total and, unless *-totalOnly* is given, of the classical, force and two torque components. The derivatives are needed for, for instance, the Joule-Thomson coefficient and the second acoustic virial coefficient. The option is not available for path integral calculations (*-nbeads*).
+The derivatives of all components are printed in the log file and stored in the json output, and the file given with *-db2* gets the temperature in the first column, followed by :math:`dB_2/dT` (cm\ :sup:`3`/(mol K)) and :math:`d^2B_2/dT^2` (cm\ :sup:`3`/(mol K\ :sup:`2`)) of the total and, unless *-totalOnly* is given, of the classical, force and two torque components. The derivatives are needed for, for instance, the Joule-Thomson coefficient and the second acoustic virial coefficient. For path integral calculations, see :ref:`sec-b2-flexible`.
 
 .. _Quasi-Random: https://en.wikipedia.org/wiki/Sobol_sequence
 
@@ -491,6 +491,12 @@ For the dimers no forces are needed, and the shells start from their positions i
 
 .. index::
    single: potential of mean force
+
+With *-dbdt* the first derivative of Eqn. :eq:`b2pi` with respect to the temperature is computed as well. Since the structures of the ring polymers change with the temperature, it has two parts: the derivative of the Boltzmann factor at fixed structures, and the change of their distribution. The latter is the covariance of the Mayer function with the energy estimators :math:`\varepsilon_1` and :math:`\varepsilon_2` of the two ring polymers. With the centroid virial estimator, in which the distances of the beads to their centroid :math:`\bar{\mathbf{q}}_i` scale with :math:`\sqrt{\beta}`, such that the springs do not depend on the temperature,
+
+.. math:: \frac{\partial \left< f \right>}{\partial\beta} = -\left< e^{-\beta \bar{u}_{12}} \left( \bar{u}_{12} - \frac{1}{2P}\sum_{k=1}^P\sum_i (\mathbf{q}_{i,k}-\bar{\mathbf{q}}_i)\cdot\mathbf{F}^{12}_{i,k} \right) \right> - \left< f \left( \varepsilon_1 - \left<\varepsilon_1\right> + \varepsilon_2 - \left<\varepsilon_2\right> \right) \right>
+
+where :math:`\bar{u}_{12}` is the average of the interaction energy over the beads, :math:`\mathbf{F}^{12}_{i,k}` the intermolecular force on atom :math:`i` in bead :math:`k`, and :math:`\varepsilon = \frac{3N}{2}k_BT - \frac{1}{2P}\sum_{k,i}(\mathbf{q}_{i,k}-\bar{\mathbf{q}}_i)\cdot\mathbf{F}_{i,k} + \frac{1}{P}\sum_k V(\mathbf{q}_k)`. Unlike the primitive estimator, the fluctuations of this one do not grow with the number of beads. For argon at 80 K, the standard error of :math:`dB_2/dT` is then about 0.02 % (0.004 cm\ :sup:`3`/(mol K)), and the derivative agrees with the Wigner-Kirkwood series. The forces of the dimers are needed, which makes the calculation slower. The log file, the json output and the file of *-db2* give :math:`dB_2/dT` of the total with its standard error. The second derivative is not computed for path integrals.
 
 The average in Eqn. :eq:`b2pi`, and the corresponding one for rigid molecules, also gives the potential of mean force along the distance between the centers of mass,
 
