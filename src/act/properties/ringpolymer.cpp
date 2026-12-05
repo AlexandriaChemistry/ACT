@@ -577,6 +577,56 @@ double RingPolymerSampler::centroidVirial() const
     return virial;
 }
 
+double RingPolymerSampler::centroidCurvature(MsgHandler *msghandler)
+{
+    size_t n = mass_.size();
+    // The state, restored at the end, such that the dynamics does not change
+    const std::vector<double>               q0     = q_;
+    const std::vector<double>               f0     = f_;
+    const std::vector<double>               epot0  = epot_;
+    const std::map<InteractionType, double> terms0 = terms_;
+    const double                            ec0    = ecentroid_;
+    ConformationSet                         set0   = set_;
+    std::vector<double>                     qc(n, 0.0);
+    for(size_t d = 0; d < n; d++)
+    {
+        for(size_t j = 0; j < nbeads_; j++)
+        {
+            qc[d] += q0[n*j + d];
+        }
+        qc[d] /= nbeads_;
+    }
+    // The centroid virial at the scaled distances, with the unscaled ones
+    double virial[2] = { 0, 0 };
+    for(int s = 0; s < 2; s++)
+    {
+        double lambda = 1 + (s == 0 ? curvatureStep : -curvatureStep);
+        for(size_t j = 0; j < nbeads_; j++)
+        {
+            for(size_t d = 0; d < n; d++)
+            {
+                q_[n*j + d] = qc[d] + lambda*(q0[n*j + d] - qc[d]);
+            }
+        }
+        computeForces(msghandler, false, false);
+        for(size_t j = 0; j < nbeads_; j++)
+        {
+            for(size_t d = 0; d < n; d++)
+            {
+                virial[s] += (q0[n*j + d] - qc[d])*f_[n*j + d];
+            }
+        }
+    }
+    q_         = q0;
+    f_         = f0;
+    epot_      = epot0;
+    terms_     = terms0;
+    ecentroid_ = ec0;
+    set_       = std::move(set0);
+    // The forces are minus the gradient
+    return -(virial[0] - virial[1])/(2*curvatureStep);
+}
+
 double RingPolymerSampler::primitiveKineticEnergy() const
 {
     size_t n      = mass_.size();
@@ -707,6 +757,10 @@ RingPolymerAverages RingPolymerSampler::sample(MsgHandler               *msghand
             run(msghandler, stride);
         }
         pool->push_back(polymer());
+        if (settings_.curvature)
+        {
+            pool->back().curvature = centroidCurvature(msghandler);
+        }
         double epot = potentialEnergy();
         double ekin = kineticEnergy();
         aver.n         += 1;

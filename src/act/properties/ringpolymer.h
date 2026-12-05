@@ -79,6 +79,9 @@ struct RingPolymerSettings
      * molecule, see pathIntegralThermochemistry.
      */
     double planckScale = 1;
+    //! Whether to compute the centroid curvature of each sampled
+    //! configuration, see RingPolymerSampler::centroidCurvature
+    bool   curvature   = false;
 
     /*! \brief Check the settings
      * \throws gmx::InvalidInputError for settings that are out of range
@@ -111,6 +114,9 @@ struct RingPolymer
     double                              energy = 0;
     //! The centroid virial in kJ/mol, see RingPolymerSampler::centroidVirial
     double                              virial = 0;
+    //! The centroid curvature in kJ/mol, see RingPolymerSampler::centroidCurvature,
+    //! zero unless RingPolymerSettings::curvature is set
+    double                              curvature = 0;
 };
 
 //! Averages over the configurations of a ring polymer simulation
@@ -294,6 +300,26 @@ public:
      * \return the virial in kJ/mol
      */
     double centroidVirial() const;
+
+    //! The relative change of the distances to the centroids for centroidCurvature
+    static constexpr double curvatureStep = 0.01;
+
+    /*! \brief The centroid curvature
+     * \f[ \sum_{k=1}^P\sum_i\sum_j ({\bf q}_{i,k}-\bar{\bf q}_i)\cdot
+     * \frac{\partial^2 V({\bf q}_k)}{\partial{\bf q}_{i,k}\partial{\bf q}_{j,k}}
+     * \cdot({\bf q}_{j,k}-\bar{\bf q}_j) \f]
+     * over the particles with a mass: the second derivative of the
+     * potential energy when the distances of the beads to their centroid
+     * are scaled. It is computed from the centroid virial at distances
+     * scaled by 1 plus and minus curvatureStep, with two calculations of
+     * the forces of all beads. The state of the ring polymer does not
+     * change. Together with the centroid virial it gives the second
+     * derivative of the potential energy to beta, when the distances to
+     * the centroids scale with the square root of beta.
+     * \param[in] msghandler For warnings and debugging, may be nullptr
+     * \return the curvature in kJ/mol
+     */
+    double centroidCurvature(MsgHandler *msghandler);
 
     /*! \brief The primitive estimator of the kinetic energy
      * \f[ K = \frac{3NP}{2}k_B T - \sum_{k=1}^P\sum_i \frac{m_i P}{2\beta^2\hbar^2}

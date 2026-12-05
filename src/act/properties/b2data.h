@@ -46,6 +46,35 @@
 namespace alexandria
 {
 
+/*! \brief Terms of the temperature derivatives for structures that change with the temperature
+ *
+ * For monomers with a distribution of structures that depends on the
+ * temperature, such as ring polymers, given by variables in which the
+ * weight is \f$e^{-S(\beta)}\f$ and in which the energy u of a dimer
+ * changes with beta as well. For ring polymers these are the centroids
+ * and the distances of the beads to them divided by the square root of
+ * beta. With the Mayer function \f$f = e^{-\beta u}-1\f$, the derivatives
+ * of its average are
+ * \f[ \frac{d\langle f\rangle}{d\beta} = \langle f'\rangle - \langle f\,\delta S'\rangle \f]
+ * \f[ \frac{d^2\langle f\rangle}{d\beta^2} = \langle f''\rangle - 2\langle f'\delta S'\rangle
+ *    - \langle f\,\delta S''\rangle + \langle f\,[(\delta S')^2 - \langle(\delta S')^2\rangle]\rangle \f]
+ * where \f$\delta\f$ denotes the difference from the average, and the
+ * derivatives of f are at fixed variables, with
+ * \f$f' = -e^{-\beta u}\Phi'\f$ and \f$f'' = e^{-\beta u}(\Phi'^2-\Phi'')\f$
+ * for \f$\Phi = \beta u\f$. Each vector has one element for each dimer.
+ */
+struct StructureDerivatives
+{
+    //! \f$\delta S'\f$, the energy estimator of the structures minus its average, see RingPolymer::energy
+    std::vector<double> efluct;
+    //! \f$\beta\,du/d\beta\f$, such that \f$\Phi' = u + \beta\,du/d\beta\f$, may be empty for zero
+    std::vector<double> ubeta;
+    //! \f$\Phi''\f$, may be empty, then the second derivative is not complete
+    std::vector<double> phi2;
+    //! \f$\delta S'' - [(\delta S')^2 - \langle(\delta S')^2\rangle]\f$, with phi2
+    std::vector<double> chi;
+};
+
 /*! Temporary arrays for weighted properties.
  * For the two dimensional arrays, the first is the temperature index
  */
@@ -135,10 +164,8 @@ private:
         std::vector<double>    force2[2];
         //! Torque on each molecule of each dimer
         std::vector<gmx::RVec> torque[2];
-        //! Fluctuation of the energy of the structures of each dimer, may be empty, see addOrientation
-        std::vector<double>    efluct;
-        //! Change of the energy of each dimer with beta, may be empty, see addOrientation
-        std::vector<double>    ubeta;
+        //! Terms of the structures of each dimer, may be empty, see addOrientation
+        StructureDerivatives   structure;
     };
     //! Number of orientations kept before they are added to the sums, see flush
     static constexpr size_t             maxPending_ = 32;
@@ -278,24 +305,15 @@ public:
      * \param[in] force2 Squared force on each molecule of each dimer
      * \param[in] torque Torque on each molecule of each dimer
      * \param[in] weight Weight of each dimer, see DimerGenerator
-     * \param[in] efluct For monomers with a distribution of structures
-     *                   that depends on the temperature, such as ring
-     *                   polymers, the energy estimator of the structures
-     *                   of each dimer minus its average, which is minus
-     *                   the derivative to beta of the logarithm of their
-     *                   weight, see RingPolymer::energy. The Mayer function
-     *                   times it is added to the sum of the first
-     *                   derivative of the Mayer function, such that
-     *                   integrateDerivatives gives the first derivative of
-     *                   the classical second virial with the change of the
-     *                   distribution. The second derivative is then not
-     *                   complete. Only with derivatives, may be nullptr.
-     * \param[in] ubeta  With efluct, beta times the derivative to beta of
-     *                   the energy of each dimer, if the structures change
-     *                   with beta in the variables in which their weight is
-     *                   given, such as the distances of the beads to their
-     *                   centroid. The Boltzmann factor times it is added to
-     *                   the same sum. May be nullptr.
+     * \param[in] structure For monomers with a distribution of structures
+     *                   that depends on the temperature, the terms of the
+     *                   derivatives, see StructureDerivatives. They are
+     *                   added to the sums of the derivatives of the Mayer
+     *                   function, such that integrateDerivatives gives the
+     *                   derivatives of the classical second virial with the
+     *                   change of the structures. Without its phi2 and chi
+     *                   the second derivative is not complete. Only with
+     *                   derivatives, may be nullptr.
      */
     void addOrientation(const std::vector<size_t>    &index,
                         const std::vector<double>    &dist,
@@ -303,8 +321,7 @@ public:
                         const std::vector<double>     force2[2],
                         const std::vector<gmx::RVec>  torque[2],
                         const std::vector<double>    &weight,
-                        const std::vector<double>    *efluct = nullptr,
-                        const std::vector<double>    *ubeta  = nullptr);
+                        const StructureDerivatives   *structure = nullptr);
 
     /*! \brief Do the integration of the exponent weight functions
      * Compute classical B2 and quantum correction. The bins hold equidistant

@@ -618,6 +618,9 @@ protected:
             double dtotal     = jsonNumber(frozen[T]["dB2/dT"]);
             EXPECT_NEAR(dclassical, dtotal, std::abs(dclassical)*(GMX_DOUBLE ? 1e-9 : 2e-3)) << forceField << " " << T;
             EXPECT_TRUE(frozen[T].contains("Standard error of dB2/dT"));
+            double d2classical = jsonNumber(rigid[T]["d2B2/dT2"]["B2(Classical)"]);
+            double d2total     = jsonNumber(frozen[T]["d2B2/dT2"]);
+            EXPECT_NEAR(d2classical, d2total, std::abs(d2classical)*(GMX_DOUBLE ? 1e-9 : 2e-3)) << forceField << " " << T;
         }
         EXPECT_EQ(nbeads, static_cast<int>(jsonNumber(frozen["Beads"])));
     }
@@ -798,15 +801,29 @@ TEST_F(SecondVirialFlexibleTest, QuantumArgonDerivative)
     EXPECT_NEAR(17.923, classical, 0.01);
     EXPECT_NEAR(-0.337, force, 0.005);
     EXPECT_NEAR(classical + force + 0.006, quantum, 0.05);
+    // The second derivative: -0.8538 + 0.0234 from the classical part and
+    // the first correction, the second correction is about -0.0006, the
+    // standard error about 0.0004
+    double classical2 = jsonNumber(r[T]["d2B2/dT2"]["B2(Classical)"]);
+    double force2     = jsonNumber(r[T]["d2B2/dT2"]["B2(Force)"]);
+    double quantum2   = jsonNumber(b[T]["d2B2/dT2"]);
+    double error2     = jsonNumber(b[T]["Standard error of d2B2/dT2"]);
+    EXPECT_NEAR(-0.8538, classical2, 0.001);
+    EXPECT_NEAR(0.0234, force2, 0.001);
+    EXPECT_NEAR(classical2 + force2 - 0.0006, quantum2, 0.003);
+    EXPECT_GT(error2, 0);
+    EXPECT_LT(error2, 0.002);
     EXPECT_GT(error, 0);
     EXPECT_LT(error, 0.03);
     // The derivative of the total and its standard error
     const auto rows = xvgRows(db2File);
     ASSERT_EQ(1, rows.size());
-    ASSERT_EQ(3, rows[0].size());
+    ASSERT_EQ(5, rows[0].size());
     EXPECT_EQ(80, rows[0][0]);
     EXPECT_NEAR(quantum, rows[0][1], 1e-4*std::abs(quantum));
     EXPECT_NEAR(error, rows[0][2], 1e-3*error);
+    EXPECT_NEAR(quantum2, rows[0][3], 1e-4*std::abs(quantum2));
+    EXPECT_NEAR(error2, rows[0][4], 1e-3*error2);
 }
 
 TEST_F(SecondVirialFlexibleTest, QuantumWaterDerivative)
@@ -818,7 +835,10 @@ TEST_F(SecondVirialFlexibleTest, QuantumWaterDerivative)
     // 131072 orientations and 48000 structures of each compound, the
     // derivatives are 1.906, 1.196 and 0.817 cm^3/(mol K) with standard
     // errors of 0.02, and the change of the second virial 124.0 +/- 2.7
-    // cm^3/mol, the integral 125.1.
+    // cm^3/mol, the integral 125.1. The second derivatives are -0.01897,
+    // -0.01023 and -0.005885 cm^3/(mol K^2) with standard errors of 0.0006,
+    // 0.0003 and 0.0001, their integral is -1.096 and the change of the
+    // first derivative -1.089 +/- 0.024.
     auto o = options("water-beads-d", "SPCE.xml", 16384);
     o.rerun.setTemperatures(550, 650, 50);
     o.rerun.gendimers()->setDistances(0.2, 1.5, 66);
@@ -826,8 +846,9 @@ TEST_F(SecondVirialFlexibleTest, QuantumWaterDerivative)
     o.rerun.setRingPolymers(8, 2000, 0.00025, 0.05, 2000, 50);
     o.rerun.setDerivatives(true);
     const auto res = run(o);
-    double       b2[3], b2err[3], db2[3], db2err[3];
-    const double reference[3] = { 1.906, 1.196, 0.817 };
+    double       b2[3], b2err[3], db2[3], db2err[3], d2b2[3], d2b2err[3];
+    const double reference[3]  = { 1.906, 1.196, 0.817 };
+    const double reference2[3] = { -0.01897, -0.01023, -0.005885 };
     int    i = 0;
     for(const auto &T : { "T = 550 K", "T = 600 K", "T = 650 K" })
     {
@@ -841,6 +862,11 @@ TEST_F(SecondVirialFlexibleTest, QuantumWaterDerivative)
         // The structures depend on the random numbers of the standard
         // library, the standard errors here are about 0.05 to 0.15
         EXPECT_NEAR(reference[i], db2[i], 4*db2err[i] + 0.02) << T;
+        d2b2[i]    = jsonNumber(res[T]["d2B2/dT2"]);
+        d2b2err[i] = jsonNumber(res[T]["Standard error of d2B2/dT2"]);
+        EXPECT_GT(d2b2err[i], 0) << T;
+        EXPECT_LT(d2b2err[i], 0.004) << T;
+        EXPECT_NEAR(reference2[i], d2b2[i], 4*d2b2err[i] + 2e-4) << T;
         i++;
     }
     // B2 increases with the temperature, less and less
@@ -856,6 +882,13 @@ TEST_F(SecondVirialFlexibleTest, QuantumWaterDerivative)
     // Four standard errors, about 12 cm^3/mol
     EXPECT_NEAR(change, integral, 4*error);
     EXPECT_NEAR(124.0, integral, 4*error + 3);
+    // The same for the second derivative and the change of the first
+    double integral2 = h*(d2b2[0] + 4*d2b2[1] + d2b2[2]);
+    double change2   = db2[2] - db2[0];
+    double error2    = std::sqrt(gmx::square(db2err[0]) + gmx::square(db2err[2]) +
+                                 gmx::square(h)*(gmx::square(d2b2err[0]) + 16*gmx::square(d2b2err[1]) +
+                                                 gmx::square(d2b2err[2])));
+    EXPECT_NEAR(change2, integral2, 4*error2);
 }
 
 TEST_F(SecondVirialFlexibleTest, PotentialOfMeanForceArgon)
@@ -1571,18 +1604,25 @@ TEST(B2DataTest, EnergyFluctuationsNeedDerivatives)
     const std::vector<double>    weight = { 1 };
     const std::vector<double>    force2[2] = { { 0 }, { 0 } };
     const std::vector<gmx::RVec> torque[2] = { { { 0, 0, 0 } }, { { 0, 0, 0 } } };
-    const std::vector<double>    efluct = { 2 };
-    const std::vector<double>    ubeta  = { 0.5 };
+    StructureDerivatives         structure;
+    structure.efluct = { 2 };
+    structure.ubeta  = { 0.5 };
     B2Data without(1, { 300 });
-    EXPECT_THROW(without.addOrientation(index, dist, energy, force2, torque, weight, &efluct),
+    EXPECT_THROW(without.addOrientation(index, dist, energy, force2, torque, weight, &structure),
                  gmx::InternalError);
     B2Data with(1, { 300 }, -1000, true);
-    EXPECT_THROW(with.addOrientation(index, dist, energy, force2, torque, weight, nullptr, &ubeta),
+    EXPECT_NO_THROW(with.addOrientation(index, dist, energy, force2, torque, weight, &structure));
+    // Each term of each dimer, the second derivative terms together
+    auto wrong = structure;
+    wrong.efluct = { 1, 2 };
+    EXPECT_THROW(with.addOrientation(index, dist, energy, force2, torque, weight, &wrong),
                  gmx::InternalError);
-    const std::vector<double> wrongSize = { 1, 2 };
-    EXPECT_THROW(with.addOrientation(index, dist, energy, force2, torque, weight, &wrongSize),
+    wrong = structure;
+    wrong.phi2 = { 1 };
+    EXPECT_THROW(with.addOrientation(index, dist, energy, force2, torque, weight, &wrong),
                  gmx::InternalError);
-    EXPECT_NO_THROW(with.addOrientation(index, dist, energy, force2, torque, weight, &efluct, &ubeta));
+    wrong.chi = { 1 };
+    EXPECT_NO_THROW(with.addOrientation(index, dist, energy, force2, torque, weight, &wrong));
 }
 
 TEST(B2DataTest, EnergyBelowEMin)
