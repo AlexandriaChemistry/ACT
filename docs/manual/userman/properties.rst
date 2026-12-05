@@ -496,7 +496,17 @@ With *-dbdt* the first derivative of Eqn. :eq:`b2pi` with respect to the tempera
 
 .. math:: \frac{\partial \left< f \right>}{\partial\beta} = -\left< e^{-\beta \bar{u}_{12}} \left( \bar{u}_{12} - \frac{1}{2P}\sum_{k=1}^P\sum_i (\mathbf{q}_{i,k}-\bar{\mathbf{q}}_i)\cdot\mathbf{F}^{12}_{i,k} \right) \right> - \left< f \left( \varepsilon_1 - \left<\varepsilon_1\right> + \varepsilon_2 - \left<\varepsilon_2\right> \right) \right>
 
-where :math:`\bar{u}_{12}` is the average of the interaction energy over the beads, :math:`\mathbf{F}^{12}_{i,k}` the intermolecular force on atom :math:`i` in bead :math:`k`, and :math:`\varepsilon = \frac{3N}{2}k_BT - \frac{1}{2P}\sum_{k,i}(\mathbf{q}_{i,k}-\bar{\mathbf{q}}_i)\cdot\mathbf{F}_{i,k} + \frac{1}{P}\sum_k V(\mathbf{q}_k)`. Unlike the primitive estimator, the fluctuations of this one do not grow with the number of beads. For argon at 80 K, the standard error of :math:`dB_2/dT` is then about 0.02 % (0.004 cm\ :sup:`3`/(mol K)), and the derivative agrees with the Wigner-Kirkwood series. The forces of the dimers are needed, which makes the calculation slower. The log file, the json output and the file of *-db2* give :math:`dB_2/dT` of the total with its standard error. The second derivative is not computed for path integrals.
+where :math:`\bar{u}_{12}` is the average of the interaction energy over the beads, :math:`\mathbf{F}^{12}_{i,k}` the intermolecular force on atom :math:`i` in bead :math:`k`, and :math:`\varepsilon = \frac{3N}{2}k_BT - \frac{1}{2P}\sum_{k,i}(\mathbf{q}_{i,k}-\bar{\mathbf{q}}_i)\cdot\mathbf{F}_{i,k} + \frac{1}{P}\sum_k V(\mathbf{q}_k)`. Unlike the primitive estimator, the fluctuations of this one do not grow with the number of beads. For argon at 80 K, the standard error of :math:`dB_2/dT` is then about 0.02 % (0.004 cm\ :sup:`3`/(mol K)), and the derivative agrees with the Wigner-Kirkwood series. The forces of the dimers are needed, which makes the calculation slower.
+
+The second derivative follows in the same way,
+
+.. math:: \frac{\partial^2 \left< f \right>}{\partial\beta^2} = \left< f'' \right> - 2\left< f'\,\delta S' \right> - \left< f\,\delta S'' \right> + \left< f \left[ (\delta S')^2 - \left<(\delta S')^2\right> \right] \right>
+
+where :math:`e^{-S}` is the weight of the two ring polymers in the scaled coordinates, :math:`S' = \varepsilon_1 + \varepsilon_2` apart from a constant, :math:`\delta` denotes the difference from the average, and :math:`f'` and :math:`f''` are the derivatives of the Mayer function at fixed scaled coordinates. Besides the centroid virial these need the centroid curvature, the second derivative of the energy when the distances of the beads to their centroids are scaled,
+
+.. math:: C = \sum_{k=1}^P\sum_{i,j} (\mathbf{q}_{i,k}-\bar{\mathbf{q}}_i)\cdot\frac{\partial^2 V}{\partial\mathbf{q}_{i,k}\partial\mathbf{q}_{j,k}}\cdot(\mathbf{q}_{j,k}-\bar{\mathbf{q}}_j)
+
+which is computed from the centroid virial at distances scaled by 1.01 and 0.99, for the monomers and for the dimers, the latter as the intermolecular part. This is the double virial estimator of the heat capacity of path integrals :cite:p:`Glaesemann2002a`, applied to the second virial. The fluctuations again do not grow with the number of beads: for flexible SPC/E water with 8 beads at 600 K the standard error of :math:`d^2B_2/dT^2` is about 3 %, a little larger than that of :math:`dB_2/dT`, and the dimers are computed three times. The log file, the json output and the file of *-db2* give both derivatives of the total with their standard errors.
 
 The average in Eqn. :eq:`b2pi`, and the corresponding one for rigid molecules, also gives the potential of mean force along the distance between the centers of mass,
 

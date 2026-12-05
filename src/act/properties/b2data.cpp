@@ -193,24 +193,22 @@ void B2Data::addOrientation(const std::vector<size_t>    &index,
                             const std::vector<double>     force2[2],
                             const std::vector<gmx::RVec>  torque[2],
                             const std::vector<double>    &weight,
-                            const std::vector<double>    *efluct,
-                            const std::vector<double>    *ubeta)
+                            const StructureDerivatives   *structure)
 {
     size_t ndimer = index.size();
     if (dist.size() != ndimer || energy.size() != ndimer || weight.size() != ndimer ||
         force2[0].size() != ndimer || force2[1].size() != ndimer ||
         torque[0].size() != ndimer || torque[1].size() != ndimer ||
-        (efluct && efluct->size() != ndimer) || (ubeta && ubeta->size() != ndimer))
+        (structure && (structure->efluct.size() != ndimer ||
+                       (!structure->ubeta.empty() && structure->ubeta.size() != ndimer) ||
+                       (!structure->phi2.empty() && structure->phi2.size() != ndimer) ||
+                       structure->chi.size() != structure->phi2.size())))
     {
         GMX_THROW(gmx::InternalError("Inconsistent number of dimers"));
     }
-    if ((efluct || ubeta) && !derivatives_)
+    if (structure && !derivatives_)
     {
-        GMX_THROW(gmx::InternalError("Energy fluctuations need the sums of the derivatives"));
-    }
-    if (ubeta && !efluct)
-    {
-        GMX_THROW(gmx::InternalError("The derivatives of the energies need the energy fluctuations"));
+        GMX_THROW(gmx::InternalError("The derivatives of the structures need the sums of the derivatives"));
     }
     // Whether the dimers are in the order of their distances
     bool inOrder = true;
@@ -237,8 +235,7 @@ void B2Data::addOrientation(const std::vector<size_t>    &index,
         // Added at once, after the orientations before it
         flush();
         const Orientation one = { energy, weight, { force2[0], force2[1] }, { torque[0], torque[1] },
-                                  efluct ? *efluct : std::vector<double>(),
-                                  ubeta ? *ubeta : std::vector<double>() };
+                                  structure ? *structure : StructureDerivatives() };
         addRange(one, index.data(), 0, ndimer);
         return;
     }
@@ -255,15 +252,16 @@ void B2Data::addOrientation(const std::vector<size_t>    &index,
         o.force2[kk].assign(force2[kk].begin(), force2[kk].end());
         o.torque[kk].assign(torque[kk].begin(), torque[kk].end());
     }
-    o.efluct.clear();
-    o.ubeta.clear();
-    if (efluct)
+    if (structure)
     {
-        o.efluct.assign(efluct->begin(), efluct->end());
+        o.structure = *structure;
     }
-    if (ubeta)
+    else
     {
-        o.ubeta.assign(ubeta->begin(), ubeta->end());
+        o.structure.efluct.clear();
+        o.structure.ubeta.clear();
+        o.structure.phi2.clear();
+        o.structure.chi.clear();
     }
     if (npending_ == maxPending_)
     {
@@ -344,18 +342,31 @@ void B2Data::addTerms(const Orientation &o,
             s2[t] += g[t] > 0 ? u*ug : 0.0;
         }
     }
-    if (!o.efluct.empty())
+    const auto &sd = o.structure;
+    if (!sd.efluct.empty())
     {
         // The change of the distribution of the structures with the
-        // temperature: minus the covariance of the Mayer function with
-        // the energy estimator, and the change of the energy of the
-        // structures with beta, see addOrientation
-        double  we = w*o.efluct[ii];
-        double  wu = o.ubeta.empty() ? 0.0 : w*o.ubeta[ii];
-        double *s1 = s + (sumUg + sumU12)*stride;
+        // temperature and of the energy of the structures with beta, see
+        // StructureDerivatives. The sums above have u g and u^2 g, for
+        // f' = -g Phi' and f'' = g (Phi'^2 - Phi'') the differences are
+        // added. The first derivative sum has the opposite sign.
+        double  e    = sd.efluct[ii];
+        double  ub   = sd.ubeta.empty() ? 0.0 : sd.ubeta[ii];
+        double  phi1 = u + ub;
+        double *s1   = s + (sumUg + sumU12)*stride;
         for(size_t t = 0; t < nT; t++)
         {
-            s1[t] += we*(g[t] - 1) + (g[t] > 0 ? wu*g[t] : 0.0);
+            s1[t] += w*(e*(g[t] - 1) + (g[t] > 0 ? ub*g[t] : 0.0));
+        }
+        if (!sd.phi2.empty())
+        {
+            double  gterm = phi1*phi1 - u*u - sd.phi2[ii] + 2*phi1*e;
+            double  chi   = sd.chi[ii];
+            double *s2    = s + (sumU2g + sumU12)*stride;
+            for(size_t t = 0; t < nT; t++)
+            {
+                s2[t] += w*((g[t] > 0 ? g[t]*gterm : 0.0) - (g[t] - 1)*chi);
+            }
         }
     }
 }
@@ -399,7 +410,7 @@ void B2Data::addRange(const Orientation &o,
             }
             // Otherwise the terms at temperatures with a Boltzmann factor
             // of zero would not be zero
-            if (finite && o.efluct.empty() &&
+            if (finite && o.structure.efluct.empty() &&
                 addB2TermsExplicitSimd(tstride_, betaPadded_.data(), energy, overlap, w, wx,
                                        &sum(j, 0, 0), tstride_, derivatives_))
             {
