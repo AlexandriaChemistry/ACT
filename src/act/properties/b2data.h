@@ -135,6 +135,10 @@ private:
         std::vector<double>    force2[2];
         //! Torque on each molecule of each dimer
         std::vector<gmx::RVec> torque[2];
+        //! Fluctuation of the energy of the structures of each dimer, may be empty, see addOrientation
+        std::vector<double>    efluct;
+        //! Change of the energy of each dimer with beta, may be empty, see addOrientation
+        std::vector<double>    ubeta;
     };
     //! Number of orientations kept before they are added to the sums, see flush
     static constexpr size_t             maxPending_ = 32;
@@ -274,13 +278,33 @@ public:
      * \param[in] force2 Squared force on each molecule of each dimer
      * \param[in] torque Torque on each molecule of each dimer
      * \param[in] weight Weight of each dimer, see DimerGenerator
+     * \param[in] efluct For monomers with a distribution of structures
+     *                   that depends on the temperature, such as ring
+     *                   polymers, the energy estimator of the structures
+     *                   of each dimer minus its average, which is minus
+     *                   the derivative to beta of the logarithm of their
+     *                   weight, see RingPolymer::energy. The Mayer function
+     *                   times it is added to the sum of the first
+     *                   derivative of the Mayer function, such that
+     *                   integrateDerivatives gives the first derivative of
+     *                   the classical second virial with the change of the
+     *                   distribution. The second derivative is then not
+     *                   complete. Only with derivatives, may be nullptr.
+     * \param[in] ubeta  With efluct, beta times the derivative to beta of
+     *                   the energy of each dimer, if the structures change
+     *                   with beta in the variables in which their weight is
+     *                   given, such as the distances of the beads to their
+     *                   centroid. The Boltzmann factor times it is added to
+     *                   the same sum. May be nullptr.
      */
     void addOrientation(const std::vector<size_t>    &index,
                         const std::vector<double>    &dist,
                         const std::vector<double>    &energy,
                         const std::vector<double>     force2[2],
                         const std::vector<gmx::RVec>  torque[2],
-                        const std::vector<double>    &weight);
+                        const std::vector<double>    &weight,
+                        const std::vector<double>    *efluct = nullptr,
+                        const std::vector<double>    *ubeta  = nullptr);
 
     /*! \brief Do the integration of the exponent weight functions
      * Compute classical B2 and quantum correction. The bins hold equidistant

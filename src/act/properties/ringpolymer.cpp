@@ -554,6 +554,11 @@ double RingPolymerSampler::potentialEnergy() const
 
 double RingPolymerSampler::kineticEnergy() const
 {
+    return 0.5*mass_.size()*kTP_/nbeads_ - 0.5*centroidVirial()/nbeads_;
+}
+
+double RingPolymerSampler::centroidVirial() const
+{
     size_t n      = mass_.size();
     double virial = 0;
     for(size_t d = 0; d < n; d++)
@@ -569,7 +574,7 @@ double RingPolymerSampler::kineticEnergy() const
             virial += (q_[n*j + d] - qc)*f_[n*j + d];
         }
     }
-    return 0.5*n*kTP_/nbeads_ - 0.5*virial/nbeads_;
+    return virial;
 }
 
 double RingPolymerSampler::primitiveKineticEnergy() const
@@ -668,7 +673,9 @@ RingPolymer RingPolymerSampler::polymer() const
     }
     RingPolymer rp;
     rp.x.resize(nbeads_);
-    rp.epot = epot_;
+    rp.epot   = epot_;
+    rp.energy = kineticEnergy() + potentialEnergy();
+    rp.virial = centroidVirial();
     for(size_t j = 0; j < nbeads_; j++)
     {
         const auto xb = set_.data.x(j);

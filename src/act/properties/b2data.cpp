@@ -192,14 +192,25 @@ void B2Data::addOrientation(const std::vector<size_t>    &index,
                             const std::vector<double>    &energy,
                             const std::vector<double>     force2[2],
                             const std::vector<gmx::RVec>  torque[2],
-                            const std::vector<double>    &weight)
+                            const std::vector<double>    &weight,
+                            const std::vector<double>    *efluct,
+                            const std::vector<double>    *ubeta)
 {
     size_t ndimer = index.size();
     if (dist.size() != ndimer || energy.size() != ndimer || weight.size() != ndimer ||
         force2[0].size() != ndimer || force2[1].size() != ndimer ||
-        torque[0].size() != ndimer || torque[1].size() != ndimer)
+        torque[0].size() != ndimer || torque[1].size() != ndimer ||
+        (efluct && efluct->size() != ndimer) || (ubeta && ubeta->size() != ndimer))
     {
         GMX_THROW(gmx::InternalError("Inconsistent number of dimers"));
+    }
+    if ((efluct || ubeta) && !derivatives_)
+    {
+        GMX_THROW(gmx::InternalError("Energy fluctuations need the sums of the derivatives"));
+    }
+    if (ubeta && !efluct)
+    {
+        GMX_THROW(gmx::InternalError("The derivatives of the energies need the energy fluctuations"));
     }
     // Whether the dimers are in the order of their distances
     bool inOrder = true;
@@ -225,7 +236,9 @@ void B2Data::addOrientation(const std::vector<size_t>    &index,
     {
         // Added at once, after the orientations before it
         flush();
-        const Orientation one = { energy, weight, { force2[0], force2[1] }, { torque[0], torque[1] } };
+        const Orientation one = { energy, weight, { force2[0], force2[1] }, { torque[0], torque[1] },
+                                  efluct ? *efluct : std::vector<double>(),
+                                  ubeta ? *ubeta : std::vector<double>() };
         addRange(one, index.data(), 0, ndimer);
         return;
     }
@@ -241,6 +254,16 @@ void B2Data::addOrientation(const std::vector<size_t>    &index,
     {
         o.force2[kk].assign(force2[kk].begin(), force2[kk].end());
         o.torque[kk].assign(torque[kk].begin(), torque[kk].end());
+    }
+    o.efluct.clear();
+    o.ubeta.clear();
+    if (efluct)
+    {
+        o.efluct.assign(efluct->begin(), efluct->end());
+    }
+    if (ubeta)
+    {
+        o.ubeta.assign(ubeta->begin(), ubeta->end());
     }
     if (npending_ == maxPending_)
     {
@@ -321,6 +344,20 @@ void B2Data::addTerms(const Orientation &o,
             s2[t] += g[t] > 0 ? u*ug : 0.0;
         }
     }
+    if (!o.efluct.empty())
+    {
+        // The change of the distribution of the structures with the
+        // temperature: minus the covariance of the Mayer function with
+        // the energy estimator, and the change of the energy of the
+        // structures with beta, see addOrientation
+        double  we = w*o.efluct[ii];
+        double  wu = o.ubeta.empty() ? 0.0 : w*o.ubeta[ii];
+        double *s1 = s + (sumUg + sumU12)*stride;
+        for(size_t t = 0; t < nT; t++)
+        {
+            s1[t] += we*(g[t] - 1) + (g[t] > 0 ? wu*g[t] : 0.0);
+        }
+    }
 }
 
 void B2Data::addRange(const Orientation &o,
@@ -362,7 +399,7 @@ void B2Data::addRange(const Orientation &o,
             }
             // Otherwise the terms at temperatures with a Boltzmann factor
             // of zero would not be zero
-            if (finite &&
+            if (finite && o.efluct.empty() &&
                 addB2TermsExplicitSimd(tstride_, betaPadded_.data(), energy, overlap, w, wx,
                                        &sum(j, 0, 0), tstride_, derivatives_))
             {

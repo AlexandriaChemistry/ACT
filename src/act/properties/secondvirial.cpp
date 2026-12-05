@@ -158,7 +158,7 @@ void ReRunner::addOptions(std::vector<t_pargs>      *pargs,
         { "-totalOnly", FALSE, etBOOL, {&totalOnly_},
           "Plot the total B2(T) only and not the components" },
         { "-dbdt", FALSE, etBOOL, {&derivatives_},
-          "Compute the first and second temperature derivatives of the second virial and of its quantum corrections, from the same dimers as the second virial itself. They are in the log and the json file, and plotted with [TT]-db2[tt]. Only for rigid monomers." },
+          "Compute the first and second temperature derivatives of the second virial and of its quantum corrections, from the same dimers as the second virial itself. They are in the log and the json file, and plotted with [TT]-db2[tt]. With [TT]-nbeads[tt] only the first derivative of the total, which needs the forces of the dimers." },
         { "-block", FALSE, etINT, {&blockSize_},
           "Largest number of distances of an orientation that are computed together, the distances are divided into blocks of equal size. 0 means all of them. Blocks of a few hundred distances fit in the cache of a core, which is faster than computing all distances at once, in particular when many processes share a processor." },
         { "-emin", FALSE, etREAL, {&eMin_},
@@ -279,10 +279,6 @@ void ReRunner::validate() const
         {
             GMX_THROW(gmx::InvalidInputError("Flexible monomers (-nbeads, -flex) cannot be combined with dimers from a trajectory (-traj)"));
         }
-        if (derivatives_)
-        {
-            GMX_THROW(gmx::InvalidInputError("The temperature derivatives of the second virial (-dbdt) are only computed for rigid monomers, not with -nbeads or -flex"));
-        }
     }
 }
 
@@ -318,12 +314,15 @@ void ReRunner::addB2(JsonTree *jtree)
     }
     JsonTree b2tree("Second virial coefficients");
     b2tree.addObject(JsonTree("Unit", "cm^3/mol"));
-    if (derivatives_ && nbeads_ == 0)
+    bool flexible = nbeads_ > 0 && b2err_.size() == T.size();
+    if (derivatives_)
     {
         b2tree.addObject(JsonTree("Unit of dB2/dT", "cm^3/(mol K)"));
-        b2tree.addObject(JsonTree("Unit of d2B2/dT2", "cm^3/(mol K^2)"));
+        if (!flexible)
+        {
+            b2tree.addObject(JsonTree("Unit of d2B2/dT2", "cm^3/(mol K^2)"));
+        }
     }
-    bool flexible = nbeads_ > 0 && b2err_.size() == T.size();
     if (flexible)
     {
         b2tree.addObject(JsonTree("Beads", nbeads_));
@@ -336,6 +335,11 @@ void ReRunner::addB2(JsonTree *jtree)
             // The path integral has no components
             ttree.addObject(JsonTree(b2TypeToString(b2Type::Total), b2t_[b2Type::Total][ii]));
             ttree.addObject(JsonTree("Standard error", b2err_[ii]));
+            if (derivatives_ && db2err_.size() == T.size())
+            {
+                ttree.addObject(JsonTree("dB2/dT", db2dT_[b2Type::Total][ii]));
+                ttree.addObject(JsonTree("Standard error of dB2/dT", db2err_[ii]));
+            }
         }
         else
         {
@@ -415,6 +419,20 @@ void ReRunner::plotB2Derivatives(const std::string &file)
     auto T = temperatures();
     if (file.empty() || db2dT_[b2Type::Total].size() != T.size())
     {
+        return;
+    }
+    if (db2err_.size() == T.size())
+    {
+        // Flexible monomers: the first derivative of the total and its standard error
+        FILE *fp = xvgropen(file.c_str(), "Temperature derivative of the second virial",
+                            "Temperature (K)", "cm^3/(mol K)", oenv_);
+        const std::vector<std::string> legend = { "dB2/dT Total", "Standard error" };
+        xvgrLegend(fp, legend, oenv_);
+        for(size_t ii = 0; ii < T.size(); ii++)
+        {
+            fprintf(fp, "%10g  %12.6g  %12.6g\n", T[ii], db2dT_[b2Type::Total][ii], db2err_[ii]);
+        }
+        xvgrclose(fp);
         return;
     }
     FILE *fp = xvgropen(file.c_str(), "Temperature derivatives of the second virial",
@@ -708,6 +726,25 @@ static void plotMayerCurves(const std::string                      &file,
     xvgrclose(fp);
 }
 
+/*! \brief The standard error of the mean of independent parts
+ * \param[in] parts The value of each part, at least two
+ * \return the standard error of their average
+ */
+static double standardError(const std::vector<double> &parts)
+{
+    double n    = parts.size();
+    double mean = 0, var = 0;
+    for(auto b : parts)
+    {
+        mean += b/n;
+    }
+    for(auto b : parts)
+    {
+        var += gmx::square(b - mean);
+    }
+    return std::sqrt(var/(n*(n - 1)));
+}
+
 void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
                                  MsgHandler          *msghandler,
                                  const ForceField    *pd,
@@ -753,6 +790,15 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
         b2t_[b2b.first].assign(Temperature.size(), 0.0);
     }
     b2err_.assign(Temperature.size(), 0.0);
+    db2dT_.clear();
+    d2b2dT2_.clear();
+    db2err_.clear();
+    if (derivatives_)
+    {
+        // Only the first derivative of the total
+        db2dT_[b2Type::Total].assign(Temperature.size(), 0.0);
+        db2err_.assign(Temperature.size(), 0.0);
+    }
 
     auto               &timings       = Timings::instance();
     static const size_t prepareTimer  = timings.index("Dimer generation");
@@ -799,7 +845,8 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
     ShellOptions shellOptions;
     shellOptions.resetShells = false;
     shellOptions.energyTerms = false;
-    shellOptions.forces      = false;
+    // The forces give the temperature derivative, see below
+    shellOptions.forces      = derivatives_;
     // Different random numbers for each process, temperature and purpose
     std::uint32_t baseSeed = gendimers_.seed();
     if (0 == baseSeed)
@@ -818,7 +865,17 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
     };
     // Kept to use the memory again
     std::vector<gmx::RVec>    xflat[2], xrot[2];
-    std::vector<double>       dimEnergy(ndist), dimWeight(ndist);
+    std::vector<double>       dimEnergy(ndist), dimWeight(ndist), dimFluct(ndist), dimUbeta(ndist);
+    // The centroids of the particles of the monomers, and whether they have a mass
+    std::vector<gmx::DVec>    centroid[2];
+    std::vector<bool>         massive[2];
+    for(int kk = 0; kk < 2; kk++)
+    {
+        for(const auto &atom : tops[kk].atoms())
+        {
+            massive[kk].push_back(atom.mass() > 0);
+        }
+    }
     std::vector<size_t>       dimIndex(ndist);
     const std::vector<double>    noForce2[2] = { std::vector<double>(ndist, 0.0), std::vector<double>(ndist, 0.0) };
     const std::vector<gmx::RVec> noTorque[2] = { std::vector<gmx::RVec>(ndist, { 0, 0, 0 }),
@@ -866,6 +923,29 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
             averages.insert(averages.end(), { aver.n, aver.epot, aver.ekin, aver.gyration2 });
         }
         timings.stop(samplingTimer);
+        // The averages of the energy estimators of the structures of all
+        // processes, for the temperature derivative
+        std::vector<double> emean = { 0, 0, 0, 0 };
+        if (derivatives_)
+        {
+            for(int kk = 0; kk < 2; kk++)
+            {
+                for(const auto &rp : pool[kk])
+                {
+                    emean[2*kk]     += rp.energy;
+                    emean[2*kk + 1] += 1;
+                }
+            }
+            cr->sumd_master(static_cast<int>(emean.size()), emean.data());
+            if (cr->isMaster())
+            {
+                for(int kk = 0; kk < 2; kk++)
+                {
+                    emean[2*kk] /= std::max(emean[2*kk + 1], 1.0);
+                }
+            }
+            cr->bcast(&emean, cr->comm_world());
+        }
         cr->sumd_master(static_cast<int>(averages.size()), averages.data());
         if (cr->isMaster())
         {
@@ -883,7 +963,7 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
         // The orientations, in parts for the standard error
         gendimers_.resetRandom();
         std::mt19937        pick(seedFor(iTemp, 2));
-        std::vector<B2Data> b2blocks(nStatBlocks, B2Data(ndist, { T }, eMin_));
+        std::vector<B2Data> b2blocks(nStatBlocks, B2Data(ndist, { T }, eMin_, derivatives_));
         size_t              norient = 0;
         int                 ndone   = 0;
         for(size_t iround = 0; iround < rounds.size(); iround++)
@@ -924,6 +1004,23 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
                     }
                 }
                 double weight = gendimers_.rotateNext(xflat, xrot);
+                if (derivatives_)
+                {
+                    for(int kk = 0; kk < 2; kk++)
+                    {
+                        centroid[kk].assign(natom[kk], { 0, 0, 0 });
+                        for(size_t k = 0; k < P; k++)
+                        {
+                            for(size_t a = 0; a < natom[kk]; a++)
+                            {
+                                for(int m = 0; m < DIM; m++)
+                                {
+                                    centroid[kk][a][m] += xrot[kk][k*natom[kk] + a][m]/P;
+                                }
+                            }
+                        }
+                    }
+                }
                 timings.stop(prepareTimer);
                 timings.start(energyTimer);
                 for(size_t b0 = 0; b0 < ndist; b0 += block)
@@ -991,11 +1088,48 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
                         }
                         dimEnergy[b0 + id] = u;
                         dimWeight[b0 + id] = weight;
+                        // The fluctuation of the energy of the structures,
+                        // the same at all distances
+                        dimFluct[b0 + id]  = derivatives_ ? (rp[0]->energy - emean[0] + rp[1]->energy - emean[2]) : 0.0;
+                        if (derivatives_)
+                        {
+                            // The beads move away from their centroids with
+                            // the square root of beta, which changes the
+                            // interaction energy by the centroid virial of
+                            // the intermolecular forces: that of the dimer
+                            // minus those of the monomers
+                            double virial = 0;
+                            for(size_t k = 0; k < P; k++)
+                            {
+                                const auto f = data.f(id*P + k);
+                                for(int kk = 0; kk < 2; kk++)
+                                {
+                                    size_t           kb  = kk == 0 ? k : (k + shift) % P;
+                                    size_t           off = kk == 0 ? 0 : natom[0];
+                                    const gmx::RVec *x   = xrot[kk].data() + kb*natom[kk];
+                                    for(size_t a = 0; a < natom[kk]; a++)
+                                    {
+                                        if (massive[kk][a])
+                                        {
+                                            for(int m = 0; m < DIM; m++)
+                                            {
+                                                virial += (x[a][m] - centroid[kk][a][m])*f[off + a][m];
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            virial -= rp[0]->virial + rp[1]->virial;
+                            // beta times the derivative of the energy to beta
+                            dimUbeta[b0 + id] = -0.5*virial/P;
+                        }
                     }
                 }
                 timings.stop(energyTimer);
                 const ScopedTimer scoped(addTimer);
-                b2blocks[part].addOrientation(dimIndex, dist, dimEnergy, noForce2, noTorque, dimWeight);
+                b2blocks[part].addOrientation(dimIndex, dist, dimEnergy, noForce2, noTorque, dimWeight,
+                                              derivatives_ ? &dimFluct : nullptr,
+                                              derivatives_ ? &dimUbeta : nullptr);
                 norient += 1;
             }
             ndone = nround;
@@ -1003,8 +1137,8 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
             // the next rounds. The second virial of each part gives the
             // standard error of that of all of them.
             timings.start(sumTimer);
-            B2Data              b2total(ndist, { T }, eMin_);
-            std::vector<double> bpart;
+            B2Data              b2total(ndist, { T }, eMin_, derivatives_);
+            std::vector<double> bpart, dbpart;
             // The Mayer function of each part, for its standard error
             std::vector<std::vector<double>> mayerParts;
             b2total.setDistances(dist);
@@ -1022,6 +1156,12 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
                                        &Bclass, &BqmForce, &BqmTorque1, &BqmTorque2);
                         bpart.push_back(Bclass*fac);
                         mayerParts.push_back(part.mayer(0));
+                        if (derivatives_)
+                        {
+                            B2Data::Terms first, second;
+                            part.integrateDerivatives(msghandler, 0, masses, noInertia, &first, &second);
+                            dbpart.push_back(first.classical*fac);
+                        }
                     }
                     b2total.add(&part);
                 }
@@ -1037,22 +1177,30 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
                 double err = 0;
                 if (bpart.size() == nStatBlocks)
                 {
-                    double mean = 0, var = 0;
-                    for(auto b : bpart)
-                    {
-                        mean += b/nStatBlocks;
-                    }
-                    for(auto b : bpart)
-                    {
-                        var += gmx::square(b - mean);
-                    }
-                    err = std::sqrt(var/(nStatBlocks*(nStatBlocks - 1)));
+                    err = standardError(bpart);
                 }
                 b2rounds[iround][iTemp]    = b2;
                 b2t_[b2Type::Total][iTemp] = b2;
                 b2err_[iTemp]              = err;
                 msghandler->write(gmx::formatString("Second virial coefficient from %d dimer orientations: %.2f +/- %.2f cm^3/mol",
                                                     nround, b2, err));
+                if (derivatives_)
+                {
+                    // Only the first derivative, the classical one is the
+                    // total, since there are no quantum corrections
+                    B2Data::Terms first, second;
+                    b2total.integrateDerivatives(msghandler, 0, masses, noInertia, &first, &second);
+                    double db2  = first.classical*fac;
+                    double derr = 0;
+                    if (dbpart.size() == nStatBlocks)
+                    {
+                        derr = standardError(dbpart);
+                    }
+                    db2dT_[b2Type::Total][iTemp] = db2;
+                    db2err_[iTemp]               = derr;
+                    msghandler->write(gmx::formatString("First temperature derivative dB2/dT: %.4g +/- %.2g cm^3/(mol K)",
+                                                        db2, derr));
+                }
                 if (b2total.nOverlap() > 0)
                 {
                     msghandler->msg(ACTStatus::Warning,
@@ -1109,12 +1257,26 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
     }
     msghandler->write(gmx::formatString("\nSecond virial coefficient (cm^3/mol) of flexible monomers with %zu bead%s from %d dimer orientations",
                                         P, P == 1 ? "" : "s", maxdimer));
-    msghandler->write(gmx::formatString("%11s  %16s  %16s", "Temperature",
-                                        b2TypeToString(b2Type::Total).c_str(), "Standard error"));
+    auto title = gmx::formatString("%11s  %16s  %16s", "Temperature",
+                                   b2TypeToString(b2Type::Total).c_str(), "Standard error");
+    if (derivatives_)
+    {
+        title += gmx::formatString("  %16s  %16s", "dB2/dT", "Standard error");
+    }
+    msghandler->write(title);
     for(size_t iTemp = 0; iTemp < Temperature.size(); iTemp++)
     {
-        msghandler->write(gmx::formatString("%11.2f  %16.2f  %16.2f", Temperature[iTemp],
-                                            b2t_[b2Type::Total][iTemp], b2err_[iTemp]));
+        auto line = gmx::formatString("%11.2f  %16.2f  %16.2f", Temperature[iTemp],
+                                      b2t_[b2Type::Total][iTemp], b2err_[iTemp]);
+        if (derivatives_)
+        {
+            line += gmx::formatString("  %16.5g  %16.2g", db2dT_[b2Type::Total][iTemp], db2err_[iTemp]);
+        }
+        msghandler->write(line);
+    }
+    if (derivatives_)
+    {
+        msghandler->write("dB2/dT in cm^3/(mol K) includes the change of the structures of the monomers with the temperature, from the centroid virial estimator of the ring polymers.");
     }
     if (RandAlg::Gauss == gendimers_.randAlg())
     {
@@ -1149,6 +1311,7 @@ void ReRunner::runB2PathIntegral(CommunicationRecord *cr,
     {
         plotB2temp(b2File_.c_str());
     }
+    plotB2Derivatives(db2File_);
 }
 
 void ReRunner::runB2(CommunicationRecord *cr,

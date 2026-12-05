@@ -99,6 +99,18 @@ struct RingPolymer
     std::vector<std::vector<gmx::RVec>> x;
     //! The potential energy of each bead in kJ/mol, with relaxed shells
     std::vector<double>                 epot;
+    /*! \brief The centroid virial estimator of the energy in kJ/mol
+     * The kinetic energy of RingPolymerSampler::kineticEnergy plus the
+     * average potential energy of the beads. Apart from a constant it is
+     * minus the derivative to \f$\beta\f$ of the logarithm of the weight
+     * of the configuration, when the distances of the beads to their
+     * centroid scale with \f$\sqrt{\beta}\f$, such that the springs do
+     * not depend on the temperature. This gives the temperature derivatives
+     * of averages over configurations.
+     */
+    double                              energy = 0;
+    //! The centroid virial in kJ/mol, see RingPolymerSampler::centroidVirial
+    double                              virial = 0;
 };
 
 //! Averages over the configurations of a ring polymer simulation
@@ -275,6 +287,13 @@ public:
      * \return the kinetic energy in kJ/mol
      */
     double kineticEnergy() const;
+
+    /*! \brief The centroid virial
+     * \f[ \sum_{k=1}^P\sum_i ({\bf q}_{i,k}-\bar{\bf q}_i)\cdot{\bf F}_{i,k} \f]
+     * over the particles with a mass, see kineticEnergy.
+     * \return the virial in kJ/mol
+     */
+    double centroidVirial() const;
 
     /*! \brief The primitive estimator of the kinetic energy
      * \f[ K = \frac{3NP}{2}k_B T - \sum_{k=1}^P\sum_i \frac{m_i P}{2\beta^2\hbar^2}
