@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>3.6. Parameter Redundancy &#8212; ACT 1.97 documentation</title>
+    <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=03e43079" />
+    <link rel="stylesheet" type="text/css" href="../_static/classic.css?v=2bf1fcf8" />
+    <link rel="stylesheet" type="text/css" href="../_static/mystnb.11b39860a7a0cbfd473a3ad8a317855267ff0bd372690045ca344a6b62be495e.css" />
+    <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="../_static/togglebutton.css?v=9c3e77be" />
+    <link rel="stylesheet" type="text/css" href="../_static/sphinx_lesson.css?v=e9df6548" />
+    <link rel="stylesheet" type="text/css" href="../_static/term_role_formatting.css?v=4194e21c" />
+    <link rel="stylesheet" type="text/css" href="../_static/sphinx_rtd_theme_ext_color_contrast.css?v=01954304" />
+    
+    <script src="../_static/documentation_options.js?v=e5c7b13b"></script>
+    <script src="../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../_static/copybutton.js?v=6dbb43f8"></script>
+    <script src="../_static/minipres.js?v=a0d29692"></script>
+    <script>let toggleHintShow = 'Click to show';</script>
+    <script>let toggleHintHide = 'Click to hide';</script>
+    <script>let toggleOpenOnPrint = 'true';</script>
+    <script src="../_static/togglebutton.js?v=b8b12719"></script>
+    <script>var togglebuttonSelector = '.toggle, .admonition.dropdown';</script>
+    <script>window.MathJax = {"options": {"processHtmlClass": "tex2jax_process|mathjax_process|math|output_area"}}</script>
+    <script defer="defer" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="3.7. Force field design" href="ffdesign.html" />
+    <link rel="prev" title="3.5. Sensitivity Analysis" href="sensitivity.html" /> 
+  </head><body>
+    <div class="related" role="navigation" aria-label="Related">
+      <h3>Navigation</h3>
+      <ul>
+        <li class="right" style="margin-right: 10px">
+          <a href="../genindex.html" title="General Index"
+             accesskey="I">index</a></li>
+        <li class="right" >
+          <a href="../py-modindex.html" title="Python Module Index"
+             >modules</a> |</li>
+        <li class="right" >
+          <a href="ffdesign.html" title="3.7. Force field design"
+             accesskey="N">next</a> |</li>
+        <li class="right" >
+          <a href="sensitivity.html" title="3.5. Sensitivity Analysis"
+             accesskey="P">previous</a> |</li>
+        <li class="nav-item nav-item-0"><a href="../index.html">ACT 1.97 documentation</a> &#187;</li>
+          <li class="nav-item nav-item-1"><a href="header.html" accesskey="U"><span class="section-number">3. </span>Reference Manual</a> &#187;</li>
+        <li class="nav-item nav-item-this"><a href=""><span class="section-number">3.6. </span>Parameter Redundancy</a></li> 
+      </ul>
+    </div>  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          <div class="body" role="main">
+            
+  <section id="parameter-redundancy">
+<span id="sec-redundancy"></span><h1><span class="section-number">3.6. </span>Parameter Redundancy<a class="headerlink" href="#parameter-redundancy" title="Link to this heading">¶</a></h1>
+<p id="index-0">Some force field parameters change the training observables only in a fixed
+combination with other parameters. Training then cannot determine each of them:
+any change of one can be undone by a change of the others, and an MCMC chain
+wanders along such a combination without changing <span class="math notranslate nohighlight">\(\chi^2\)</span>. Parameters on
+which no trained observable depends at all are the extreme case: every move is
+accepted, which costs steps, and the force field that is written holds an
+arbitrary value. The ACT finds these redundancies exactly from the topologies of
+the training set, since the three kinds that matter are linear in the parameters.</p>
+<section id="additive-energy-constants">
+<h2><span class="section-number">3.6.1. </span>Additive energy constants<a class="headerlink" href="#additive-energy-constants" title="Link to this heading">¶</a></h2>
+<p>Several bonded potentials have a parameter that adds a constant to the energy at
+every geometry: <em>bondenergy</em> of the harmonic bond (Eq. <a class="reference internal" href="energy.html#equation-harmonic-bond">(3.50)</a>),
+<span class="math notranslate nohighlight">\(D^0\)</span> of the Morse potential (Eq. <a class="reference internal" href="energy.html#equation-morse">(3.51)</a>), <span class="math notranslate nohighlight">\(c_0\)</span> of the Fourier
+dihedral (Eq. <a class="reference internal" href="energy.html#equation-vfourier">(3.62)</a>), <em>cb0</em> and <em>ct0</em> of the quartic bond and angle
+(Eqs. <a class="reference internal" href="energy.html#equation-quartic-bond">(3.53)</a> and <a class="reference internal" href="energy.html#equation-quartic-angle">(3.55)</a>), and the well depth
+<span class="math notranslate nohighlight">\(D_e\)</span> of the cubic bond. Such a constant does not change forces,
+frequencies, or differences of energies between conformations, but only the
+absolute energy of a compound, which is</p>
+<div class="math notranslate nohighlight" id="equation-redundancy-constants">
+<span class="eqno">(3.107)<a class="headerlink" href="#equation-redundancy-constants" title="Link to this equation">¶</a></span>\[E_m ~=~ \sum_{c} n_{mc}\, s_c\, p_c ~+~ \cdots\]</div>
+<span class="target" id="index-1"></span><p>where <span class="math notranslate nohighlight">\(n_{mc}\)</span> is the number of interactions of compound <span class="math notranslate nohighlight">\(m\)</span> with
+constant <span class="math notranslate nohighlight">\(p_c\)</span> and <span class="math notranslate nohighlight">\(s_c = \pm 1\)</span> its sign in the potential. Only the
+compounds whose absolute energy is trained (<em>-fc_epot</em> with DeltaE0 reference
+data) determine the constants:</p>
+<ul class="simple">
+<li><p>A constant that occurs in none of these compounds is <em>undetermined</em>. This is
+always the case when only interaction energies are trained, for instance with
+SAPT data of dimers, since the bonded energies of the monomers in the dimer
+cancel exactly.</p></li>
+<li><p>Otherwise the constants are determined up to the null space of the matrix
+<span class="math notranslate nohighlight">\(n_{mc} s_c\)</span>. The number of dihedrals of a type in a compound often
+follows from the numbers of its bonds, so many <span class="math notranslate nohighlight">\(c_0\)</span> are redundant with
+the bond energies. In a training set of 184 compounds with DeltaE0 (SPICE),
+79 of 143 <span class="math notranslate nohighlight">\(c_0\)</span> were redundant.</p></li>
+</ul>
+</section>
+<section id="electronegativities-and-bond-corrections">
+<h2><span class="section-number">3.6.2. </span>Electronegativities and bond corrections<a class="headerlink" href="#electronegativities-and-bond-corrections" title="Link to this heading">¶</a></h2>
+<p>With the EEM and SQE algorithms (see <a class="reference internal" href="ffdesign.html#sec-partialq"><span class="std std-ref">Determining partial charges</span></a>) the electronegativities
+enter the charges only through the right hand side, Eq. <a class="reference internal" href="ffdesign.html#equation-sqe-rhs">(3.117)</a>, that is,
+through</p>
+<div class="math notranslate nohighlight" id="equation-redundancy-chi">
+<span class="eqno">(3.108)<a class="headerlink" href="#equation-redundancy-chi" title="Link to this equation">¶</a></span>\[\chi_i' ~=~ \chi_i + \sum_{k=1}^{M_i}\Delta\chi_{ik}\]</div>
+<p>for each atom <span class="math notranslate nohighlight">\(i\)</span>, and only through differences of <span class="math notranslate nohighlight">\(\chi_i'\)</span> between
+atoms of a fragment. A change of the parameters that changes every
+<span class="math notranslate nohighlight">\(\chi_i'\)</span> of a fragment by the same amount leaves its charges, and so all
+electrostatic observables, unchanged. Hence a shift of all <span class="math notranslate nohighlight">\(\chi\)</span> by a
+constant is always redundant, and fixing one <span class="math notranslate nohighlight">\(\chi\)</span> (in many force fields
+that of a hydrogen type) removes it. Fixing more than one is a real restriction
+of the model, not a removal of redundancy. Small fragments can add more: in water,
+which is always a fragment of its own, <span class="math notranslate nohighlight">\(\chi\)</span> of the oxygen, <span class="math notranslate nohighlight">\(\chi\)</span>
+of the hydrogen and <span class="math notranslate nohighlight">\(\Delta\chi\)</span> of the O-H bond only enter through one
+difference, so two of the three are redundant.</p>
+</section>
+<section id="hardness-and-bond-hardness">
+<h2><span class="section-number">3.6.3. </span>Hardness and bond hardness<a class="headerlink" href="#hardness-and-bond-hardness" title="Link to this heading">¶</a></h2>
+<p>The hardness <span class="math notranslate nohighlight">\(\eta_i\)</span> is on the diagonal of <span class="math notranslate nohighlight">\(J\)</span> and enters the SQE
+matrix, Eq. <a class="reference internal" href="ffdesign.html#equation-sqe-matrix">(3.116)</a>, together with <span class="math notranslate nohighlight">\(\Delta\eta\)</span>. The entries of
+the matrix are linear in <span class="math notranslate nohighlight">\(\eta\)</span> and <span class="math notranslate nohighlight">\(\Delta\eta\)</span>, and so is the term
+with the total charge in Eq. <a class="reference internal" href="ffdesign.html#equation-sqe-rhs">(3.117)</a>. A change of the parameters that
+leaves all of them unchanged leaves the charges unchanged. The hardness of an
+atom with two or more bonds is on the off-diagonal elements of the bonds that
+share it and is determined, but the hardness of an atom type that only has one
+bond, such as a hydrogen or a carbonyl oxygen, only appears on the diagonal
+element of that bond, exactly like the <span class="math notranslate nohighlight">\(\Delta\eta\)</span> of the bond. One of
+the two is redundant. For charged fragments the hardness also enters the right
+hand side, through the reference charge <span class="math notranslate nohighlight">\(q_{\mathrm{tot}}/N\)</span>. Such a
+redundancy is reported as <em>exact for neutral fragments only</em>: only the charged
+fragments determine it, through a term that stems from the choice of the
+reference charge.</p>
+</section>
+<section id="how-it-is-computed">
+<h2><span class="section-number">3.6.4. </span>How it is computed<a class="headerlink" href="#how-it-is-computed" title="Link to this heading">¶</a></h2>
+<p>For each kind, the ACT builds the matrix that maps the trained parameters onto
+the quantities above (the absolute energies of the compounds, <span class="math notranslate nohighlight">\(\chi_i'\)</span> of
+the atoms with a free constant for each fragment, and the entries of the SQE
+matrix and the right hand side). Fragments and compounds with the same topology
+give the same rows and are used once. The parameters are taken in an order of
+preference, and a parameter whose column is a linear combination of the columns
+before it is redundant: it has the same effect on the observables as that
+combination of the others. The order is</p>
+<ul class="simple">
+<li><p>the constants of bonds before those of angles and dihedrals, so that the
+<span class="math notranslate nohighlight">\(c_0\)</span> rather than the bond energies are reported,</p></li>
+<li><p><span class="math notranslate nohighlight">\(\Delta\chi\)</span> before <span class="math notranslate nohighlight">\(\chi\)</span>, and <span class="math notranslate nohighlight">\(\chi\)</span> of the type with the
+fewest atoms first, so that <span class="math notranslate nohighlight">\(\chi\)</span> of the most frequent type is reported
+for the shift of all <span class="math notranslate nohighlight">\(\chi\)</span>,</p></li>
+<li><p><span class="math notranslate nohighlight">\(\Delta\eta\)</span> before <span class="math notranslate nohighlight">\(\eta\)</span>, so that <span class="math notranslate nohighlight">\(\eta\)</span> of an atom type
+with one bond rather than the <span class="math notranslate nohighlight">\(\Delta\eta\)</span> of its bonds is reported.</p></li>
+</ul>
+<p>Fixing one parameter of each redundant combination, at any value, does not change
+what the training can reach, as long as the others stay within their bounds.</p>
+</section>
+<section id="using-the-analysis">
+<h2><span class="section-number">3.6.5. </span>Using the analysis<a class="headerlink" href="#using-the-analysis" title="Link to this heading">¶</a></h2>
+<span class="target" id="index-2"></span><p><strong>edit_ff</strong> analyses a force field for a set of compounds, without training:</p>
+<span class="target" id="index-3"></span><div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>alexandria<span class="w"> </span>edit_ff<span class="w"> </span>-ff<span class="w"> </span>ff.xml<span class="w"> </span>-mp<span class="w"> </span>compounds.xml<span class="w"> </span>-sel<span class="w"> </span>selection.dat<span class="w"> </span>-redundancy<span class="w"> </span>report
+</pre></div>
+</div>
+<span class="target" id="index-4"></span><p>Only the Train compounds of the selection are used. <em>-fit</em> gives the names of the
+trained parameters (all mutable ones by default) and <em>-noepot</em> says that no
+absolute energy is trained. With <em>-redundancy fix</em> the redundant and the
+undetermined parameters become Fixed at their values in the force field written
+with <em>-o</em>. With <em>-json</em> the report is part of the JSON output as <em>redundancy</em>.
+A report looks like:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">Parameters</span> <span class="n">of</span> <span class="n">energy</span> <span class="n">constant</span><span class="p">:</span> <span class="mi">173</span> <span class="n">trained</span><span class="p">,</span> <span class="mi">82</span> <span class="n">redundant</span>
+<span class="n">Parameters</span> <span class="n">of</span> <span class="n">electronegativity</span><span class="p">:</span> <span class="mi">33</span> <span class="n">trained</span><span class="p">,</span> <span class="mi">1</span> <span class="n">redundant</span>
+<span class="n">Parameters</span> <span class="n">of</span> <span class="n">hardness</span><span class="p">:</span> <span class="mi">47</span> <span class="n">trained</span><span class="p">,</span> <span class="mi">10</span> <span class="n">redundant</span>
+<span class="n">Undetermined</span><span class="p">:</span> <span class="n">BONDS</span> <span class="n">c2_b</span><span class="o">~</span><span class="n">h2_b</span> <span class="n">bondenergy</span><span class="p">,</span> <span class="n">no</span> <span class="n">compound</span> <span class="k">with</span> <span class="n">a</span> <span class="n">trained</span> <span class="n">absolute</span> <span class="n">energy</span> <span class="n">has</span> <span class="n">it</span>
+<span class="n">Redundant</span> <span class="n">electronegativity</span><span class="p">:</span> <span class="n">ELECTRONEGATIVITYEQUALIZATION</span> <span class="n">ow_z</span> <span class="n">chi</span> <span class="o">~</span> <span class="o">-</span><span class="mf">0.333333</span><span class="o">*</span><span class="p">(</span><span class="n">BONDCORRECTIONS</span> <span class="n">hw_z</span><span class="o">~</span><span class="n">ow_z</span> <span class="n">delta_chi</span><span class="p">)</span>
+<span class="n">Redundant</span> <span class="n">hardness</span><span class="p">:</span> <span class="n">ELECTRONEGATIVITYEQUALIZATION</span> <span class="n">hc_z</span> <span class="n">eta</span> <span class="o">~</span> <span class="o">+</span><span class="mi">1</span><span class="o">*</span><span class="p">(</span><span class="n">BONDCORRECTIONS</span> <span class="n">c3_z</span><span class="o">~</span><span class="n">hc_z</span> <span class="n">delta_eta</span><span class="p">)</span> <span class="p">(</span><span class="n">exact</span> <span class="k">for</span> <span class="n">neutral</span> <span class="n">fragments</span> <span class="n">only</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>where <em>A ~ B</em> means that A has the same effect on the training observables as B.</p>
+<span class="target" id="index-5"></span><p><strong>train_ff</strong> analyses the trained parameters for the training set before it
+trains, with the option <em>-redundancy</em>:</p>
+<ul class="simple">
+<li><p><em>auto</em> (default): parameters on which no trained observable depends are left out
+of the training, and the redundant combinations are listed,</p></li>
+<li><p><em>fix</em>: one parameter of each redundant combination is left out as well,</p></li>
+<li><p><em>report</em>: the redundancy is only listed,</p></li>
+<li><p><em>none</em>: no analysis.</p></li>
+</ul>
+<p>The parameters that are left out keep their value and mutability in the force
+field that is written. The report is in the log file and in the JSON output.</p>
+<span class="target" id="index-6"></span><p>Parameters that are only <em>nearly</em> redundant, such as <span class="math notranslate nohighlight">\(D^e\)</span>, <span class="math notranslate nohighlight">\(D^0\)</span> and
+<span class="math notranslate nohighlight">\(\beta\)</span> of a Morse potential, whose minimum <span class="math notranslate nohighlight">\(D^0 - D^e\)</span> and curvature
+<span class="math notranslate nohighlight">\(2D^e\beta^2\)</span> determine most of what is trained, are not found from the
+topologies. The two-dimensional sensitivity analysis (<em>-sensitivity 2D</em>, see
+<a class="reference internal" href="sensitivity.html#sec-sensitivity"><span class="std std-ref">Sensitivity Analysis</span></a>) reports them as soft modes of the Hessian of
+<span class="math notranslate nohighlight">\(\chi^2\)</span> after training.</p>
+</section>
+</section>
+
+
+            <div class="clearer"></div>
+          </div>
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+            <p class="logo"><a href="../index.html">
+              <img class="logo" src="../_static/AClogo.png" alt="Logo of ACT"/>
+            </a></p>
+<h3><a href="../index.html">Table of Contents</a></h3>
+<p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../preface/preface.html">1. Preface</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../userman/header.html">2. User Manual</a></li>
+<li class="toctree-l1 current"><a class="reference internal" href="header.html">3. Reference Manual</a><ul class="current">
+<li class="toctree-l2"><a class="reference internal" href="energy.html">3.1. Energy Function</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integration.html">3.2. Shell Relaxation and Integration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="training.html">3.3. Force Field Training Algorithms</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fitness.html">3.4. Fitness function</a></li>
+<li class="toctree-l2"><a class="reference internal" href="sensitivity.html">3.5. Sensitivity Analysis</a></li>
+<li class="toctree-l2 current"><a class="current reference internal" href="#">3.6. Parameter Redundancy</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#additive-energy-constants">3.6.1. Additive energy constants</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#electronegativities-and-bond-corrections">3.6.2. Electronegativities and bond corrections</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#hardness-and-bond-hardness">3.6.3. Hardness and bond hardness</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#how-it-is-computed">3.6.4. How it is computed</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#using-the-analysis">3.6.5. Using the analysis</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="ffdesign.html">3.7. Force field design</a></li>
+<li class="toctree-l2"><a class="reference internal" href="targets.html">3.8. Force Field Training Targets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="targets.html#parameters-for-force-field-training">3.9. Parameters for Force Field Training</a></li>
+<li class="toctree-l2"><a class="reference internal" href="data.html">3.10. Training Data</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../jupyter/header.html">4. Interactive Notebooks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../devman/header.html">5. Developer Manual</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../references.html">6. References</a></li>
+</ul>
+
+  <div role="note" aria-label="source link">
+    <h3>This Page</h3>
+    <ul class="this-page-menu">
+      <li><a href="../_sources/refman/redundancy.rst.txt"
+            rel="nofollow">Show Source</a></li>
+    </ul>
+   </div>
+<search id="searchbox" style="display: none" role="search">
+  <h3 id="searchlabel">Quick search</h3>
+    <div class="searchformwrapper">
+    <form class="search" action="../search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script>
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="related" role="navigation" aria-label="Related">
+      <h3>Navigation</h3>
+      <ul>
+        <li class="right" style="margin-right: 10px">
+          <a href="../genindex.html" title="General Index"
+             >index</a></li>
+        <li class="right" >
+          <a href="../py-modindex.html" title="Python Module Index"
+             >modules</a> |</li>
+        <li class="right" >
+          <a href="ffdesign.html" title="3.7. Force field design"
+             >next</a> |</li>
+        <li class="right" >
+          <a href="sensitivity.html" title="3.5. Sensitivity Analysis"
+             >previous</a> |</li>
+        <li class="nav-item nav-item-0"><a href="../index.html">ACT 1.97 documentation</a> &#187;</li>
+          <li class="nav-item nav-item-1"><a href="header.html" ><span class="section-number">3. </span>Reference Manual</a> &#187;</li>
+        <li class="nav-item nav-item-this"><a href=""><span class="section-number">3.6. </span>Parameter Redundancy</a></li> 
+      </ul>
+    </div>
+    <div class="footer" role="contentinfo">
+    &#169; Copyright 2026, ACT development team.
+      Created using <a href="https://www.sphinx-doc.org/">Sphinx</a> 8.2.3.
+    </div>
+  </body>
+</html>

@@ -1,0 +1,28 @@
+var searchData=
+[
+  ['rankplaces_0',['RankPlaces',['../structalexandria_1_1RankPlaces.xhtml',1,'alexandria']]],
+  ['rankprobabilitycomputer_1',['RankProbabilityComputer',['../classga_1_1RankProbabilityComputer.xhtml',1,'ga']]],
+  ['redundancycollector_2',['RedundancyCollector',['../classalexandria_1_1RedundancyCollector.xhtml',1,'alexandria']]],
+  ['redundancycompound_3',['RedundancyCompound',['../structalexandria_1_1RedundancyCompound.xhtml',1,'alexandria']]],
+  ['redundancyfragment_4',['RedundancyFragment',['../structalexandria_1_1RedundancyFragment.xhtml',1,'alexandria']]],
+  ['redundancyoptions_5',['RedundancyOptions',['../structalexandria_1_1RedundancyOptions.xhtml',1,'alexandria']]],
+  ['redundancyreport_6',['RedundancyReport',['../structalexandria_1_1RedundancyReport.xhtml',1,'alexandria']]],
+  ['regressiontest_7',['RegressionTest',['../classRegressionTest.xhtml',1,'']]],
+  ['relaxmemory_8',['RelaxMemory',['../structalexandria_1_1gpu_1_1anonymous__namespace_02relaxation_8cpp_03_1_1RelaxMemory.xhtml',1,'alexandria::gpu::anonymous_namespace{relaxation.cpp}']]],
+  ['relaxmolecule_9',['RelaxMolecule',['../structalexandria_1_1gpu_1_1RelaxMolecule.xhtml',1,'alexandria::gpu']]],
+  ['relaxprofile_10',['RelaxProfile',['../classalexandria_1_1gpu_1_1anonymous__namespace_02relaxation_8cpp_03_1_1RelaxProfile.xhtml',1,'alexandria::gpu::anonymous_namespace{relaxation.cpp}']]],
+  ['relaxsettings_11',['RelaxSettings',['../structalexandria_1_1gpu_1_1RelaxSettings.xhtml',1,'alexandria::gpu']]],
+  ['relaxstatistics_12',['RelaxStatistics',['../structalexandria_1_1gpu_1_1RelaxStatistics.xhtml',1,'alexandria::gpu']]],
+  ['rerunner_13',['ReRunner',['../classalexandria_1_1ReRunner.xhtml',1,'alexandria']]],
+  ['respespfittest_14',['RespEspFitTest',['../classalexandria_1_1anonymous__namespace_02respEspFitTest_8cpp_03_1_1RespEspFitTest.xhtml',1,'alexandria::anonymous_namespace{respEspFitTest.cpp}']]],
+  ['resptest_15',['RespTest',['../classalexandria_1_1anonymous__namespace_02qgen__respTest_8cpp_03_1_1RespTest.xhtml',1,'alexandria::anonymous_namespace{qgen_respTest.cpp}']]],
+  ['result_16',['Result',['../structalexandria_1_1anonymous__namespace_02threadsTest_8cpp_03_1_1Result.xhtml',1,'alexandria::anonymous_namespace{threadsTest.cpp}']]],
+  ['ringpolymer_17',['RingPolymer',['../structalexandria_1_1RingPolymer.xhtml',1,'alexandria']]],
+  ['ringpolymeraverages_18',['RingPolymerAverages',['../structalexandria_1_1RingPolymerAverages.xhtml',1,'alexandria']]],
+  ['ringpolymersampler_19',['RingPolymerSampler',['../classalexandria_1_1RingPolymerSampler.xhtml',1,'alexandria']]],
+  ['ringpolymersettings_20',['RingPolymerSettings',['../structalexandria_1_1RingPolymerSettings.xhtml',1,'alexandria']]],
+  ['rotator_21',['Rotator',['../classalexandria_1_1Rotator.xhtml',1,'alexandria']]],
+  ['rouletteselector_22',['RouletteSelector',['../classga_1_1RouletteSelector.xhtml',1,'ga']]],
+  ['row_23',['Row',['../structalexandria_1_1anonymous__namespace_02forces__simd_8cpp_03_1_1GpuSystemTopology_1_1Row.xhtml',1,'alexandria::anonymous_namespace{forces_simd.cpp}::GpuSystemTopology']]],
+  ['rowrecipe_24',['RowRecipe',['../structalexandria_1_1gpu_1_1RowRecipe.xhtml',1,'alexandria::gpu']]]
+];
