@@ -120,7 +120,7 @@ TEST_F(AllmolsTest, Ammonium)
 
 TEST_F(AllmolsTest, HydrogenSulfate) 
 {
-    runTest("InChI=1S/HO4S/c1-5(2,3)4/h(H,1,2,3)");
+    runTest("InChI=1S/H2O4S/c1-5(2,3)4/h(H2,1,2,3,4)/p-1");
 }
 
 TEST_F(AllmolsTest, WaterMol) 
