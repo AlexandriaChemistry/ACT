@@ -827,12 +827,15 @@ ACTMessage ACTMol::GenerateAcmCharges(MsgHandler             *msg_handler,
     auto      natom     = atomsConst().size();
     std::map<InteractionType, double> energies;
     // With SQE the charges depend on the positions of the atoms and virtual
-    // sites only, not on those of the shells, see QgenAcm::solveSQE. If the
-    // caller does not need the relaxed shells, only the virtual sites are
-    // constructed, as the force calculation would, and one round suffices.
+    // sites only, not on those of the shells, see QgenAcm::solveSQE. That
+    // holds for EEM too if the fixed charges are assigned to the atoms, see
+    // FixedCharges::Atom. If the caller does not need the relaxed shells,
+    // only the virtual sites are constructed, as the force calculation
+    // would, and one round suffices.
     bool shellsMatter = (needCoords ||
-                         !(pd->interactionPresent(InteractionType::BONDCORRECTIONS) &&
-                           pd->chargeGenerationAlgorithm() == ChargeGenerationAlgorithm::SQE));
+                         !((pd->interactionPresent(InteractionType::BONDCORRECTIONS) &&
+                            pd->chargeGenerationAlgorithm() == ChargeGenerationAlgorithm::SQE) ||
+                           FixedCharges::Atom == fixedCharges(pd)));
     if (!shellsMatter && topology_.hasVsites())
     {
         Coordinates x(*coords);

@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
+<ReferenceData>
+  <Int Name="qtotSize">30</Int>
+  <Sequence Name="qtotValuesEqdAlgorithm_SQE">
+    <Int Name="Length">30</Int>
+    <Real>1.0841363266484785</Real>
+    <Real>-1.2</Real>
+    <Real>0.84302243684459865</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>0.84302243684459865</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>0.84302243684459865</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>1.0950390834564232</Real>
+    <Real>-1.2</Real>
+    <Real>0.84932597779424901</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>0.84932148649362438</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>1.1024116617645692</Real>
+    <Real>-1.2</Real>
+    <Real>0.8552753844867188</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>0.85527627619027891</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>1.1086961293628035</Real>
+    <Real>-1.2</Real>
+    <Real>0.85772473670063998</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>0.85772384927407308</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>1.083823127312582</Real>
+    <Real>-1.2</Real>
+    <Real>0.87217864998176364</Real>
+    <Real>-0.80000000000000004</Real>
+  </Sequence>
+</ReferenceData>

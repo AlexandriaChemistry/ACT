@@ -37,6 +37,7 @@
 
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "act/basics/chargemodel.h"
@@ -71,6 +72,51 @@ class Bond;
 class ForceField;
 class ForceFieldParameter;
 class MsgHandler;
+class Topology;
+
+/*! \brief How the fixed charges, those of shells, virtual sites and second
+ * charges, enter the generation of the other charges
+ */
+enum class FixedCharges
+{
+    /*! With SQE the sum of the fixed charges is taken in equal parts from
+     * all the generated charges of the compound. With EEM the shells of an
+     * atom count in its hardness and the other fixed charges interact with
+     * the generated charges where they are.
+     */
+    Uniform,
+    /*! The charge of a shell is assigned to its atom and that of a virtual
+     * site to the atoms it is constructed from, see vsiteWeights. SQE and
+     * EEM generate the net charges of the atoms, and the charge of an atom
+     * is its net charge minus the fixed charge assigned to it.
+     */
+    Atom
+};
+
+//! Name of the option of the electronegativity equalization with the FixedCharges
+const char fixedChargesOption[] = "fixedcharges";
+
+/*! \return the name of a treatment of the fixed charges
+ * \param[in] fc The treatment
+ */
+const std::string &fixedChargesName(FixedCharges fc);
+
+/*! \brief Look up a treatment of the fixed charges
+ * \param[in] name The name, uniform or atom
+ * \return the treatment
+ * \throws gmx::InvalidInputError for an unknown name
+ */
+FixedCharges nameToFixedCharges(const std::string &name);
+
+/*! \brief The treatment of the fixed charges of a force field
+ * It is the option fixedChargesOption of the electronegativity
+ * equalization. Force fields without the option use FixedCharges::Uniform,
+ * as they were made with it.
+ * \param[in] pd The force field
+ * \return the treatment
+ * \throws gmx::InvalidInputError for an unknown value of the option
+ */
+FixedCharges fixedCharges(const ForceField *pd);
 
 /*! \brief Class governing charge generation
  *
@@ -111,6 +157,10 @@ public:
      * \param[out] atoms       Atoms structure, charges will be updated in this
      * \param[in]  x           Atomic coordinates    
      * \param[in]  bonds       List of bonds in this compound
+     * \param[in]  top         The topology of this compound with the virtual
+     *                         sites, used with FixedCharges::Atom. Without
+     *                         it the charges of virtual sites are not
+     *                         assigned to atoms.
      * \return the status of the charge generation
      */
     eQgen generateCharges(MsgHandler                   *msg_handler,
@@ -118,7 +168,8 @@ public:
                           const ForceField             *pd,
                           std::vector<ActAtom>         *atoms,
                           const std::vector<gmx::RVec> &x,
-                          const std::vector<Bond>      &bonds);
+                          const std::vector<Bond>      &bonds,
+                          const Topology               *top = nullptr);
                           
     /*! \brief Return a status message
      * \return A string
@@ -131,7 +182,8 @@ public:
 
     /*! \brief Whether generateCharges would use SQE with bond corrections
      * and Gaussian charges, point charges or Slater charges of the first
-     * row, as the GPU supports it
+     * row, as the GPU supports it. The GPU has FixedCharges::Uniform only,
+     * so with FixedCharges::Atom not if there are fixed charges.
      * \param[in] pd    Force field information
      * \param[in] bonds The bonds of this compound
      * \return true if so, also for compounds without charges to generate
@@ -180,6 +232,14 @@ private:
     int                              qtotal_      = 0;
     //! Whether or not shells are present
     gmx_bool                         bHaveShell_  = false;
+    //! Whether the fixed charges are assigned to the atoms, see FixedCharges::Atom
+    bool                             perAtom_     = false;
+    //! For each ACM particle the fixed charge assigned to it, see assignFixedCharges
+    std::vector<double>              qAssigned_;
+    /*! The other particles that hold fixed charge after assignFixedCharges,
+     * and that charge
+     */
+    std::vector<std::pair<size_t, double>> qExternal_;
     //! The charge type used in the force field
     ChargeDistributionType           ChargeDistributionType_  = ChargeDistributionType::Point;
     //! Number of particles in the compound
@@ -291,6 +351,22 @@ private:
     void solveSQE(MsgHandler              *msg_handler,
                   const std::vector<Bond> &bonds);
     
+    /*! \brief Assign the fixed charges to the atoms, for FixedCharges::Atom
+     *
+     * A second charge goes to its atom, the charge of a shell to the
+     * particle it belongs to and that of a virtual site to the particles
+     * it is constructed from, with the weights of vsiteWeights. What ends
+     * up on an ACM particle is stored in qAssigned_. The rest, on atoms
+     * with a fixed charge or on virtual sites that the topology does not
+     * tell about, is in qExternal_.
+     * \param[in] atoms Atom information
+     * \param[in] x     The coordinates
+     * \param[in] top   The topology with the virtual sites, may be nullptr
+     */
+    void assignFixedCharges(const std::vector<ActAtom>   &atoms,
+                            const std::vector<gmx::RVec> &x,
+                            const Topology               *top);
+
     /*! \brief update the positions
      * \param[in] msg_handler For error messages
      * \param[in] x The new coordinates

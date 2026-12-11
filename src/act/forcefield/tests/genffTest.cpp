@@ -54,6 +54,7 @@
 #include "act/forcefield/forcefield_xml.h"
 #include "act/forcefield/gen_ff.h"
 #include "act/forcefield/potential.h"
+#include "act/qgen/qgen_acm.h"
 #include "act/testutils/output_checks.h"
 #include "gromacs/utility/exceptions.h"
 #include "testutils/cmdlinetest.h"
@@ -312,7 +313,8 @@ TEST_F(GenFFTest, WithoutCommandLineSameAsTheProgram)
     {
         const auto tool = fileManager().getTemporaryFilePath("tool-options.xml");
         auto       cmd  = commandLine({ { "-nexcl", "3" }, { "-epsilonr", "1.7" }, { "-shellmaxdistance", "0.03" },
-                                        { "-noqsymm", "" }, { "-qdist", "SLATER" }, { "-bondfn", "MORSE_BONDS" },
+                                        { "-noqsymm", "" }, { "-fixedcharges", "atom" },
+                                        { "-qdist", "SLATER" }, { "-bondfn", "MORSE_BONDS" },
                                         { "-anglefn", "UREY_BRADLEY_ANGLES" }, { "-dihfn", "PROPER_DIHEDRALS" },
                                         { "-vdwfn", "WANG_BUCKINGHAM" }, { "-vdwcorr", "" }, { "-icfn", "MORSE_BONDS" },
                                         { "-cr", "VANDERWAALS:sigma:Arithmetic" } },
@@ -326,6 +328,7 @@ TEST_F(GenFFTest, WithoutCommandLineSameAsTheProgram)
         options.epsilonr            = static_cast<real>(1.7);
         options.shellMaxDistance    = static_cast<real>(0.03);
         options.symmetricCharges    = false;
+        options.fixedCharges        = "atom";
         options.chargeDistribution  = ChargeDistributionType::Slater;
         options.bondPotential       = Potential::MORSE_BONDS;
         options.anglePotential      = Potential::UREY_BRADLEY_ANGLES;
@@ -371,6 +374,11 @@ TEST_F(GenFFTest, WithoutCommandLineWrongOptions)
     }
     {
         auto o = valid();
+        o.fixedCharges = "shell";
+        wrong.emplace_back(o, "-fixedcharges");
+    }
+    {
+        auto o = valid();
         o.bondPotential = Potential::LJ12_6;
         wrong.emplace_back(o, "-bondfn");
     }
@@ -401,6 +409,31 @@ TEST_F(GenFFTest, ObsoleteExclusions)
     const auto pd = generate({ { "-nexclqq", "3" }, { "-nexclvdw", "3" } });
     EXPECT_EQ(3, pd.nexcl());
     EXPECT_THROW(generate({ { "-nexclqq", "3" }, { "-nexclvdw", "1" } }), gmx::InvalidInputError);
+}
+
+// Test: The treatment of the fixed charges in the charge generation is an
+// option of the electronegativity equalization. It is only written if it
+// is not the uniform one, such that force fields without it stay as they
+// were made.
+TEST_F(GenFFTest, FixedCharges)
+{
+    const auto eem = InteractionType::ELECTRONEGATIVITYEQUALIZATION;
+    {
+        const auto pd = generate({});
+        ASSERT_TRUE(pd.interactionPresent(eem));
+        EXPECT_FALSE(pd.findForcesConst(eem).optionExists(fixedChargesOption));
+        EXPECT_EQ(FixedCharges::Uniform, fixedCharges(&pd));
+    }
+    {
+        const auto pd = generate({ { "-fixedcharges", "uniform" } });
+        EXPECT_FALSE(pd.findForcesConst(eem).optionExists(fixedChargesOption));
+    }
+    {
+        const auto pd = generate({ { "-fixedcharges", "atom" } });
+        ASSERT_TRUE(pd.findForcesConst(eem).optionExists(fixedChargesOption));
+        EXPECT_EQ("atom", pd.findForcesConst(eem).optionValue(fixedChargesOption));
+        EXPECT_EQ(FixedCharges::Atom, fixedCharges(&pd));
+    }
 }
 
 // Test: Without the file of virtual sites there are none
