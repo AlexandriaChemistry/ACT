@@ -47,8 +47,10 @@
 #include "act/basics/identifier.h"
 #include "act/basics/interactiontype.h"
 #include "act/basics/msg_handler.h"
+#include "act/coulombintegrals/gaussian_integrals.h"
 #include "act/forcefield/forcefield.h"
 #include "act/forcefield/forcefield_xml.h"
+#include "act/forcefield/particletype.h"
 #include "act/forces/forcecomputer.h"
 #include "act/forces/vsitehandler.h"
 #include "act/import/chargemap.h"
@@ -60,6 +62,8 @@
 #include "act/topology/actmol.h"
 #include "act/topology/actmol_low.h"
 #include "act/topology/fragmenthandler.h"
+#include "gromacs/math/functions.h"
+#include "gromacs/math/units.h"
 #include "gromacs/math/vectypes.h"
 #include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/stringutil.h"
@@ -397,6 +401,88 @@ static std::vector<double> butanolSQE(ForceField *pd, bool ok)
         q.push_back(a.charge());
     }
     return q;
+}
+
+/*! \brief The spread of the chemical potential of the atoms of butanol with EEM charges
+ * The chemical potential of atom i is chi_i + eta_i q_i + sum_l J_il q_l,
+ * where J_il is the Coulomb interaction between unit charges on the atoms
+ * i and l times a factor, see the manual, Eq. eem_mu. The charges of the
+ * EEM make it the same for all atoms.
+ * \param[in]  factor The factor in J_il
+ * \param[out] qtotal The sum of the charges
+ * \return the largest minus the smallest chemical potential in eV
+ */
+double chemicalPotentialSpread(double factor, double *qtotal)
+{
+    // Gaussian charges without shells and without bond corrections, EEM
+    ForceField *pd = getForceField("ACM-g1");
+    EXPECT_EQ(ChargeGenerationAlgorithm::EEM, pd->chargeGenerationAlgorithm());
+    EXPECT_EQ(ChargeDistributionType::Gaussian, pd->chargeDistribution());
+    EXPECT_FALSE(pd->polarizable());
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Warning);
+    std::vector<MolProp> molprops;
+    double qtot = 0;
+    importFile(&msghandler, pd, gmx::test::TestFileManager::getInputFilePath("molecules/1-butanol.pdb"),
+               &molprops, "minimum", JobType::OPT, false, &qtot, true);
+    EXPECT_TRUE(msghandler.ok());
+    ACTMol mol;
+    mol.Merge(&molprops[0]);
+    mol.GenerateTopology(&msghandler, pd, missingParameters::Ignore);
+    EXPECT_TRUE(msghandler.ok());
+    auto       atoms = mol.atomsConst();
+    const auto x     = mol.xOriginal();
+    QgenAcm    qgen(&msghandler, pd, atoms, mol.bondsConst(), 0);
+    EXPECT_EQ(eQgen::OK, qgen.generateCharges(&msghandler, "1-butanol", pd, &atoms, x, mol.bondsConst())) << qgen.status();
+    // The parameters from the force field
+    const auto          entype = InteractionType::ELECTRONEGATIVITYEQUALIZATION;
+    const auto         &eem    = pd->findForcesConst(entype);
+    std::vector<double> chi, eta, zeta;
+    *qtotal = 0;
+    for (const auto &a : atoms)
+    {
+        const auto atype = pd->findParticleType(a.ffType());
+        const auto acm   = atype->interactionTypeToIdentifier(entype).id();
+        chi.push_back(eem.findParameterTypeConst(acm, "chi").value());
+        eta.push_back(eem.findParameterTypeConst(acm, "eta").value());
+        zeta.push_back(atype->parameterConst(zetaName).value());
+        *qtotal += a.charge();
+    }
+    double mumin = 0, mumax = 0;
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        double mu = chi[i] + eta[i]*atoms[i].charge();
+        for (size_t l = 0; l < atoms.size(); l++)
+        {
+            if (l != i)
+            {
+                const double r = std::sqrt(gmx::square(x[i][XX]-x[l][XX]) +
+                                           gmx::square(x[i][YY]-x[l][YY]) +
+                                           gmx::square(x[i][ZZ]-x[l][ZZ]));
+                // The Coulomb interaction in eV, the unit of chi
+                mu += factor*atoms[l].charge()*ONE_4PI_EPS0*Coulomb_GG(r, zeta[i], zeta[l])/ELECTRONVOLT;
+            }
+        }
+        mumin = (i == 0) ? mu : std::min(mu, mumin);
+        mumax = (i == 0) ? mu : std::max(mu, mumax);
+    }
+    return mumax - mumin;
+}
+
+/* Test: The charges of the EEM equalize the chemical potential
+ * chi_i + eta_i q_i + sum_l J_il q_l, in which J_il is half the Coulomb
+ * interaction between the atoms. This is the definition in the manual
+ * with which all parameters are trained: with the full Coulomb
+ * interaction the chemical potential of these charges is not equal.
+ */
+TEST(EemEquationsTest, EqualChemicalPotential)
+{
+    double       qtotal = 1;
+    const double half   = chemicalPotentialSpread(0.5, &qtotal);
+    EXPECT_NEAR(0, qtotal, 1e-10);
+    EXPECT_LT(half, GMX_DOUBLE ? 1e-10 : 1e-4);
+    const double full   = chemicalPotentialSpread(1.0, &qtotal);
+    EXPECT_GT(full, 0.1);
 }
 
 /*! \brief The net charges of the atoms
