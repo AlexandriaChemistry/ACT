@@ -486,7 +486,20 @@ TEST (SlaterIntegrals, SpecialCases)
     EXPECT_DOUBLE_EQ(Coulomb_SS(0.1, SLATER_MAX, 1, 8.0, 9.0), Coulomb_SS(0.1, SLATER_MAX+1, 1, 8.0, 9.0));
     EXPECT_DOUBLE_EQ(DCoulomb_SS(0.1, 1, SLATER_MAX, 8.0, 9.0), DCoulomb_SS(0.1, 1, SLATER_MAX+2, 8.0, 9.0));
     EXPECT_DOUBLE_EQ(DNuclear_SS(0.1, SLATER_MAX, 8.0), DNuclear_SS(0.1, SLATER_MAX+1, 8.0));
+    EXPECT_DOUBLE_EQ(Nuclear_SS(0.1, SLATER_MAX, 8.0), Nuclear_SS(0.1, SLATER_MAX+1, 8.0));
+    EXPECT_DOUBLE_EQ(Nuclear_SS(0.1, SLATER_MAX, 8.0), Nuclear_SS(0.1, SLATER_MAX+5, 8.0));
+    EXPECT_DOUBLE_EQ(8.0/SLATER_MAX, Nuclear_SS(0, SLATER_MAX+1, 8.0));
 #endif
+    // Without a row the charge is a point charge whatever the width, as
+    // in Coulomb_SS, also at zero distance
+    for (int row : { 0, -1 })
+    {
+        EXPECT_DOUBLE_EQ(1/0.1, Nuclear_SS(0.1, row, 8.0));
+        EXPECT_DOUBLE_EQ(Coulomb_SS(0.1, row, 0, 8.0, 0), Nuclear_SS(0.1, row, 8.0));
+        EXPECT_DOUBLE_EQ(-1/(0.1*0.1), DNuclear_SS(0.1, row, 8.0));
+        EXPECT_DOUBLE_EQ(0, Nuclear_SS(0, row, 8.0));
+        EXPECT_DOUBLE_EQ(Coulomb_SS(0, row, 0, 8.0, 0), Nuclear_SS(0, row, 8.0));
+    }
 }
 
 /*! \brief The Slater integrals are continuous when the widths become equal

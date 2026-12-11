@@ -63,7 +63,9 @@ double Coulomb_SS(double r,int i,int j,double xi,double xj);
 /*! \brief 
  * Compute the Slater overlap integral between a Slater distributed charge and a
  * point charge. The width xi may be zero. The Slater function type i should be in the
- * range 1 .. SLATER_MAX
+ * range 1 .. SLATER_MAX, a higher one is treated as SLATER_MAX. With a width
+ * or a type of zero or less the charge is a point charge, which gives 1/r, and
+ * zero at zero distance. For a Slater charge the value at zero distance is xi/i.
  * No units are introduced or converted but nm are assumed.
  * No factor 1/4 pi epsilon0 is introduced.
  *
