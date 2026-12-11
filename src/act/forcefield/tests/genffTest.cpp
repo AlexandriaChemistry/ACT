@@ -256,13 +256,34 @@ protected:
 
 TEST_F(GenFFResultsTest, Defaults)
 {
-    checkGenerated({});
+    // The reference data have the uniform treatment of the fixed charges,
+    // which writes no option. The default is tested in GenFFTest.FixedCharges.
+    checkGenerated({ { "-fixedcharges", "uniform" } });
 }
 
 TEST_F(GenFFResultsTest, Options)
 {
     checkGenerated({ { "-nexcl", "3" }, { "-epsilonr", "1.7" }, { "-shellmaxdistance", "0.03" },
-                     { "-noqsymm", "" }, { "-qdist", "SLATER" }, { "-bondfn", "MORSE_BONDS" },
+                     { "-noqsymm", "" }, { "-fixedcharges", "uniform" },
+                     { "-qdist", "SLATER" }, { "-bondfn", "MORSE_BONDS" },
+                     { "-anglefn", "UREY_BRADLEY_ANGLES" }, { "-dihfn", "PROPER_DIHEDRALS" },
+                     { "-vdwfn", "WANG_BUCKINGHAM" }, { "-vdwcorr", "" }, { "-icfn", "MORSE_BONDS" },
+                     { "-cr", "VANDERWAALS:sigma:Arithmetic" } });
+}
+
+// The same with the fixed charges assigned to the atoms, which is what
+// gen_ff does without the option as well
+
+TEST_F(GenFFResultsTest, DefaultsFixedChargesAtom)
+{
+    checkGenerated({ { "-fixedcharges", "atom" } });
+}
+
+TEST_F(GenFFResultsTest, OptionsFixedChargesAtom)
+{
+    checkGenerated({ { "-nexcl", "3" }, { "-epsilonr", "1.7" }, { "-shellmaxdistance", "0.03" },
+                     { "-noqsymm", "" }, { "-fixedcharges", "atom" },
+                     { "-qdist", "SLATER" }, { "-bondfn", "MORSE_BONDS" },
                      { "-anglefn", "UREY_BRADLEY_ANGLES" }, { "-dihfn", "PROPER_DIHEDRALS" },
                      { "-vdwfn", "WANG_BUCKINGHAM" }, { "-vdwcorr", "" }, { "-icfn", "MORSE_BONDS" },
                      { "-cr", "VANDERWAALS:sigma:Arithmetic" } });
@@ -313,7 +334,7 @@ TEST_F(GenFFTest, WithoutCommandLineSameAsTheProgram)
     {
         const auto tool = fileManager().getTemporaryFilePath("tool-options.xml");
         auto       cmd  = commandLine({ { "-nexcl", "3" }, { "-epsilonr", "1.7" }, { "-shellmaxdistance", "0.03" },
-                                        { "-noqsymm", "" }, { "-fixedcharges", "atom" },
+                                        { "-noqsymm", "" }, { "-fixedcharges", "uniform" },
                                         { "-qdist", "SLATER" }, { "-bondfn", "MORSE_BONDS" },
                                         { "-anglefn", "UREY_BRADLEY_ANGLES" }, { "-dihfn", "PROPER_DIHEDRALS" },
                                         { "-vdwfn", "WANG_BUCKINGHAM" }, { "-vdwcorr", "" }, { "-icfn", "MORSE_BONDS" },
@@ -328,7 +349,7 @@ TEST_F(GenFFTest, WithoutCommandLineSameAsTheProgram)
         options.epsilonr            = static_cast<real>(1.7);
         options.shellMaxDistance    = static_cast<real>(0.03);
         options.symmetricCharges    = false;
-        options.fixedCharges        = "atom";
+        options.fixedCharges        = "uniform";
         options.chargeDistribution  = ChargeDistributionType::Slater;
         options.bondPotential       = Potential::MORSE_BONDS;
         options.anglePotential      = Potential::UREY_BRADLEY_ANGLES;
@@ -412,28 +433,26 @@ TEST_F(GenFFTest, ObsoleteExclusions)
 }
 
 // Test: The treatment of the fixed charges in the charge generation is an
-// option of the electronegativity equalization. It is only written if it
-// is not the uniform one, such that force fields without it stay as they
-// were made.
+// option of the electronegativity equalization. New force fields assign
+// the fixed charges to the atoms. The uniform treatment is that of force
+// fields without the option, so nothing is written for it.
 TEST_F(GenFFTest, FixedCharges)
 {
     const auto eem = InteractionType::ELECTRONEGATIVITYEQUALIZATION;
+    for (const auto &options : std::vector<std::vector<std::pair<std::string, std::string>>>{ {}, { { "-fixedcharges", "atom" } } })
     {
-        const auto pd = generate({});
+        const auto pd = generate(options);
         ASSERT_TRUE(pd.interactionPresent(eem));
-        EXPECT_FALSE(pd.findForcesConst(eem).optionExists(fixedChargesOption));
-        EXPECT_EQ(FixedCharges::Uniform, fixedCharges(&pd));
-    }
-    {
-        const auto pd = generate({ { "-fixedcharges", "uniform" } });
-        EXPECT_FALSE(pd.findForcesConst(eem).optionExists(fixedChargesOption));
-    }
-    {
-        const auto pd = generate({ { "-fixedcharges", "atom" } });
         ASSERT_TRUE(pd.findForcesConst(eem).optionExists(fixedChargesOption));
         EXPECT_EQ("atom", pd.findForcesConst(eem).optionValue(fixedChargesOption));
         EXPECT_EQ(FixedCharges::Atom, fixedCharges(&pd));
     }
+    {
+        const auto pd = generate({ { "-fixedcharges", "uniform" } });
+        EXPECT_FALSE(pd.findForcesConst(eem).optionExists(fixedChargesOption));
+        EXPECT_EQ(FixedCharges::Uniform, fixedCharges(&pd));
+    }
+    EXPECT_EQ("atom", GenFFOptions().fixedCharges);
 }
 
 // Test: Without the file of virtual sites there are none

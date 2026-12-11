@@ -400,9 +400,9 @@ There are two ways in which these fixed charges enter the charge generation, sel
    <interaction type="ELECTRONEGATIVITYEQUALIZATION" function="" canswap="true">
      <option key="fixedcharges" value="atom"/>
 
-It can be set with *alexandria gen_ff -fixedcharges*, or by editing the file, but not when training or using the force field, since the parameters are trained with it.
+It is set with *alexandria gen_ff -fixedcharges*, which writes *atom* unless told otherwise, or by editing the file, but not when training or using the force field, since the parameters are trained with it.
 
-With the value *uniform*, which is also what force fields without the option have, the SQE equations above are solved without the fixed charges, and the sum of the fixed charges :math:`q_{\mathrm{fixed}}` is then taken in equal parts from all :math:`N` atoms of the compound,
+With the value *uniform*, which is also what force fields without the option have, such as those from before the option existed, the SQE equations above are solved without the fixed charges, and the sum of the fixed charges :math:`q_{\mathrm{fixed}}` is then taken in equal parts from all :math:`N` atoms of the compound,
 
 .. math:: q_i = \sum_{m=1}^{M_i} p_{im} + \frac{q_{\mathrm{tot}} - q_{\mathrm{fixed}}}{N}.
    :label: sqe_uniform

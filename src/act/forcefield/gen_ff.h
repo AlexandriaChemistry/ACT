@@ -65,8 +65,8 @@ struct GenFFOptions
     double                   epsilonr              = 1;
     //! The largest distance in nm between a shell and its core, 0 for none (-shellmaxdistance)
     double                   shellMaxDistance      = 0.02;
-    //! How the fixed charges enter the charge generation (-fixedcharges), uniform or atom, see FixedCharges
-    std::string              fixedCharges          = "uniform";
+    //! How the fixed charges enter the charge generation (-fixedcharges), atom or uniform, see FixedCharges
+    std::string              fixedCharges          = "atom";
     //! Whether charges of particles in a symmetric group are the same (-qsymm)
     bool                     symmetricCharges      = true;
     //! The distribution of the charges (-qdist)

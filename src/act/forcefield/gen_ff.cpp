@@ -894,7 +894,8 @@ void runGenFF(const GenFFOptions &options)
         else if (fp.first == InteractionType::ELECTRONEGATIVITYEQUALIZATION)
         {
             fp.second.setCanSwap(CanSwap::Yes);
-            // Force fields without the option have the uniform treatment
+            // Force fields without the option have the uniform treatment,
+            // as those from before the option existed
             if (FixedCharges::Uniform != nameToFixedCharges(options.fixedCharges))
             {
                 fp.second.addOption(fixedChargesOption, options.fixedCharges);
@@ -1018,7 +1019,7 @@ int gen_ff(int argc, char*argv[])
     real              shellMaxDistance = options.shellMaxDistance;
     bool              qsymm    = options.symmetricCharges;
     std::vector<const char *>qdn2    = { nullptr, "GAUSSIAN", "POINT", "SLATER", nullptr };
-    std::vector<const char *> fixedq = { nullptr, "uniform", "atom", nullptr };
+    std::vector<const char *> fixedq = { nullptr, "atom", "uniform", nullptr };
     std::vector<const char *> fixkshell = { nullptr, "no", "alpha", "charge", nullptr };
     real              kshell   = options.kshell;
     auto bondfn  = choices(genFFBondPotentials());
@@ -1047,7 +1048,7 @@ int gen_ff(int argc, char*argv[])
         { "-shellmaxdistance", FALSE, etREAL, {&shellMaxDistance},
           "Maximum distance (nm) between a shell and its core, 0 means no maximum. The shells of hyperpolarizable models may not need one." },
         { "-fixedcharges", FALSE, etENUM, {fixedq.data()},
-          "How the charges of shells and virtual sites enter the charge generation with EEM or SQE. With atom the charge of a shell is assigned to its atom and that of a virtual site to the atoms it is constructed from, and the net charges of the atoms are generated. With uniform, as in force fields without this option, SQE takes the sum of these charges in equal parts from all atoms of the compound. Either" },
+          "How the charges of shells and virtual sites enter the charge generation with EEM or SQE. With atom the charge of a shell is assigned to its atom and that of a virtual site to the atoms it is constructed from, and the net charges of the atoms are generated. With uniform, as in force fields from before this option existed, SQE takes the sum of these charges in equal parts from all atoms of the compound. Either" },
         { "-qsymm", FALSE, etBOOL, {&qsymm},
           "Implement symmetrization of charges in the force field" },
         { "-qdist", FALSE, etENUM, {qdn2.data()},
