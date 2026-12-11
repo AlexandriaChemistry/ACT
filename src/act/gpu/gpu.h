@@ -944,6 +944,34 @@ struct AcmFragment
     uint32_t firstFixed, nfixed;
     //! The total charge
     int32_t  qtotal;
+    //! The parts of the fixed charges that its ACM particles hold, in AcmSystem::assigned
+    uint32_t firstAssigned = 0, nassigned = 0;
+};
+
+/*! \brief A part of a fixed charge that an ACM particle holds
+ *
+ * When the fixed charges are assigned to the atoms, see FixedCharges::Atom
+ * in act/qgen/qgen_acm.h, the charge of a shell belongs to its atom and
+ * that of a virtual site to the particles it is constructed from. The part
+ * is the fixed charge times constant + the sum over m of factor[m] times
+ * value param[m], the weight of vsiteLinearWeights in
+ * act/forces/vsitehandler.h. The SQE gives the net charge of the ACM
+ * particle, the sum of its parts is subtracted from that, and only the
+ * fixed charges that no ACM particle holds are taken from all in equal
+ * parts.
+ */
+struct AcmAssigned
+{
+    //! The ACM particle of the fragment
+    uint32_t acm      = 0;
+    //! The fixed charge in the values
+    uint32_t charge   = noValue;
+    //! The parameters of the weight in the values, noValue for none
+    uint32_t param[3] = { noValue, noValue, noValue };
+    //! The part of the weight without parameters
+    double   constant = 0;
+    //! The factor of each parameter
+    double   factor[3] = { 0, 0, 0 };
 };
 
 //! A molecule whose charges are generated on the GPU
@@ -985,6 +1013,9 @@ struct AcmSystem
     //! The fixed charges of the fragments in the values
     const uint32_t    *fixedValues;
     size_t             nfixed;
+    //! The parts of the fixed charges that the ACM particles hold, none if nullptr
+    const AcmAssigned *assigned  = nullptr;
+    size_t             nassigned = 0;
     //! Number of values, see updateAcm
     size_t             nvalue;
     //! For each particle of each molecule which charges are equal, see apply_symmetrized_charges

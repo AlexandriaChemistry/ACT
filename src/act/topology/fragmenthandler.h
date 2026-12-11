@@ -150,11 +150,12 @@ public:
 
     /*! \brief The force field parameters of the SQE of a fragment, see QgenAcm::sqeSources
      * \param[in]  ff  The fragment
+     * \param[in]  pd  The force field
      * \param[out] src The parameters
      */
-    void sqeSources(size_t ff, QgenAcm::SqeSources *src) const
+    void sqeSources(size_t ff, const ForceField *pd, QgenAcm::SqeSources *src) const
     {
-        QgenAcm_[ff].sqeSources(src, bonds_[ff].size());
+        QgenAcm_[ff].sqeSources(src, bonds_[ff].size(), pd, &topologies_[ff]);
     }
 
     //! \return the total charge of a fragment, as an integer as QgenAcm keeps it

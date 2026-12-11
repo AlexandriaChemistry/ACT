@@ -457,6 +457,13 @@ struct FixedChargesResult
     double              total  = 0;
     //! Whether the GPU can generate the charges, see FragmentHandler::sqeOnGpu
     bool                sqeOnGpu = false;
+    /*! What the GPU adds to the charges of the uniform treatment, from
+     * QgenAcm::sqeSources: for each ACM particle the fixed charge assigned
+     * to all of its fragment divided by their number, minus its own.
+     */
+    std::vector<double> gpuShift;
+    //! The number of fixed charges assigned to ACM particles, and those with a weight that has parameters
+    size_t              nassigned = 0, nweight = 0;
 };
 
 /*! \brief Generate charges after scaling those of the shells and virtual sites
@@ -557,7 +564,47 @@ FixedChargesResult generateWithFixedCharges(const std::string         &model,
         }
     }
     result.net      = netCharges(mol, coords);
-    result.sqeOnGpu = mol.fragmentHandler()->sqeOnGpu(&pd);
+    const auto *fh  = mol.fragmentHandler();
+    result.sqeOnGpu = fh->sqeOnGpu(&pd);
+    result.gpuShift.assign(atoms.size(), 0.0);
+    if (result.sqeOnGpu && ChargeGenerationAlgorithm::SQE == pd.chargeGenerationAlgorithm())
+    {
+        // As the kernel generateAcmCharges in gpu/sycl/system.cpp
+        for (size_t ff = 0; ff < fh->topologies().size(); ff++)
+        {
+            const auto &acm = fh->acmParticles(ff);
+            if (acm.empty())
+            {
+                continue;
+            }
+            QgenAcm::SqeSources src;
+            fh->sqeSources(ff, &pd, &src);
+            std::vector<double> held(acm.size(), 0.0);
+            double              sum = 0;
+            for (const auto &sa : src.assigned)
+            {
+                double weight  = sa.constant;
+                bool   havePar = false;
+                for (int m = 0; m < 3; m++)
+                {
+                    if (sa.param[m])
+                    {
+                        weight += sa.factor[m]*sa.param[m]->value();
+                        havePar = true;
+                    }
+                }
+                result.nassigned += 1;
+                result.nweight   += havePar ? 1 : 0;
+                double part       = weight*src.fixedCharges[sa.fixed]->value();
+                held[sa.acm]     += part;
+                sum              += part;
+            }
+            for (size_t i = 0; i < acm.size(); i++)
+            {
+                result.gpuShift[fh->atomStart()[ff] + acm[i]] = sum/acm.size() - held[i];
+            }
+        }
+    }
     return result;
 }
 
@@ -700,15 +747,82 @@ TEST(FixedChargesTest, AtomWithFixedCharge)
     EXPECT_EQ(1, nfixedAtom);
 }
 
-/* Test: The GPU generates charges with the uniform treatment only, so with
- * the fixed charges assigned to the atoms the processor does it, unless
- * the compound has no fixed charges.
+/* Test: The GPU generates the charges of the uniform treatment and adds
+ * for each atom the fixed charge assigned to all atoms divided by their
+ * number minus its own, see gpu::AcmAssigned. These are functions of the
+ * force field parameters that QgenAcm::sqeSources gives: of the charges of
+ * the shells, the second charges and the virtual sites, and for the sites
+ * of the parameters that position them. That gives the charges of the
+ * processor, also after the charges and the positions of the sites change.
  */
-TEST(FixedChargesTest, GpuHasUniformOnly)
+TEST(FixedChargesTest, GpuAssignedCharges)
 {
-    EXPECT_TRUE(generateWithFixedCharges("ACS-pg2", "1-butanol.pdb", { 0 }, FixedCharges::Uniform, 1.0).sqeOnGpu);
-    EXPECT_FALSE(generateWithFixedCharges("ACS-pg2", "1-butanol.pdb", { 0 }, FixedCharges::Atom, 1.0).sqeOnGpu);
-    EXPECT_TRUE(generateWithFixedCharges("ACS-g4", "1-butanol.pdb", { 0 }, FixedCharges::Atom, 1.0).sqeOnGpu);
+    struct Case
+    {
+        std::string         model, fileName;
+        std::vector<double> qtotal;
+        //! Whether weights of virtual sites with parameters are expected
+        bool                weights;
+    };
+    const std::vector<Case> cases = {
+        { "ACS-pg2",         "1-butanol.pdb",     { 0 },     false },
+        { "ACS-pg2",         "guanidinium.sdf",   { 1 },     false },
+        { "ACS-pg2",         "acetate-water.sdf", { -1, 0 }, false },
+        { "water_hyperpol1", "water_dimer.pdb",   { 0, 0 },  true },
+        { "PG-pol-ions",     "water_dimer.pdb",   { 0, 0 },  true },
+        { "ff-hh",           "hbr-hf.sdf",        { 0, 0 },  true },
+        { "hh-intra",        "hbr-hf.sdf",        { 0, 0 },  true }
+    };
+    const double toler = GMX_DOUBLE ? 1e-9 : 2e-4;
+    for (const auto &c : cases)
+    {
+        for (const auto &change : std::vector<std::pair<double, double>>{ { 1.0, 0.0 }, { 1.3, -0.05 } })
+        {
+            SCOPED_TRACE(c.model + " " + c.fileName + gmx::formatString(" scale %g step %g", change.first, change.second));
+            const auto uni  = generateWithFixedCharges(c.model, c.fileName, c.qtotal, FixedCharges::Uniform,
+                                                       change.first, change.second);
+            const auto atom = generateWithFixedCharges(c.model, c.fileName, c.qtotal, FixedCharges::Atom,
+                                                       change.first, change.second);
+            ASSERT_FALSE(atom.q.empty());
+            ASSERT_EQ(uni.q.size(), atom.q.size());
+            EXPECT_TRUE(uni.sqeOnGpu);
+            EXPECT_TRUE(atom.sqeOnGpu);
+            // Nothing is assigned with the uniform treatment
+            EXPECT_EQ(0, uni.nassigned);
+            EXPECT_GT(atom.nassigned, 0);
+            EXPECT_EQ(c.weights, atom.nweight > 0);
+            double largest = 0;
+            for (size_t i = 0; i < atom.q.size(); i++)
+            {
+                EXPECT_EQ(0.0, uni.gpuShift[i]);
+                EXPECT_NEAR(uni.q[i] + atom.gpuShift[i], atom.q[i], toler) << "particle " << i;
+                largest = std::max(largest, std::abs(atom.gpuShift[i]));
+            }
+            EXPECT_GT(largest, 0.01);
+        }
+    }
+    // Without fixed charges there is nothing to assign
+    const auto none = generateWithFixedCharges("ACS-g4", "1-butanol.pdb", { 0 }, FixedCharges::Atom, 1.0);
+    EXPECT_TRUE(none.sqeOnGpu);
+    EXPECT_EQ(0, none.nassigned);
+}
+
+/* Test: The weights of a virtual site at a fixed distance or angle depend
+ * on the positions of the atoms, so they are not functions of the force
+ * field parameters only, and with the fixed charges assigned to the atoms
+ * the processor generates the charges of compounds with such sites.
+ */
+TEST(FixedChargesTest, GpuNotWithPositionDependentWeights)
+{
+    for (const auto &model : { "ACS-v3fad", "ACS-v3fds" })
+    {
+        SCOPED_TRACE(model);
+        const auto uni  = generateWithFixedCharges(model, "water_dimer.pdb", { 0, 0 }, FixedCharges::Uniform, 1.0);
+        const auto atom = generateWithFixedCharges(model, "water_dimer.pdb", { 0, 0 }, FixedCharges::Atom, 1.0);
+        ASSERT_FALSE(atom.q.empty());
+        EXPECT_TRUE(uni.sqeOnGpu);
+        EXPECT_FALSE(atom.sqeOnGpu);
+    }
 }
 
 /* Test: With SQE the bond transfers are the same for both treatments of

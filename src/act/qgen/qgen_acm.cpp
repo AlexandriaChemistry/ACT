@@ -52,8 +52,10 @@
 #include "act/forcefield/forcefield.h"
 #include "act/forcefield/forcefield_parameter.h"
 #include "act/forcefield/particletype.h"
+#include "act/forcefield/potential.h"
 #include "act/forces/vsitehandler.h"
 #include "act/molprop/molprop.h"
+#include "act/molprop/topologyentry.h"
 #include "act/topology/actatom.h"
 #include "act/topology/topology.h"
 #include "act/utility/regression.h"
@@ -884,7 +886,9 @@ void QgenAcm::solveSQE(MsgHandler              *msg_handler,
     }
 }
 
-bool QgenAcm::sqeOnGpu(const ForceField *pd, const std::vector<Bond> &bonds) const
+bool QgenAcm::sqeOnGpu(const ForceField        *pd,
+                       const std::vector<Bond> &bonds,
+                       const Topology          *top) const
 {
     if (nonFixed_.empty())
     {
@@ -897,18 +901,148 @@ bool QgenAcm::sqeOnGpu(const ForceField *pd, const std::vector<Bond> &bonds) con
                  (ChargeDistributionType_ == ChargeDistributionType::Slater &&
                   std::all_of(nonFixed_.begin(), nonFixed_.end(),
                               [this](int i) { return row_[i] <= 1; })));
-    // The GPU takes the fixed charges from all atoms in equal parts
-    if (perAtom_ && !fixed_.empty())
-    {
-        return false;
-    }
     return (eQgen::OK == eQGEN_ &&
             pd->interactionPresent(InteractionType::BONDCORRECTIONS) &&
             pd->chargeGenerationAlgorithm() == ChargeGenerationAlgorithm::SQE && qgpu &&
-            (bcc_.empty() || bcc_.size() == bonds.size()));
+            (bcc_.empty() || bcc_.size() == bonds.size()) &&
+            // The GPU needs the fixed charges of the atoms as functions of the parameters
+            sqeAssigned(pd, top, nullptr));
 }
 
-void QgenAcm::sqeSources(SqeSources *src, size_t nbonds) const
+bool QgenAcm::sqeAssigned(const ForceField         *pd,
+                          const Topology           *top,
+                          std::vector<SqeAssigned> *assigned) const
+{
+    if (!perAtom_ || fixed_.empty())
+    {
+        return true;
+    }
+    if (nullptr == top || top->atoms().size() != natom_)
+    {
+        return false;
+    }
+    const auto &atoms = top->atoms();
+    // As assignFixedCharges: the atom of each shell, and the site of each particle
+    std::vector<int> owner(natom_, -1);
+    for (size_t i = 0; i < natom_; i++)
+    {
+        for (auto shell : atoms[i].shells())
+        {
+            owner[shell] = i;
+        }
+    }
+    struct Site
+    {
+        InteractionType      itype;
+        const TopologyEntry *entry;
+    };
+    std::vector<Site> site(natom_, { InteractionType::VSITE1, nullptr });
+    for (const auto &entry : top->entries())
+    {
+        if (!isVsite(entry.first))
+        {
+            continue;
+        }
+        for (const auto &vs : entry.second)
+        {
+            site[vs->atomIndices().back()] = { entry.first, vs.operator->() };
+        }
+    }
+    std::vector<int> acmIndex(natom_, -1);
+    for (size_t i = 0; i < nonFixed_.size(); i++)
+    {
+        acmIndex[nonFixed_[i]] = i;
+    }
+    // The particle that holds the charge of a particle, through its shells
+    const auto holder = [&owner](int p)
+                        {
+                            for (int round = 0; round < 4 && owner[p] >= 0; round++)
+                            {
+                                p = owner[p];
+                            }
+                            return p;
+                        };
+    for (size_t k = 0; k < fixed_.size(); k++)
+    {
+        // The second charges are on their atoms
+        size_t p0 = fixed_[k];
+        int    p  = holder(p0 < natom_ ? p0 : parentVS_[p0 - natom_]);
+        if (nullptr == site[p].entry)
+        {
+            if (acmIndex[p] >= 0 && assigned)
+            {
+                assigned->push_back({ static_cast<size_t>(acmIndex[p]), k, 1.0,
+                                      { nullptr, nullptr, nullptr }, { 0, 0, 0 } });
+            }
+            // Otherwise an atom with a fixed charge keeps it
+            continue;
+        }
+        std::vector<VsiteLinearWeight> weights;
+        if (!vsiteLinearWeights(site[p].itype, site[p].entry->atomIndices(), &weights))
+        {
+            if (0 == charge_[k]->value() && Mutability::Fixed == charge_[k]->mutability())
+            {
+                // Nothing to assign, now or later
+                continue;
+            }
+            return false;
+        }
+        // The force field parameters of this site
+        const ForceFieldParameterMap  *ffparam = nullptr;
+        std::vector<const char *>      names;
+        if (assigned)
+        {
+            const auto &fs     = pd->findForcesConst(site[p].itype);
+            const auto &params = fs.parametersConst();
+            const auto  ffiter = params.find(site[p].entry->id());
+            if (params.end() != ffiter)
+            {
+                ffparam = &ffiter->second;
+            }
+            names = potentialToParameterName(fs.potential());
+        }
+        for (const auto &lw : weights)
+        {
+            int t = holder(lw.particle);
+            if (site[t].entry)
+            {
+                // A site constructed from sites
+                return false;
+            }
+            if (acmIndex[t] < 0 || nullptr == assigned)
+            {
+                continue;
+            }
+            SqeAssigned sa = { static_cast<size_t>(acmIndex[t]), k, lw.constant,
+                               { nullptr, nullptr, nullptr }, { 0, 0, 0 } };
+            for (int m = 0; m < 3; m++)
+            {
+                if (lw.index[m] < 0)
+                {
+                    continue;
+                }
+                if (nullptr == ffparam || static_cast<size_t>(lw.index[m]) >= names.size())
+                {
+                    return false;
+                }
+                const auto pp = ffparam->find(names[lw.index[m]]);
+                if (ffparam->end() == pp)
+                {
+                    return false;
+                }
+                sa.param[m]  = &pp->second;
+                sa.factor[m] = lw.factor[m];
+            }
+            assigned->push_back(sa);
+        }
+    }
+    return true;
+}
+
+void QgenAcm::sqeSources(SqeSources       *src,
+                         size_t            nbonds,
+                         const ForceField *pd,
+                         const Topology   *top) const
 {
     for (auto nfi : nonFixed_)
     {
@@ -926,6 +1060,10 @@ void QgenAcm::sqeSources(SqeSources *src, size_t nbonds) const
     for (size_t i = 0; i < fixed_.size(); i++)
     {
         src->fixedCharges.push_back(charge_[i]);
+    }
+    if (!sqeAssigned(pd, top, &src->assigned))
+    {
+        GMX_THROW(gmx::InternalError("The fixed charges of the atoms are not functions of the force field parameters, check sqeOnGpu before sqeSources"));
     }
 }
 

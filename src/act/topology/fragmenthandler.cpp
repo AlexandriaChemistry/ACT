@@ -210,7 +210,7 @@ bool FragmentHandler::sqeOnGpu(const ForceField *pd) const
     }
     for (size_t ff = 0; ff < QgenAcm_.size(); ++ff)
     {
-        if (!QgenAcm_[ff].sqeOnGpu(pd, bonds_[ff]))
+        if (!QgenAcm_[ff].sqeOnGpu(pd, bonds_[ff], &topologies_[ff]))
         {
             return false;
         }

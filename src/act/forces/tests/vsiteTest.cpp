@@ -1138,6 +1138,94 @@ TEST(VsiteWeights, AsForces)
     }
 }
 
+/* Test: The weights as functions of the parameters of the sites, see
+ * vsiteLinearWeights, exist for all types but those at a fixed distance or
+ * angle, whose weights depend on the positions. Evaluated with the
+ * parameters of the topology they are the weights of vsiteWeights, for any
+ * structure, and the constant parts of each site add up to one, the parts
+ * with each parameter to zero.
+ */
+TEST(VsiteWeights, LinearInParameters)
+{
+    const auto top   = allVsiteTypes();
+    size_t     natom = top.atoms().size();
+    std::vector<gmx::RVec> x(natom);
+    for(size_t a = 0; a < natom; a++)
+    {
+        x[a] = { static_cast<real>(0.1*a), static_cast<real>(0.03*a*a), static_cast<real>(0.05*(a % 3)) };
+    }
+    const VsiteHandler vh;
+    vh.constructPositions(&top, &x);
+    const auto weights = vsiteWeights(&top, x);
+    const std::set<InteractionType> positionDependent = {
+        InteractionType::VSITE2FD, InteractionType::VSITE3FD, InteractionType::VSITE3FAD
+    };
+    const double toler = gmx::test::precisionTolerance(1e-12, 1e-5);
+    size_t nlinear = 0;
+    for(const auto &entry : top.entries())
+    {
+        if (!isVsite(entry.first))
+        {
+            continue;
+        }
+        for(const auto &vs : entry.second)
+        {
+            SCOPED_TRACE(interactionTypeToString(entry.first));
+            const auto &ia     = vs->atomIndices();
+            const auto &params = vs->params();
+            std::vector<VsiteLinearWeight> linear;
+            bool ok = vsiteLinearWeights(entry.first, ia, &linear);
+            EXPECT_EQ(positionDependent.count(entry.first) == 0, ok);
+            if (!ok)
+            {
+                EXPECT_TRUE(linear.empty());
+                continue;
+            }
+            nlinear += 1;
+            ASSERT_EQ(ia.size() - 1, linear.size());
+            double              constant = 0;
+            std::vector<double> factor(params.size(), 0.0);
+            for(size_t k = 0; k < linear.size(); k++)
+            {
+                const auto &lw = linear[k];
+                EXPECT_EQ(ia.back(), lw.vsite);
+                EXPECT_EQ(ia[k], lw.particle);
+                double weight = lw.constant;
+                constant     += lw.constant;
+                for(int m = 0; m < 3; m++)
+                {
+                    if (lw.index[m] >= 0)
+                    {
+                        ASSERT_LT(static_cast<size_t>(lw.index[m]), params.size());
+                        weight              += lw.factor[m]*params[lw.index[m]];
+                        factor[lw.index[m]] += lw.factor[m];
+                    }
+                }
+                bool found = false;
+                for(const auto &w : weights)
+                {
+                    if (w.vsite == lw.vsite && w.particle == lw.particle)
+                    {
+                        EXPECT_NEAR(w.weight, weight, toler);
+                        found = true;
+                    }
+                }
+                EXPECT_TRUE(found);
+            }
+            EXPECT_DOUBLE_EQ(1, constant);
+            for(auto f : factor)
+            {
+                EXPECT_DOUBLE_EQ(0, f);
+            }
+        }
+    }
+    EXPECT_GE(nlinear, 9);
+    // Not a virtual site
+    std::vector<VsiteLinearWeight> none;
+    EXPECT_FALSE(vsiteLinearWeights(InteractionType::BONDS, { 0, 1 }, &none));
+    EXPECT_TRUE(none.empty());
+}
+
 }  // namespace
 
 }  // namespace alexandria

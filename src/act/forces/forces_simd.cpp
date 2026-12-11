@@ -5890,6 +5890,7 @@ bool GpuTrainingSystem::prepare(const ForceField *pd, const std::vector<ACTMol *
         // where their parameters are in the values
         std::vector<gpu::AcmMolecule> am;
         std::vector<gpu::AcmFragment> af;
+        std::vector<gpu::AcmAssigned> as;
         std::vector<uint32_t>         ap, ab, pv, bv, fv;
         std::vector<double>           bfac;
         std::vector<int32_t>          sym;
@@ -5960,11 +5961,13 @@ bool GpuTrainingSystem::prepare(const ForceField *pd, const std::vector<ACTMol *
                 fr.nbond      = 0;
                 fr.firstFixed = fv.size();
                 fr.nfixed     = 0;
+                fr.firstAssigned = as.size();
+                fr.nassigned  = 0;
                 if (!acm.empty())
                 {
                     ap.insert(ap.end(), acm.begin(), acm.end());
                     QgenAcm::SqeSources src;
-                    fh->sqeSources(f, &src);
+                    fh->sqeSources(f, pd, &src);
                     for (size_t i = 0; i < acm.size(); i++)
                     {
                         pv.push_back(valueOf(src.chi[i]));
@@ -5988,6 +5991,22 @@ bool GpuTrainingSystem::prepare(const ForceField *pd, const std::vector<ACTMol *
                         fv.push_back(valueOf(q));
                     }
                     fr.nfixed = src.fixedCharges.size();
+                    // With the fixed charges assigned to the atoms, what each
+                    // ACM particle holds, see QgenAcm::sqeAssigned
+                    for (const auto &sa : src.assigned)
+                    {
+                        gpu::AcmAssigned e;
+                        e.acm      = sa.acm;
+                        e.charge   = valueOf(src.fixedCharges[sa.fixed]);
+                        e.constant = sa.constant;
+                        for (int m = 0; m < 3; m++)
+                        {
+                            e.param[m]  = valueOf(sa.param[m]);
+                            e.factor[m] = sa.factor[m];
+                        }
+                        as.push_back(e);
+                    }
+                    fr.nassigned = src.assigned.size();
                 }
                 af.push_back(fr);
             }
@@ -6030,6 +6049,8 @@ bool GpuTrainingSystem::prepare(const ForceField *pd, const std::vector<ACTMol *
         acm.bondFactors    = bfac.data();
         acm.fixedValues    = fv.data();
         acm.nfixed         = fv.size();
+        acm.assigned       = as.data();
+        acm.nassigned      = as.size();
         acm.nvalue         = nreplica*im.acmValues.size();
         acm.symmetry       = sym.data();
         acm.gaussian       = pd->chargeDistribution() == ChargeDistributionType::Gaussian;

@@ -182,16 +182,39 @@ public:
 
     /*! \brief Whether generateCharges would use SQE with bond corrections
      * and Gaussian charges, point charges or Slater charges of the first
-     * row, as the GPU supports it. The GPU has FixedCharges::Uniform only,
-     * so with FixedCharges::Atom not if there are fixed charges.
+     * row, as the GPU supports it. With FixedCharges::Atom the GPU needs
+     * the fixed charge of each atom as a function of the force field
+     * parameters, see sqeAssigned.
      * \param[in] pd    Force field information
      * \param[in] bonds The bonds of this compound
+     * \param[in] top   The topology of this compound, for the shells and
+     *                  virtual sites with FixedCharges::Atom
      * \return true if so, also for compounds without charges to generate
      */
-    bool sqeOnGpu(const ForceField *pd, const std::vector<Bond> &bonds) const;
+    bool sqeOnGpu(const ForceField        *pd,
+                  const std::vector<Bond> &bonds,
+                  const Topology          *top = nullptr) const;
 
     //! The particles whose charges are generated
     const std::vector<int> &acmParticles() const { return nonFixed_; }
+
+    /*! \brief A part of a fixed charge that an ACM particle holds, see sqeAssigned
+     * The part is the fixed charge times a weight, that is constant + the
+     * sum over m of factor[m] times the value of param[m].
+     */
+    struct SqeAssigned
+    {
+        //! The ACM particle, as index in acmParticles()
+        size_t                     acm;
+        //! The fixed charge, as index in SqeSources::fixedCharges
+        size_t                     fixed;
+        //! The part of the weight without parameters
+        double                     constant;
+        //! The parameters of the virtual site the weight depends on, nullptr for none
+        const ForceFieldParameter *param[3];
+        //! The factor of each of these
+        double                     factor[3];
+    };
 
     //! Where the SQE parameters of a compound come from, see sqeSources
     struct SqeSources
@@ -204,13 +227,39 @@ public:
         std::vector<double>                      dchiFactor;
         //! The fixed charges, including the second charges, in the order of solveSQE
         std::vector<const ForceFieldParameter *> fixedCharges;
+        //! With FixedCharges::Atom, the parts of the fixed charges that the ACM particles hold
+        std::vector<SqeAssigned>                 assigned;
     };
 
     /*! \brief The force field parameters that solveSQE uses
      * \param[out] src    The parameters
      * \param[in]  nbonds Number of bonds
+     * \param[in]  pd     Force field information, for FixedCharges::Atom
+     * \param[in]  top    The topology of this compound, for FixedCharges::Atom
      */
-    void sqeSources(SqeSources *src, size_t nbonds) const;
+    void sqeSources(SqeSources       *src,
+                    size_t            nbonds,
+                    const ForceField *pd  = nullptr,
+                    const Topology   *top = nullptr) const;
+
+    /*! \brief The fixed charge assigned to each ACM particle as a function
+     * of the force field parameters, as assignFixedCharges computes it
+     *
+     * The charge of a shell goes to its atom, a second charge to its atom
+     * and the charge of a virtual site to the particles it is constructed
+     * from. This is possible only if the weights of the sites with charge
+     * do not depend on the positions, see vsiteLinearWeights, and those
+     * sites are not constructed from other sites.
+     * \param[in]  pd       Force field information
+     * \param[in]  top      The topology of this compound
+     * \param[out] assigned The parts of the fixed charges, in no particular
+     *                      order, may be nullptr
+     * \return whether it is possible. Without FixedCharges::Atom true and
+     *         nothing is assigned.
+     */
+    bool sqeAssigned(const ForceField         *pd,
+                     const Topology           *top,
+                     std::vector<SqeAssigned> *assigned) const;
 
     /*! \brief Set only the fixed charges and the second charges of the
      * particles from the force field, when the GPU generates the others
