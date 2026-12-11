@@ -33,8 +33,10 @@
 
 #include "actpre.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <gtest/gtest.h>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -183,6 +185,87 @@ protected:
         myCheck.checkSequence(astrings.begin(), astrings.end(), "Proper");
     }
 
+    /*! \brief Make the angles and the proper dihedrals of a molecule
+     * The atoms are put on a helix, such that no angle is linear.
+     * \param[in] natom The number of atoms
+     * \param[in] bonds The bonds
+     * \return the atoms of each proper dihedral
+     */
+    std::vector<std::vector<int>> propersOf(int natom, const std::vector<Bond> &bonds)
+    {
+        std::vector<gmx::RVec> xx;
+        for(int i = 0; i < natom; i++)
+        {
+            xx.emplace_back(static_cast<real>(std::cos(1.0*i)),
+                            static_cast<real>(std::sin(1.0*i)),
+                            static_cast<real>(0.3*i));
+        }
+        Topology top;
+        top.init(bonds);
+        top.makeAngles(&msghandler_, nullptr, xx, 175.0);
+        top.makePropers(&msghandler_, nullptr);
+        std::vector<std::vector<int>> propers;
+        if (top.hasEntry(InteractionType::PROPER_DIHEDRALS))
+        {
+            for(const auto &p : top.entry(InteractionType::PROPER_DIHEDRALS))
+            {
+                propers.push_back(p->atomIndices());
+            }
+        }
+        return propers;
+    }
+
+    /*! \brief Check the proper dihedrals of a molecule
+     * Each dihedral must consist of four different atoms, and there must
+     * be one for each pair of a neighbor of the one atom and a neighbor of
+     * the other atom of a bond, except when the two neighbors are the same
+     * atom, as in a three-membered ring.
+     * \param[in] natom    The number of atoms
+     * \param[in] bonds    The bonds
+     * \param[in] expected The number of proper dihedrals counted by hand
+     */
+    void checkPropers(int natom, const std::vector<Bond> &bonds, size_t expected)
+    {
+        const auto propers = propersOf(natom, bonds);
+        EXPECT_EQ(propers.size(), expected);
+        std::vector<std::set<int>> neighbors(natom);
+        for(const auto &b : bonds)
+        {
+            neighbors[b.aI()].insert(b.aJ());
+            neighbors[b.aJ()].insert(b.aI());
+        }
+        std::set<std::vector<int>> independent;
+        for(const auto &b : bonds)
+        {
+            const int j = b.aI();
+            const int k = b.aJ();
+            for(const int i : neighbors[j])
+            {
+                for(const int l : neighbors[k])
+                {
+                    if (i != k && l != j && i != l)
+                    {
+                        // The same dihedral in the other direction is the same one
+                        independent.insert(i < l ? std::vector<int>{ i, j, k, l } :
+                                           std::vector<int>{ l, k, j, i });
+                    }
+                }
+            }
+        }
+        std::set<std::vector<int>> found;
+        for(const auto &p : propers)
+        {
+            ASSERT_EQ(p.size(), 4u);
+            const std::set<int> different(p.begin(), p.end());
+            EXPECT_EQ(different.size(), 4u) << "Proper dihedral " << p[0] << "-" << p[1] << "-"
+                                            << p[2] << "-" << p[3] << " has an atom twice";
+            found.insert(p[0] < p[3] ? p : std::vector<int>{ p[3], p[2], p[1], p[0] });
+        }
+        // No dihedral twice, and the same ones as counted from the neighbors
+        EXPECT_EQ(found.size(), propers.size());
+        EXPECT_EQ(found, independent);
+    }
+
     void testInteraction(InteractionType            itype,
                          const TopologyEntryVector &entry)
     {
@@ -267,6 +350,54 @@ TEST_F (TopologyTest, MakePropers){
 
 TEST_F (TopologyTest, MakePropersLinearAngles){
     testPropers(y_);
+}
+
+TEST_F (TopologyTest, ProperNeedsFourAtoms) {
+    const Bond bij(1, 2, 1);
+    const Bond bjk(2, 3, 1);
+    const Bond bkl(3, 4, 1);
+    const Bond bki(3, 1, 1);
+    EXPECT_NO_THROW(Proper(bij, bjk, bkl));
+    // The three bonds of a three-membered ring
+    EXPECT_THROW(Proper(bij, bjk, bki), gmx::InvalidInputError);
+}
+
+TEST_F (TopologyTest, PropersButane) {
+    // Carbon chain only, one dihedral
+    checkPropers(4, { Bond(0, 1, 1), Bond(1, 2, 1), Bond(2, 3, 1) }, 1);
+}
+
+TEST_F (TopologyTest, PropersEthane) {
+    // Three hydrogen atoms at each side, nine dihedrals
+    checkPropers(8, { Bond(0, 1, 1),
+                      Bond(0, 2, 1), Bond(0, 3, 1), Bond(0, 4, 1),
+                      Bond(1, 5, 1), Bond(1, 6, 1), Bond(1, 7, 1) }, 9);
+}
+
+TEST_F (TopologyTest, PropersThreeRing) {
+    // The ring atoms alone: three angles but no dihedral
+    checkPropers(3, { Bond(0, 1, 1), Bond(1, 2, 1), Bond(2, 0, 1) }, 0);
+}
+
+TEST_F (TopologyTest, PropersCyclopropane) {
+    // 12 H-C-C-H and 12 C-C-C-H, no C-C-C-C
+    checkPropers(9, { Bond(0, 1, 1), Bond(1, 2, 1), Bond(2, 0, 1),
+                      Bond(0, 3, 1), Bond(0, 4, 1),
+                      Bond(1, 5, 1), Bond(1, 6, 1),
+                      Bond(2, 7, 1), Bond(2, 8, 1) }, 24);
+}
+
+TEST_F (TopologyTest, PropersFourRing) {
+    // The ring atoms alone: one dihedral for each bond
+    checkPropers(4, { Bond(0, 1, 1), Bond(1, 2, 1), Bond(2, 3, 1), Bond(3, 0, 1) }, 4);
+}
+
+TEST_F (TopologyTest, PropersBicyclobutane) {
+    // Two three-membered rings that share the bond 0-1. Two dihedrals
+    // around that bond (2-0-1-3 and 3-0-1-2) and one around each of the
+    // other four bonds (3-0-2-1, 3-1-2-0, 2-0-3-1 and 2-1-3-0).
+    checkPropers(4, { Bond(0, 1, 1), Bond(0, 2, 1), Bond(1, 2, 1),
+                      Bond(0, 3, 1), Bond(1, 3, 1) }, 6);
 }
 
 TEST_F (TopologyTest, AddPolarization){

@@ -307,6 +307,11 @@ Proper::Proper(const Bond &bij, const Bond &bjk, const Bond &bkl)
     {
         GMX_THROW(gmx::InvalidInputError("Incorrect third bond passed"));
     }
+    if (bij.aI() == bkl.aJ())
+    {
+        GMX_THROW(gmx::InvalidInputError(gmx::formatString("The first and the last atom of a proper dihedral are the same one (%d-%d-%d-%d)",
+                                                           bij.aI(), bij.aJ(), bjk.aJ(), bkl.aJ()).c_str()));
+    }
     addAtom(bij.aI());
     addAtom(bij.aJ());
     addAtom(bjk.aJ());

@@ -539,6 +539,15 @@ void Topology::makePropers(MsgHandler       *msghandler,
         return;
     }
     TopologyEntryVector propers{};
+    // In a three-membered ring two angles share a bond as well, but the
+    // first and the last atom are then the same one: that is no dihedral.
+    const auto addProper = [&propers](const Bond &bij, const Bond &bjk, const Bond &bkl)
+    {
+        if (bij.aI() != bkl.aJ())
+        {
+            propers.emplace_back(Proper(bij, bjk, bkl));
+        }
+    };
     auto &angles  = entries_.find(ia)->second;
     for(size_t i = 0; i < angles.size(); i++)
     {
@@ -563,22 +572,22 @@ void Topology::makePropers(MsgHandler       *msghandler,
             // 1) the first angle is i-j-k and the second j-k-l
             if (bjk1.aI() == bij2.aI() && bjk1.aJ() == bij2.aJ())
             {
-                propers.emplace_back(Proper(bij1, bjk1, bjk2));
+                addProper(bij1, bjk1, bjk2);
             }
             // 2) the first angle is k-j-i and the second j-k-l
             else if (bij1.aI() == bij2.aJ() && bij1.aJ() == bij2.aI())
             {
-                propers.emplace_back(Proper(bjk1.swap(), bij2, bjk2));
+                addProper(bjk1.swap(), bij2, bjk2);
             }
             // 2) the first angle is k-j-i and the second l-k-j
             else if (bij1.aI() == bij2.aJ() && bij1.aJ() == bjk2.aJ() )
             {
-                propers.emplace_back(Proper(bjk1.swap(), bij1.swap(), bij2.swap()));
+                addProper(bjk1.swap(), bij1.swap(), bij2.swap());
             }
             // 4) the first angle is i-j-k and the second l-k-j
             else if (bij1.aJ() == bjk2.aJ() && bjk1.aJ() == bij2.aJ())
             {
-                propers.emplace_back(Proper(bij1, bjk1, bij2.swap()));
+                addProper(bij1, bjk1, bij2.swap());
             }
         }
     }
