@@ -605,6 +605,34 @@ protected:
     }
 };
 
+// Test: The Boltzmann weight of a conformation is exp(-x), it never
+// increases with the energy and it is never zero.
+TEST(BoltzmannWeightTest, Values)
+{
+    EXPECT_DOUBLE_EQ(1.0, boltzmannWeight(0));
+    EXPECT_DOUBLE_EQ(std::exp(-1.0), boltzmannWeight(1));
+    EXPECT_DOUBLE_EQ(std::exp(-50.0), boltzmannWeight(50));
+    EXPECT_DOUBLE_EQ(std::exp(-708.0), boltzmannWeight(708));
+    // From here on the weight is constant
+    const double smallest = std::exp(-709.0);
+    EXPECT_GT(smallest, 0);
+    for (const double x : { 709.0, 709.5, 710.0, 1000.0, 1e10, std::numeric_limits<double>::infinity() })
+    {
+        EXPECT_EQ(smallest, boltzmannWeight(x)) << "x = " << x;
+    }
+    // Something that is not a number counts as a high energy
+    EXPECT_EQ(smallest, boltzmannWeight(std::numeric_limits<double>::quiet_NaN()));
+    // A higher energy never has a larger weight
+    double previous = boltzmannWeight(0);
+    for (double x = 1; x < 2000; x *= 1.1)
+    {
+        const double w = boltzmannWeight(x);
+        EXPECT_LE(w, previous) << "x = " << x;
+        EXPECT_GT(w, 0) << "x = " << x;
+        previous = w;
+    }
+}
+
 // Test: Constructor initializes with correct name
 TEST_F(ForceEnergyDevComputerTest, ConstructorSetsCorrectName)
 {
