@@ -1014,6 +1014,130 @@ TEST(VsiteHandlerArrays, Vsite3FADGeometry)
     EXPECT_GT(iprod(pv, pk), 0);
 }
 
+// Test: The weights of the particles of a virtual site add up to one and
+// their positions times the weights give the position of the site, for
+// all types, such that a charge that is spread with them keeps its total
+// and its dipole. For the out-of-plane types what is left is perpendicular
+// to the plane of the three particles.
+TEST(VsiteWeights, AllTypes)
+{
+    const auto top   = allVsiteTypes();
+    size_t     natom = top.atoms().size();
+    std::vector<gmx::RVec> x(natom);
+    unsigned int seed = 2026;
+    const auto random = [&seed]()
+    {
+        seed = 1103515245*seed + 12345;
+        return ((seed >> 8) % 2001)/1000.0 - 1.0;
+    };
+    for(size_t a = 0; a < natom; a++)
+    {
+        for(int m = 0; m < DIM; m++)
+        {
+            x[a][m] = 0.1*random() + (m == 0 ? 0.1*a : 0.0);
+        }
+    }
+    const VsiteHandler vh;
+    vh.constructPositions(&top, &x);
+    const auto weights = vsiteWeights(&top, x);
+    const double toler = gmx::test::precisionTolerance(1e-12, 1e-5);
+    size_t nsite = 0;
+    for(const auto &entry : top.entries())
+    {
+        if (!isVsite(entry.first))
+        {
+            continue;
+        }
+        const bool outOfPlane = (InteractionType::VSITE3OUT == entry.first ||
+                                 InteractionType::VSITE3OUTS == entry.first);
+        for(const auto &vs : entry.second)
+        {
+            SCOPED_TRACE(interactionTypeToString(entry.first));
+            nsite += 1;
+            const auto &ia   = vs->atomIndices();
+            const int   site = ia.back();
+            double      sum  = 0;
+            gmx::RVec   diff = { -x[site][XX], -x[site][YY], -x[site][ZZ] };
+            size_t      nw   = 0;
+            for(const auto &w : weights)
+            {
+                if (w.vsite != site)
+                {
+                    continue;
+                }
+                // Only the particles of the site
+                EXPECT_NE(ia.end() - 1, std::find(ia.begin(), ia.end() - 1, w.particle));
+                nw  += 1;
+                sum += w.weight;
+                for(int m = 0; m < DIM; m++)
+                {
+                    diff[m] += w.weight*x[w.particle][m];
+                }
+            }
+            EXPECT_EQ(ia.size() - 1, nw);
+            EXPECT_NEAR(1, sum, toler);
+            if (outOfPlane)
+            {
+                gmx::RVec xij, xik;
+                rvec_sub(x[ia[0]], x[ia[1]], xij);
+                rvec_sub(x[ia[2]], x[ia[1]], xik);
+                EXPECT_GT(norm(diff), 0.001);
+                EXPECT_NEAR(0, iprod(diff, xij), toler);
+                EXPECT_NEAR(0, iprod(diff, xik), toler);
+            }
+            else
+            {
+                EXPECT_NEAR(0, norm(diff), toler);
+            }
+        }
+    }
+    EXPECT_EQ(natom - 5, nsite);
+}
+
+// Test: The weights of the sites that are linear in the positions are
+// those that the forces are spread with.
+TEST(VsiteWeights, AsForces)
+{
+    const auto top   = allVsiteTypes();
+    size_t     natom = top.atoms().size();
+    std::vector<gmx::RVec> x(natom);
+    for(size_t a = 0; a < natom; a++)
+    {
+        x[a] = { static_cast<real>(0.1*a), static_cast<real>(0.03*a*a), static_cast<real>(0.05*(a % 3)) };
+    }
+    const VsiteHandler vh;
+    vh.constructPositions(&top, &x);
+    const auto weights = vsiteWeights(&top, x);
+    const std::set<InteractionType> linear = {
+        InteractionType::VSITE1, InteractionType::VSITE2, InteractionType::VSITE3,
+        InteractionType::VSITE3S, InteractionType::VSITE4, InteractionType::VSITE4S,
+        InteractionType::VSITE4S3
+    };
+    const double toler = gmx::test::precisionTolerance(1e-12, 1e-5);
+    for(const auto &entry : top.entries())
+    {
+        if (linear.count(entry.first) == 0)
+        {
+            continue;
+        }
+        for(const auto &vs : entry.second)
+        {
+            SCOPED_TRACE(interactionTypeToString(entry.first));
+            const int site = vs->atomIndices().back();
+            std::vector<gmx::RVec> f(natom, { 0, 0, 0 });
+            f[site] = { 1, 0, 0 };
+            vh.distributeForces(&top, x, &f);
+            for(const auto &w : weights)
+            {
+                if (w.vsite == site)
+                {
+                    EXPECT_NEAR(w.weight, f[w.particle][XX], toler);
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 }  // namespace alexandria

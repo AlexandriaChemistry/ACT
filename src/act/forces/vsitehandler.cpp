@@ -665,6 +665,134 @@ void VsiteHandler::constructPositions(const Topology         *top,
     }
 }
 
+std::vector<VsiteWeight> vsiteWeights(const Topology               *top,
+                                      const std::vector<gmx::RVec> &x)
+{
+    std::vector<VsiteWeight> weights;
+    for (const auto &entry: top->entries())
+    {
+        if (!isVsite(entry.first))
+        {
+            continue;
+        }
+        for (const auto &vs : entry.second)
+        {
+            const auto &ia     = vs->atomIndices();
+            const auto &params = vs->params();
+            if (params.empty() && InteractionType::VSITE1 != entry.first)
+            {
+                GMX_THROW(gmx::InternalError("No parameters of the virtual sites in the topology. vsiteWeights should not be called before parameters are assigned."));
+            }
+            // The site is the last particle
+            const int site = ia.back();
+            const auto add = [&weights, site](int particle, double weight)
+                             {
+                                 weights.push_back({ site, particle, weight });
+                             };
+            // The particles and parameters in the order of constructPositions
+            switch(entry.first)
+            {
+            case InteractionType::VSITE1:
+                add(ia[0], 1);
+                break;
+            case InteractionType::VSITE2:
+                add(ia[0], 1 - params[vsite2A]);
+                add(ia[1], params[vsite2A]);
+                break;
+            case InteractionType::VSITE2FD:
+                {
+                    // The site is at distance a from the first particle
+                    rvec dx;
+                    rvec_sub(x[ia[1]], x[ia[0]], dx);
+                    const double w = params[vsite2fdA]/norm(dx);
+                    add(ia[0], 1 - w);
+                    add(ia[1], w);
+                }
+                break;
+            case InteractionType::VSITE3:
+                add(ia[0], params[vsite3A]);
+                add(ia[1], 1 - params[vsite3A] - params[vsite3B]);
+                add(ia[2], params[vsite3B]);
+                break;
+            case InteractionType::VSITE3S:
+                add(ia[0], params[vsite3sA]);
+                add(ia[1], 1 - 2*params[vsite3sA]);
+                add(ia[2], params[vsite3sA]);
+                break;
+            case InteractionType::VSITE3FD:
+                {
+                    // As constr_vsite3FD: x = xj + c (xij + a xjk)
+                    rvec xij, xjk, temp;
+                    rvec_sub(x[ia[0]], x[ia[1]], xij);
+                    rvec_sub(x[ia[2]], x[ia[1]], xjk);
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        temp[m] = xij[m] + params[vsite3fdA]*xjk[m];
+                    }
+                    const double c = params[vsite3fdB]/norm(temp);
+                    add(ia[0], c);
+                    add(ia[1], 1 - c - c*params[vsite3fdA]);
+                    add(ia[2], c*params[vsite3fdA]);
+                }
+                break;
+            case InteractionType::VSITE3FAD:
+                {
+                    // As constr_vsite3FAD: x = xi + a1 xij + b1 (xjk - c1 xij)
+                    rvec xij, xjk, xp;
+                    rvec_sub(x[ia[1]], x[ia[0]], xij);
+                    rvec_sub(x[ia[2]], x[ia[1]], xjk);
+                    const double dij2 = iprod(xij, xij);
+                    const double c1   = iprod(xij, xjk)/dij2;
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        xp[m] = xjk[m] - c1*xij[m];
+                    }
+                    const double a1 = params[vsite3fadB]*std::cos(params[vsite3fadA])/std::sqrt(dij2);
+                    const double b1 = params[vsite3fadB]*std::sin(params[vsite3fadA])/norm(xp);
+                    const double wj = a1 - b1*c1;
+                    add(ia[0], 1 - wj);
+                    add(ia[1], wj - b1);
+                    add(ia[2], b1);
+                }
+                break;
+            case InteractionType::VSITE3OUT:
+                // The middle particle is the one the site is attached to
+                add(ia[0], params[vsite3outA]);
+                add(ia[1], 1 - params[vsite3outA] - params[vsite3outB]);
+                add(ia[2], params[vsite3outB]);
+                break;
+            case InteractionType::VSITE3OUTS:
+                add(ia[0], params[vsite3outsA]);
+                add(ia[1], 1 - 2*params[vsite3outsA]);
+                add(ia[2], params[vsite3outsA]);
+                break;
+            case InteractionType::VSITE4:
+                add(ia[0], params[vsite4A]);
+                add(ia[1], 1 - params[vsite4A] - params[vsite4B] - params[vsite4C]);
+                add(ia[2], params[vsite4B]);
+                add(ia[3], params[vsite4C]);
+                break;
+            case InteractionType::VSITE4S:
+                add(ia[0], params[vsite4sA]);
+                add(ia[1], 1 - params[vsite4sA] - 2*params[vsite4sB]);
+                add(ia[2], params[vsite4sB]);
+                add(ia[3], params[vsite4sB]);
+                break;
+            case InteractionType::VSITE4S3:
+                // The central particle comes first
+                add(ia[0], 1 - 3*params[vsite4s3A]);
+                add(ia[1], params[vsite4s3A]);
+                add(ia[2], params[vsite4s3A]);
+                add(ia[3], params[vsite4s3A]);
+                break;
+            default: // throws
+                GMX_THROW(gmx::InternalError(gmx::formatString("Virtual site type %s not implemented yet.", interactionTypeToString(entry.first).c_str()).c_str()));
+            }
+        }
+    }
+    return weights;
+}
+
 void VsiteHandler::distributeForces(const Topology               *top,
                                     const std::vector<gmx::RVec> &coords,
                                     std::vector<gmx::RVec>       *forces) const
