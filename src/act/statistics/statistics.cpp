@@ -109,7 +109,7 @@ eStats gmx_stats::compute(int weight)
         return eStats::NO_POINTS;
     }
 
-    if (!computed_)
+    if (!computed_ || weight != computedWeight_)
     {
         double sx_nw = KahanSum(x_)/N;
         double sy_nw = KahanSum(y_)/N;
@@ -125,6 +125,8 @@ eStats gmx_stats::compute(int weight)
         std::vector<double> dd_acc;
         std::vector<double> mae_acc, mse_acc;
         std::vector<double> w_acc;
+        // Whether all points are weighted by their uncertainty
+        bool                haveSigma = (weight == elsqWEIGHT_Y);
         for (int i = 0; (i < N); i++)
         {
             xx_nw_acc.push_back(gmx::square(x_[i]));
@@ -141,6 +143,10 @@ eStats gmx_stats::compute(int weight)
                 if ((dy_[i] != 0.0) && (weight == elsqWEIGHT_Y))
                 {
                     w = 1/gmx::square(dy_[i]);
+                }
+                else
+                {
+                    haveSigma = false;
                 }
                 xx_acc.push_back(w*gmx::square(x_[i]));
                 yx_acc.push_back(w*y_[i]*x_[i]);
@@ -174,73 +180,97 @@ eStats gmx_stats::compute(int weight)
         /* Compute RMSD between x and y */
         rmsd_ = std::sqrt(KahanSum(dd_acc)/N);
 
-        /* Correlation coefficient for data */
+        /* Correlation coefficient of Pearson for the data, it has the sign
+           of the slope of the line through the points. */
         double yx_nw = KahanSum(yx_nw_acc)/N;
         double xx_nw = KahanSum(xx_nw_acc)/N;
         double ssxx  = N*(xx_nw - gmx::square(sx_nw));
         double ssyy  = N*(yy_nw - gmx::square(sy_nw));
         double ssxy  = N*(yx_nw - (sx_nw*sy_nw));
-        if (ssxx*ssyy != 0)
+        Rdata_       = 0;
+        if (ssxx*ssyy > 0)
         {
-            Rdata_       = std::sqrt(gmx::square(ssxy)/(ssxx*ssyy));
+            Rdata_   = ssxy/std::sqrt(ssxx*ssyy);
         }
         /* Compute straight line through datapoints, either with intercept
            zero (result in aa) or with intercept variable (results in a
-           and b) */
-        double yx = KahanSum(yx_acc)/wtot;
-        double xx = KahanSum(xx_acc)/wtot;
-        double sx = KahanSum(x_acc)/wtot;
-        double sy = KahanSum(y_acc)/wtot;
+           and b), see Press et al., Numerical Recipes, section 15.2.
+           The sums are divided by the sum of the weights, which is the
+           number of points without weighting. */
+        double yx  = KahanSum(yx_acc)/wtot;
+        double xx  = KahanSum(xx_acc)/wtot;
+        double sx  = KahanSum(x_acc)/wtot;
+        double sy  = KahanSum(y_acc)/wtot;
+        // The weighted variance of x
+        double dx2 = xx-sx*sx;
 
-        if (xx != 0)
+        // Without spread in x the slope is not determined and the best
+        // line is the horizontal one through the average.
+        aa_ = 0;
+        a_  = 0;
+        b_  = sy;
+        if (xx > 0)
         {
             aa_ = (yx/xx);
-            a_  = (yx-sx*sy)/(xx-sx*sx);
+        }
+        if (dx2 > 0)
+        {
+            a_  = (yx-sx*sy)/dx2;
             b_  = (sy)-(a_)*(sx);
-
-            /* Compute chi2, deviation from a line y = ax+b. Also compute
-               chi2aa which returns the deviation from a line y = ax. */
-            chi2_   = 0;
-            chi2aa_ = 0;
-            for (int i = 0; (i < N); i++)
-            {
-                real ddy = 1;
-                if (dy_[i] > 0)
-                {
-                    ddy = dy_[i];
-                }
-                chi2aa_ += gmx::square((y_[i]-(aa_*x_[i]))/ddy);
-                chi2_   += gmx::square((y_[i]-(a_*x_[i]+b_))/ddy);
-            }
         }
-        if (N > 2)
+        /* Compute chi2, the weighted sum of squared deviations from a
+           line y = ax+b. Also compute chi2aa for the deviation from a
+           line y = ax. The weights are those used in the fit. */
+        std::vector<double> chi2_acc, chi2aa_acc;
+        for (int i = 0; (i < N); i++)
         {
-            chi2_   = std::sqrt(chi2_/(N-2));
-            chi2aa_ = std::sqrt(chi2aa_/(N-2));
+            chi2aa_acc.push_back(w_acc[i]*gmx::square(y_[i]-(aa_*x_[i])));
+            chi2_acc.push_back(w_acc[i]*gmx::square(y_[i]-(a_*x_[i]+b_)));
+        }
+        // The chi2 per degree of freedom, there are two parameters in
+        // y = ax+b and there is one in y = ax.
+        double chi2red   = (N > 2) ? KahanSum(chi2_acc)/(N-2) : 0;
+        double chi2aared = (N > 1) ? KahanSum(chi2aa_acc)/(N-1) : 0;
+        chi2_   = std::sqrt(chi2red);
+        chi2aa_ = std::sqrt(chi2aared);
 
-            /* Look up equations! */
-            double dx2  = (xx-sx*sx);
-            // dy2            = (yy-sy*sy);
-            sigma_a_ = std::sqrt(chi2_/((N-2)*dx2));
+        /* The variance of the slope is 1/(wtot*dx2) and that of the
+           intercept is xx times that (Numerical Recipes Eqn. 15.2.9),
+           if the weights are 1/sigma^2 of the points. If there are no
+           uncertainties for all the points, the weights are relative
+           only and the uncertainty in the points is estimated from the
+           spread around the line, that is the variances are multiplied
+           by the chi2 per degree of freedom (Eqn. 15.2.19 and further).
+           For the line through the origin the variance is 1/(wtot*xx). */
+        sigma_a_  = 0;
+        sigma_b_  = 0;
+        sigma_aa_ = 0;
+        if (N > 2 && dx2 > 0)
+        {
+            double variance_a = 1/(wtot*dx2);
+            if (!haveSigma)
+            {
+                variance_a *= chi2red;
+            }
+            sigma_a_ = std::sqrt(variance_a);
             sigma_b_ = sigma_a_*std::sqrt(xx);
-            Rfit_    = 0;
-            if (ssxx*ssyy > 0)
-            {
-                Rfit_    = std::abs(ssxy)/std::sqrt(ssxx*ssyy);
-            }
-            //! \todo check which equation we should use here.
-            Rfitaa_  = Rfit_; //aa*std::sqrt(dx2/dy2);
         }
-        else
+        if (N > 1 && xx > 0)
         {
-            chi2_    = 0;
-            chi2aa_  = 0;
-            sigma_a_ = 0;
-            sigma_b_ = 0;
-            Rfit_    = 0;
-            Rfitaa_  = 0;
+            double variance_aa = 1/(wtot*xx);
+            if (!haveSigma)
+            {
+                variance_aa *= chi2aared;
+            }
+            sigma_aa_ = std::sqrt(variance_aa);
         }
+        // For a straight line the correlation coefficient of the fit is
+        // that of the data. As before it is given for more than two
+        // points only.
+        Rfit_   = (N > 2) ? Rdata_ : 0;
+        Rfitaa_ = Rfit_;
 
+        computedWeight_ = weight;
         computed_ = true;
     }
 
@@ -296,19 +326,19 @@ eStats gmx_stats::get_a(int weight, real *aa, real *daa,
     }
     if (nullptr != aa)
     {
-        *aa    = a_;
+        *aa    = aa_;
     }
     if (nullptr != daa)
     {
-        *daa   = sigma_a_;
+        *daa   = sigma_aa_;
     }
     if (nullptr != chi2a)
     {
-        *chi2a = chi2_;
+        *chi2a = chi2aa_;
     }
     if (nullptr != Rfita)
     {
-        *Rfita = Rfit_;
+        *Rfita = Rfitaa_;
     }
 
     return eStats::OK;

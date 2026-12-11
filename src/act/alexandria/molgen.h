@@ -174,17 +174,21 @@ public:
     //! \return the present chi squared
     double chiSquared() const { return chiSquared_; }
     
-    //! \return the weighted chi squared
+    /*! \brief The contribution of this target to the total chi squared
+     * A target without weighting factor, without data points or with
+     * a chi squared of zero does not contribute. A chi squared or a
+     * total weight that is not a number is passed on, such that the
+     * total is not a number either and the evaluation is rejected.
+     * \return the weighted chi squared
+     */
     double chiSquaredWeighted() const 
     { 
-        if (chiSquared_ > 0 && totalWeight_ > 0)
+        // The comparisons are false for something that is not a number
+        if (weight_ == 0 || totalWeight_ <= 0 || chiSquared_ <= 0)
         { 
-            return chiSquared_*weight_/totalWeight_;
-        }
-        else
-        {
             return 0;
         }
+        return chiSquared_*weight_/totalWeight_;
     } 
 
     /*! \brief

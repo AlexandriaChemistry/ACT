@@ -106,6 +106,8 @@ private:
     double              sigma_a_    = 0;
     //! Uncertainty in the intercept b
     double              sigma_b_    = 0;
+    //! Uncertainty in the slope aa
+    double              sigma_aa_   = 0;
     //! Average of the y values
     double              aver_       = 0;
     //! Standard deviation of the y values
@@ -114,15 +116,15 @@ private:
     double              error_      = 0;
     //! Root mean square deviation between y and x
     double              rmsd_       = 0;
-    //! Correlation coefficient between x and y
+    //! Correlation coefficient (Pearson) between x and y, with its sign
     double              Rdata_      = 0;
-    //! Correlation coefficient for the fit to y = a x + b
+    //! Correlation coefficient for the fit to y = a x + b, equal to Rdata_ for more than two points
     double              Rfit_       = 0;
     //! Correlation coefficient for the fit to y = aa x (currently equal to Rfit_)
     double              Rfitaa_     = 0;
-    //! Square root of chi-squared per degree of freedom for y = a x + b
+    //! Square root of chi-squared per degree of freedom (N-2) for y = a x + b
     double              chi2_       = 0;
-    //! Square root of chi-squared per degree of freedom for y = aa x
+    //! Square root of chi-squared per degree of freedom (N-1) for y = aa x
     double              chi2aa_     = 0;
     //! Mean signed error, y minus x
     double              mse_        = 0;
@@ -130,8 +132,12 @@ private:
     double              mae_        = 0;
     //! Whether the statistics are up to date with the data
     bool                computed_   = false;
+    //! The type of weighting the statistics were computed with
+    int                 computedWeight_ = elsqWEIGHT_NONE;
 
     /*! \brief Compute all statistics, unless they are up to date
+     * Only elsqWEIGHT_Y gives a weighted fit, with weight 1/dy^2 for the
+     * points that have an uncertainty dy and 1 for the other ones.
      * \param[in] weight Type of weighting, see elsqWEIGHT_NONE etc.
      * \return error code
      */
@@ -172,15 +178,18 @@ public:
     //! \return the y values
     const std::vector<double> &getY() const { return y_; }
     /*! \brief
-     * Fit the data to y = ax + b, possibly weighted, if uncertainties
-     * have been input. da and db may be NULL.
+     * Fit the data to y = ax + b, weighted with elsqWEIGHT_Y if
+     * uncertainties in y have been input. With uncertainties for all
+     * points da and db follow from those, otherwise from the spread of
+     * the points around the line. The pointers may be null.
      * \param[in] weight type of weighting
      * \param[out] a slope
      * \param[out] b intercept
      * \param[out] da sigma in a
      * \param[out] db sigma in b
-     * \param[out] chi2 normalized quality of fit
-     * \param[out] Rfit correlation coefficient
+     * \param[out] chi2 square root of the (weighted) sum of squared deviations
+     *                  from the line, per degree of freedom (N-2)
+     * \param[out] Rfit correlation coefficient, with the sign of the slope
      * \return error code
      */
     eStats get_ab(int weight,
@@ -188,12 +197,14 @@ public:
                   real *da, real *db, real *chi2, real *Rfit);
     
     /*! \brief
-     * Fit the data to y = ax, possibly weighted, if uncertainties have
-     * have been input. da and db may be NULL.
+     * Fit the data to y = ax, a line through the origin, weighted with
+     * elsqWEIGHT_Y if uncertainties in y have been input. The pointers
+     * may be null.
      * \param[in] weight type of weighting
      * \param[out] a slope
      * \param[out] da sigma in a
-     * \param[out] chi2 normalized quality of fit
+     * \param[out] chi2 square root of the (weighted) sum of squared deviations
+     *                  from the line, per degree of freedom (N-1)
      * \param[out] Rfit correlation coefficient
      * \return error code
      */
@@ -202,7 +213,8 @@ public:
 
     /*! \brief
      * Get the correlation coefficient.
-     * \param[out] R the correlation coefficient between the data (x and y) as input to the structure.
+     * \param[out] R the correlation coefficient of Pearson between the data (x and y)
+     *               as input to the structure, between -1 and 1.
      * \return error code
      */
     eStats get_corr_coeff(real *R);

@@ -41,6 +41,7 @@ act_add_gpu_unit_test(
     ${exename}
     # files with code for tests
     allbondedsTest.cpp
+    chiSquaredTest.cpp
     confighandlerTest.cpp
     devcomputerTest.cpp
     geometryffTest.cpp

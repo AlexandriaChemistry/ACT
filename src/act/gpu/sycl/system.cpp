@@ -4522,8 +4522,10 @@ struct ChainView
             sw += gather[2*k];
             sl += gather[2*k + 1];
         }
-        // As FittingTarget::chiSquaredWeighted
-        termChi2[rt] = (sl > 0 && sw > 0) ? sl*terms[rt % nterm].weight/sw : 0.0;
+        // As FittingTarget::chiSquaredWeighted: the comparisons are false for
+        // something that is not a number, which is passed on to the total
+        const double tw = terms[rt % nterm].weight;
+        termChi2[rt]    = (tw == 0 || sw <= 0 || sl <= 0) ? 0.0 : sl*tw/sw;
     }
 
     //! The total chi squared of a replica, the terms in their order, as sumChiSquared

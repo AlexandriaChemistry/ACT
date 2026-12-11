@@ -353,8 +353,9 @@ bool StaticIndividualInfo::sumChiSquared(MsgHandler       *msghandler,
         }
         // Weighting is already included.
         etot->second.setTotalWeight(1);
-        // A failed evaluation, or one that is not a number, is rejected
-        if (failed || std::isnan(etot->second.chiSquared()))
+        // A failed evaluation, or one that is not finite, is rejected. A
+        // target that is not a number makes the total not a number.
+        if (failed || !std::isfinite(etot->second.chiSquared()))
         {
             failed = true;
             etot->second.setChiSquared(std::numeric_limits<double>::infinity());

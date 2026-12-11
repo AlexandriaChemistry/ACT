@@ -3,11 +3,11 @@
 <ReferenceData>
   <Real Name="a">-0.40935334872979123</Real>
   <Real Name="b">32.147228637413384</Real>
-  <Real Name="da">0.18829441440021855</Real>
-  <Real Name="db">2.1204507916859674</Real>
-  <Real Name="chi2">9.1350282954294144</Real>
-  <Real Name="Rfit">0.18529634669777256</Real>
-  <Real Name="R">0.18529634669777259</Real>
+  <Real Name="da">0.72364162587847314</Real>
+  <Real Name="db">8.1491873424852272</Real>
+  <Real Name="chi2">12.84151134608099</Real>
+  <Real Name="Rfit">-0.18529634669777256</Real>
+  <Real Name="R">-0.18529634669777256</Real>
   <Real Name="rmsd">22.855275897779848</Real>
   <Int64 Name="npoints">11</Int64>
   <Real Name="average">28.09090909090909</Real>
