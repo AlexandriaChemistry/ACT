@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
+<ReferenceData>
+  <Sequence Name="Charges">
+    <Int Name="Length">15</Int>
+    <Real>-0.16295494549271572</Real>
+    <Real>0.036509867579531202</Real>
+    <Real>0.036509867523432382</Real>
+    <Real>0.036509867523501258</Real>
+    <Real>0.079015775028025606</Real>
+    <Real>-0.014436230075388322</Real>
+    <Real>-0.014424361396638215</Real>
+    <Real>-0.0088492506828688252</Real>
+    <Real>0.030848185857449435</Real>
+    <Real>0.030853467249482517</Real>
+    <Real>0.29285915921262534</Real>
+    <Real>-0.036265506360270441</Real>
+    <Real>-0.036283631743058035</Real>
+    <Real>-0.66205165144277023</Real>
+    <Real>0.39215938721966209</Real>
+  </Sequence>
+</ReferenceData>

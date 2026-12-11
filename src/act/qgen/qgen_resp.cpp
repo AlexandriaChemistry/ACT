@@ -468,7 +468,9 @@ void QgenResp::optimizeCharges(MsgHandler *msg_handler,
     }
     MatrixWrapper         lhs(ncolumn, nrow);
     std::vector<double>   rhs;
-    double                scale_factor = 1.0/std::sqrt(epsilonr);
+    // The potential of a charge is divided by the relative dielectric
+    // constant, as in calcPot.
+    double                scale_factor = 1.0/epsilonr;
 
     if (nEsp() < fitQ_)
     {

@@ -28,6 +28,7 @@
 
 #include "actpre.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -508,9 +509,11 @@ double Coulomb_SS(double r, int i, int j, double xi, double xj)
 
 double Nuclear_SS(double r, int i, double xi)
 {
-#if HAVE_LIBCLN
+    // Rows beyond the last one implemented are treated as that one, as in
+    // Coulomb_SS. Without this the table of functions is read out of bounds.
     i = std::min(i, SLATER_MAX);
-    if (xi == 0)
+    // Without width or without row this is a point charge
+    if (xi <= 0 || i <= 0)
     {
         if (r == 0)
         {
@@ -525,44 +528,17 @@ double Nuclear_SS(double r, int i, double xi)
     {
         return xi/i;
     }
-    else if (i <= 0)
-    {
-        return 1/r;
-    }
     else
     {
+#if HAVE_LIBCLN
         cl_R cr(my_ftoa(r)), cxi(my_ftoa(xi)), cS;
 
         cS  = Slater_NS[i-1](cr, cxi);
         return double_approx(cS);
-    }
 #else
-    double S = 0;
-    if (xi == 0)
-    {
-        if (r == 0)
-        {
-            return 0;
-        }
-        else
-        {
-            return 1/r;
-        }
-    }
-    else if (r == 0)
-    {
-        return xi/i;
-    }
-    else if (i <= 0)
-    {
-        return 1/r;
-    }
-    else
-    {
-        S  = Slater_NS[i-1](r, xi);
-        return S;
-    }
+        return Slater_NS[i-1](r, xi);
 #endif
+    }
 }
 
 double DCoulomb_SS(double r, int i, int j, double xi, double xj)

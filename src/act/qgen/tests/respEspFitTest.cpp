@@ -280,11 +280,15 @@ protected:
      * fitted charges are found again.
      * \param[in] ffName  Force field file in this directory, without .xml
      * \param[in] molname Name of the molecule in the molprop file
-     * \param[in] qtotal  The total charge for the new fit
+     * \param[in] qtotal   The total charge for the new fit
+     * \param[in] epsilonr The relative dielectric constant for the potential
+     *                     of the fitted charges and for the new fit, that
+     *                     of the force field if zero
      */
     void testRefit(const std::string &ffName,
                    const std::string &molname,
-                   int                qtotal)
+                   int                qtotal,
+                   double             epsilonr = 0)
     {
         EspFit fit;
         if (!fitCharges(ffName, molname, &fit))
@@ -293,17 +297,24 @@ protected:
         }
         MsgHandler  msghandler;
         const auto &atoms = fit.actmol.atomsConst();
+        if (epsilonr == 0)
+        {
+            epsilonr = fit.epsilonr;
+        }
+        // The potential of the fitted charges in this dielectric
+        QgenResp    generate(*fit.qresp);
+        generate.calcPot(&msghandler, epsilonr);
         QgenResp    refit;
         refit.setChargeDistributionType(fit.qresp->chargeType());
         refit.setAtomInfo(&msghandler, atoms, fit.pd, qtotal);
         refit.updateAtomCoords(fit.qresp->coords());
-        for(const auto &ep : fit.qresp->espPoints())
+        for(const auto &ep : generate.espPoints())
         {
             refit.addEspPoint(ep.esp()[XX], ep.esp()[YY], ep.esp()[ZZ], ep.vCalc());
         }
         refit.setAtomSymmetry(fit.symmetric);
-        refit.optimizeCharges(&msghandler, fit.epsilonr);
-        refit.calcPot(&msghandler, fit.epsilonr);
+        refit.optimizeCharges(&msghandler, epsilonr);
+        refit.calcPot(&msghandler, epsilonr);
         EXPECT_TRUE(msghandler.ok());
         double              qsum = 0;
         std::vector<double> charges;
@@ -380,6 +391,18 @@ TEST_F (RespEspFitTest, RefitPolarizableGaussianButanol)
 TEST_F (RespEspFitTest, RefitPolarizableGaussianAcetone)
 {
     testRefit("ESP-pg", "acetone", 0);
+}
+
+// The potential of the charges and the fit use the same dielectric
+// constant, hence the charges are found again whatever its value
+TEST_F (RespEspFitTest, RefitPointButanolEpsilon2)
+{
+    testRefit("ESP-p", "1-butanol", 0, 2.0);
+}
+
+TEST_F (RespEspFitTest, RefitPolarizableGaussianAcetoneEpsilon4)
+{
+    testRefit("ESP-pg", "acetone", 0, 4.0);
 }
 
 TEST_F (RespEspFitTest, RefitChargedPointWater)

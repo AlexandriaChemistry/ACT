@@ -59,6 +59,14 @@ namespace alexandria
 {
 
 class ActMol;
+
+/*! \brief The Boltzmann weight of a conformation
+ * \param[in] earg The energy above the lowest one, divided by kT
+ * \return exp(-earg), and exp(-709) for arguments above 709, such that
+ *         the weight is never zero and never increases with the energy
+ */
+double boltzmannWeight(double earg);
+
 /*!
  * Abstract class for chi-squared deviation computation
  * Each DevComputer handles a particular component of chi-squared

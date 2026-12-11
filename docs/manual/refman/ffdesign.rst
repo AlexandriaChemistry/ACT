@@ -338,7 +338,20 @@ In brief, EEM minimizes an empirical model of the intramolecular electrostatic e
    \sum_{i=1}^{N} \Bigg[ \chi_i q_i + \frac{1}{2} \eta_i q_i^2 + \frac{1}{2} \sum_{\substack{l=1\\ l \ne i}}^{N} q_i q_l J_{il} \Bigg],
    :label: eem
 
-where :math:`N` is the number of atoms, :math:`\chi_i` are the atomic electronegativities, :math:`\eta_i` the atomic hardness, and :math:`J_{il}` the Coulomb interaction between atoms. The factor :math:`\frac{1}{2}` before the Coulomb matrix is to avoid double counting.
+where :math:`N` is the number of atoms, :math:`\chi_i` are the atomic electronegativities, :math:`\eta_i` the atomic hardness, and :math:`J_{il}` the Coulomb matrix. The factor :math:`\frac{1}{2}` before the Coulomb matrix is to avoid double counting.
+
+.. note::
+   In the ACT the off-diagonal elements of the Coulomb matrix are *half* the Coulomb interaction between unit charges on atoms :math:`i` and :math:`l`,
+
+   .. math:: J_{il} = \frac{1}{2}\,\frac{1}{4\pi\varepsilon_0}\int\!\!\int \frac{\rho_i(\mathbf{r})\,\rho_l(\mathbf{r}')}{|\mathbf{r}-\mathbf{r}'|}\,\mathrm{d}\mathbf{r}\,\mathrm{d}\mathbf{r}' \qquad (i \ne l),
+      :label: eem_j
+
+   where :math:`\rho_i` is the normalized charge distribution of atom :math:`i` (a point, Gaussian or Slater distribution), that is :math:`J_{il} = 1/(8\pi\varepsilon_0 r_{il})` for point charges. The chemical potential of atom :math:`i` that is equalized is therefore
+
+   .. math:: \frac{\partial E_{\mathrm{EEM}}}{\partial q_i} = \chi_i + \eta_i q_i + \sum_{\substack{l=1\\ l \ne i}}^{N} J_{il}\, q_l,
+      :label: eem_mu
+
+   in which the interaction with the charges of the other atoms has half the weight that it has in the original formulation of the EEM :cite:p:`Mortier1986a,Rappe1991a` and in the electrostatic energy of the force field. The same holds for the interaction of the atoms with fixed charges, such as shells, and for the SQE below. All parameters :math:`\chi`, :math:`\eta`, :math:`\Delta\chi` and :math:`\Delta\eta` of ACT models are trained with this definition and belong to it: they cannot be exchanged with parameters for an implementation that uses the full Coulomb interaction.
 
 In this work, the SQE method is used, which addresses a shortcoming of the EEM, namely that molecules tend to get over-polarized :cite:p:`Nistor2006a`. For more background, we refer to the recent review on charge flow models by Jensen :cite:p:`Jensen2023a`.
 
@@ -355,26 +368,26 @@ Therefore, the charge variables :math:`q_i` are replaced by charge-transfer vari
 
 where :math:`q_{\mathrm{tot}}` is the net charge on the compound and :math:`p_{ij} = -p_{ji}`. Although it is trivial to determine the partial charges :math:`q_i` from the charge transfer :math:`p_{ij}`, the reverse is not necessarily true.
 As outlined by Chen *et al.* :cite:p:`Chen2008b`, the problem can be solved by expressing the energy in terms of the charge transfer variables.
-By substituting :math:`J_{ii} = \eta_i` in Eq. :eq:`eem`, inserting Eq. :eq:`eem` into Eq. :eq:`sqe` and introducing :math:`M_x` as the number of bonds for species :math:`x`, we obtain:
+By inserting Eq. :eq:`eem` into Eq. :eq:`sqe` and introducing :math:`M_x` as the number of bonds for species :math:`x`, we obtain:
 
 .. math:: 
    \begin{aligned}
    E_{\mathrm{SQE}} &= \sum_{n=1}^{N}\Bigg[\left(\frac{q_{\mathrm{tot}}}{N} + \sum_{m=1}^{M_n} p_{nm}\right)\Bigg(\chi_n + \frac{1}{2}\eta_n \left(\frac{q_{\mathrm{tot}}}{N} + \sum_{m=1}^{M_n} p_{nm}\right) \nonumber\\
    &\quad + \frac{1}{2}\sum_{\substack{l=1\\ l\neq n}}^{N}\left(\frac{q_{\mathrm{tot}}}{N} + \sum_{m=1}^{M_l} p_{lm}\right)J_{nl}\Bigg)\Bigg] \nonumber\\
-   &\quad + \sum_{i,j}^{M}\left[\frac{1}{2}\zeta_{ij}p_{ij}^2+\Delta\chi_{ij}\left(\left(\frac{q_{\mathrm{tot}}}{N} + \sum_{m=1}^{M_i} p_{im}\right)-\left(\frac{q_{\mathrm{tot}}}{N} +\sum_{m=1}^{M_j} p_{jm}\right)\right)\right].
+   &\quad + \sum_{i,j}^{M}\left[\frac{1}{2}\Delta\eta_{ij}p_{ij}^2+\Delta\chi_{ij}\left(\left(\frac{q_{\mathrm{tot}}}{N} + \sum_{m=1}^{M_i} p_{im}\right)-\left(\frac{q_{\mathrm{tot}}}{N} +\sum_{m=1}^{M_j} p_{jm}\right)\right)\right].
    \end{aligned}
 
-The next step is to determine the :math:`p_{ij}` that minimize :math:`E_{\mathrm{SQE}}`. Since all summations run over atoms :math:`i,j,k,l`, we take the derivative with respect to :math:`p_{ij}` and equate it to zero:
+The next step is to determine the :math:`p_{ij}` that minimize :math:`E_{\mathrm{SQE}}`. A charge transfer :math:`p_{ij}` adds to the charge of atom :math:`i` and is taken from that of atom :math:`j`, hence the derivative with respect to :math:`p_{ij}` is the difference of the chemical potentials of the two atoms (Eq. :eq:`eem_mu`, with the bond corrections) plus the term of the bond hardness. With the atomic hardness on the diagonal of the Coulomb matrix, :math:`J_{ii} = \eta_i`, and equating the derivative to zero:
 
 .. math:: 
    \begin{aligned}
    0 &= \frac{\partial E_{\mathrm{SQE}}}{\partial p_{ij}} \nonumber\\
-   &= \left(\chi_i - \chi_j + \frac{q_{\mathrm{tot}}}{N}(\eta_i - \eta_j) + \sum_{k=1}^{M_i}\Delta\chi_{ik} - \sum_{k=1}^{M_j}\Delta\chi_{jk}\right) \nonumber\\
-   &\quad + \frac{1}{2}\left(\sum_{l=1}^{N}J_{il}\left(\frac{q_{\mathrm{tot}}}{N}+\sum_{m=1}^{M_l} p_{lm}\right) - \sum_{l=1}^{N}J_{li}\left(\frac{q_{\mathrm{tot}}}{N}+\sum_{k=1}^{M_i} p_{ik}\right)\right) + p_{ij}\zeta_{ij},
+   &= \left(\chi_i - \chi_j + \sum_{k=1}^{M_i}\Delta\chi_{ik} - \sum_{k=1}^{M_j}\Delta\chi_{jk}\right) \nonumber\\
+   &\quad + \sum_{l=1}^{N}\left(J_{il} - J_{jl}\right)\left(\frac{q_{\mathrm{tot}}}{N}+\sum_{m=1}^{M_l} p_{lm}\right) + p_{ij}\Delta\eta_{ij},
    \end{aligned}
    :label: deriv
 
-using the identity of the Coulomb-matrix elements (:math:`J_{ij} = J_{ji}`), the terms involving the atomic hardness :math:`\eta_x` are incorporated into the diagonals of the :math:`J_{xy}` matrix, excluding the contribution from the total charge :math:`q_{\mathrm{tot}}`. Note that the :math:`q_{\mathrm{tot}}` terms in the two sums cancel. The first term in Eq. :eq:`deriv` is the difference in electronegativity between atoms :math:`i` and :math:`j` sharing the bond plus the correction; the second term represents the difference in electrostatic potentials at the atoms, and the third term accounts for the interaction between :math:`i` and :math:`j` times the charge transfer.
+where :math:`\Delta\chi_{ki} = -\Delta\chi_{ik}` and the symmetry of the Coulomb matrix (:math:`J_{ij} = J_{ji}`) was used. Note that the off-diagonal elements of :math:`J` are half the Coulomb interaction (Eq. :eq:`eem_j`). The first term in Eq. :eq:`deriv` is the difference in electronegativity between atoms :math:`i` and :math:`j` sharing the bond plus the correction; the second term represents the difference in the potentials of all charges at the two atoms, including their own through the atomic hardness, and the third term is the bond hardness times the charge transfer. The part of the second term with the total charge :math:`q_{\mathrm{tot}}` does not depend on the charge transfers and moves to the right-hand side.
 This results in a coupled set of equations, written in matrix form as
 
 .. math:: \mathbf{M}\, \mathbf{P} = \mathbf{R},

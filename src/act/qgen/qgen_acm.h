@@ -365,12 +365,17 @@ private:
     
     /*! \brief Compute the Jcc matrix
      *
-     * Only half the matrix is computed for efficiency,
-     * but the symmetric values are filled in anyway. That
-     * means all the interactions are in there twice. However,
-     * the off-diagonal numbers are multiplied by 0.5 such that
-     * the total electrostatic potetential is correct nevertheless.
-     * The diagonal is filled with the atomic hardness values.
+     * The diagonal is filled with the atomic hardness values. The
+     * off-diagonal elements are half the Coulomb interaction between
+     * unit charges on the two atoms, and the matrix is symmetric. The
+     * charges follow from the chemical potential
+     * chi_i + eta_i q_i + sum_l Jcc_il q_l, see the manual (Charge
+     * Equilibration, Eq. eem_j and eem_mu). The interaction between
+     * the atoms therefore has half the weight it has in the original
+     * EEM and in the electrostatic energy. The parameters of all
+     * models are trained with this definition, which is why the factor
+     * must stay. The interaction with fixed charges in calcRhs has the
+     * same factor.
      */
     void calcJcc();
     

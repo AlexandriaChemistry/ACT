@@ -49,10 +49,16 @@ namespace alexandria
 
 class ActAtom;
 
+/*! \file
+ * All routines here work on the atoms in an index, which must be passed:
+ * an empty index or an atom number outside the coordinates is an error.
+ */
+
 /*! \brief Rotate all atoms in index using matrix trans 
- * \param[in]    index  List of atom numbers
+ * \param[in]    index  List of atom numbers, not empty
  * \param[inout] x      The coordinates
  * \param[in]    trans  The 3x3 rotation matrix
+ * \throws InvalidInputError if the index is empty or an atom number is out of range
  */
 void rotate_atoms(const std::vector<int> &index,
                   std::vector<gmx::RVec> *x,
@@ -61,11 +67,12 @@ void rotate_atoms(const std::vector<int> &index,
 /*! \brief Compute principal components
  * Atoms are mass weighted and it is assumed that the center of 
  * mass is in the origin!
- * \param[in]  index   List of atom numbers
+ * \param[in]  index   List of atom numbers, not empty
  * \param[in]  mass    Atomic masses
  * \param[in]  x       The coordinates
  * \param[out] trans   The matrix needed to rotate the molecule to the reference frame
  * \param[out] inertia The moments of inertia
+ * \throws InvalidInputError if the index is empty or an atom number is out of range
  */
 void principal_comp(const std::vector<int>       &index,
                     const std::vector<real>      &mass,
@@ -75,7 +82,13 @@ void principal_comp(const std::vector<int>       &index,
                     
 /*! \brief Calculate the center of mass of the atoms in index. if bQ then the atoms
  * will be charge weighted rather than mass weighted.
+ * \param[in]  x     The coordinates
+ * \param[in]  index List of atom numbers, not empty
+ * \param[in]  atom  The atoms, if empty all atoms have the same weight
+ * \param[out] xcm   The center of mass (or charge)
+ * \param[in]  bQ    Weight by the absolute charge instead of the mass
  * \return the total mass/charge.
+ * \throws InvalidInputError if the index is empty or an atom number is out of range
  */
 real calc_xcm(const std::vector<gmx::RVec> &x,
               const std::vector<int>       &index,
@@ -83,9 +96,16 @@ real calc_xcm(const std::vector<gmx::RVec> &x,
               gmx::RVec                    *xcm,
               bool                          bQ);
 
-/*! \brief Calculate the center of mass and subtract it from all coordinates.
+/*! \brief Calculate the center of mass and subtract it from the coordinates
+ * of the atoms in index.
  * Returns the original center of mass in xcm
+ * \param[inout] x     The coordinates
+ * \param[in]    index List of atom numbers, not empty
+ * \param[in]    atom  The atoms, if empty all atoms have the same weight
+ * \param[out]   xcm   The center of mass (or charge)
+ * \param[in]    bQ    Weight by the absolute charge instead of the mass
  * \return the total mass
+ * \throws InvalidInputError if the index is empty or an atom number is out of range
  */
 real sub_xcm(std::vector<gmx::RVec>       *x,
              const std::vector<int>       &index,
@@ -93,7 +113,12 @@ real sub_xcm(std::vector<gmx::RVec>       *x,
              gmx::RVec                    *xcm,
              bool                          bQ);
 
-//! \brief Increment all atoms in index with xcm
+/*! \brief Increment all atoms in index with xcm
+ * \param[inout] x     The coordinates
+ * \param[in]    index List of atom numbers, not empty
+ * \param[in]    xcm   The vector to add
+ * \throws InvalidInputError if the index is empty or an atom number is out of range
+ */
 void add_xcm(std::vector<gmx::RVec>       *x,
              const std::vector<int>       &index,
              const gmx::RVec              &xcm);

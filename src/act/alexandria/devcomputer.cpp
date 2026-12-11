@@ -70,11 +70,17 @@
 #include "gromacs/utility/real.h"
 #include "gromacs/utility/stringutil.h"
 
-// Precompute max argument for exp function at compile time.
-static const double DOUBLE_MAX_LOG = std::log(GMX_DOUBLE_MAX);
-
 namespace alexandria
 {
+
+double boltzmannWeight(double earg)
+{
+    // The largest argument, exp(-709) is 1.2e-308. Beyond that the
+    // exponential becomes zero, and a weight of zero will not work due to
+    // checks later. An argument that is not a number counts as large.
+    static const double maxArgument = 709;
+    return std::exp(-(earg < maxArgument ? earg : maxArgument));
+}
 
 /* * * * * * * * * * * * * * * * * * * * * *
 * BEGIN: BoundsDevComputer                 *
@@ -742,9 +748,7 @@ static const DeviationReference &interactionReference(ConformationData          
         if (dd != eMap.end() && beta > 0)
         {
             double earg = beta*(dd->second.eqm() - coords[i].eMin);
-            // Otherwise the weight is (close to) zero.
-            // Totally zero will not work due to checks later.
-            ref.weight[i] = earg < DOUBLE_MAX_LOG ? std::exp(-earg) : 1e-8;
+            ref.weight[i] = boltzmannWeight(earg);
         }
         for(size_t j = 0; j < itypes.size(); j++)
         {
@@ -786,7 +790,7 @@ static const DeviationReference &epotReference(ConformationData *cdata,
             if (beta > 0)
             {
                 double earg   = beta*(eqm - coords[i].eMin);
-                ref.weight[i] = earg < DOUBLE_MAX_LOG ? std::exp(-earg) : 1e-8;
+                ref.weight[i] = boltzmannWeight(earg);
             }
             ref.energy[0][i] = eqm;
             ref.have[0][i]   = 1;
