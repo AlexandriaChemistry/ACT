@@ -125,6 +125,38 @@ TEST(UnitsTestSimple, Joule)
     EXPECT_NEAR(convertToGromacs(1.0, "eV"), convertToGromacs(1.602176634e-19, "J"), 1e-9);
 }
 
+TEST(UnitsTestSimple, MultipoleUnits)
+{
+    // A Debye is charge times length, hence a Debye times the n-th power
+    // of the Angstrom is e times the (n+1)-th power of nm. One Debye is
+    // 0.0208194 e nm and one Angstrom is 0.1 nm.
+    const double debye = convertToGromacs(1.0, "D");
+    EXPECT_NEAR(0.0208194, debye, 1e-7);
+    EXPECT_EQ("e nm", gromacsUnit("D"));
+    EXPECT_EQ("e nm", gromacsUnit("Debye"));
+    EXPECT_EQ("e nm2", gromacsUnit("B"));
+    EXPECT_EQ("e nm2", gromacsUnit("Buckingham"));
+    const std::vector<std::vector<std::string>> units = {
+        { "D.Angstrom", "D*Angstrom", "B", "Buckingham" },
+        { "D.Angstrom2", "D*Angstrom2", "DAngstrom2" },
+        { "D.Angstrom3", "D*Angstrom3", "DAngstrom3" }
+    };
+    double factor = debye;
+    for (size_t n = 0; n < units.size(); n++)
+    {
+        factor *= 0.1;
+        const std::string internal = "e nm" + std::to_string(n + 2);
+        for (const auto &unit : units[n])
+        {
+            EXPECT_EQ(internal, gromacsUnit(unit)) << unit;
+            EXPECT_NEAR(factor, convertToGromacs(1.0, unit), 1e-12*factor) << unit;
+        }
+        // The internal unit is known as well, with factor one
+        EXPECT_EQ(internal, gromacsUnit(internal));
+        EXPECT_EQ(1.0, convertToGromacs(1.0, internal));
+    }
+}
+
 TEST(UnitsTestSimple, WrongUnitThrows)
 {
     EXPECT_THROW((void) gromacsUnit("Baz"), gmx::InternalError);
