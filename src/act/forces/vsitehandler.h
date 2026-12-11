@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "act/basics/coordinate.h"
+#include "act/basics/interactiontype.h"
 #include "gromacs/math/vectypes.h"
 
 namespace alexandria
@@ -70,6 +71,41 @@ struct VsiteWeight
  */
 std::vector<VsiteWeight> vsiteWeights(const Topology               *top,
                                       const std::vector<gmx::RVec> &x);
+
+/*! \brief A weight of vsiteWeights as a function of the parameters of the site
+ *
+ * For the virtual sites that are linear in the positions of their
+ * particles, and the in-plane part of the out-of-plane sites, the weight
+ * is constant + sum over m of factor[m] times parameter index[m] of the
+ * site, in the order of potentialToParameterName. It does not depend on
+ * the positions, such that it can be evaluated elsewhere, on a GPU for
+ * instance, when the parameters change.
+ */
+struct VsiteLinearWeight
+{
+    //! The virtual site
+    int    vsite;
+    //! A particle the site is constructed from
+    int    particle;
+    //! The part of the weight without parameters
+    double constant;
+    //! The parameters of the site that the weight depends on, -1 for none
+    int    index[3];
+    //! The factor of each of these parameters
+    double factor[3];
+};
+
+/*! \brief The weights of vsiteWeights as functions of the parameters, where that is possible
+ * \param[in]  itype   The type of virtual site
+ * \param[in]  ia      The particles of the site, the site itself last
+ * \param[out] weights The weights of this site are added
+ * \return false for the types of which the weights depend on the
+ *         positions: VSITE2FD, VSITE3FD and VSITE3FAD, and for
+ *         interactions that are not virtual sites
+ */
+bool vsiteLinearWeights(InteractionType                 itype,
+                        const std::vector<int>         &ia,
+                        std::vector<VsiteLinearWeight> *weights);
 
 /*! \brief Class to construct vsite positions and distribute vsite forces
  *

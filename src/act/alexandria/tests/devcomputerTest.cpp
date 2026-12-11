@@ -63,12 +63,14 @@
 #include "act/molprop/molprop.h"
 #include "act/molprop/molprop_xml.h"
 #include "act/molprop/molpropobservable.h"
+#include "act/qgen/qgen_acm.h"
 #include "act/qgen/qgen_resp.h"
 #include "act/qgen/qtype.h"
 #include "act/testutils/forcefield_utils.h"
 #include "act/topology/actmol.h"
 #include "act/topology/actmol_low.h"
 #include "act/topology/coords_energy.h"
+#include "act/topology/fragmenthandler.h"
 #include "act/utility/timings.h"
 #include "act/utility/units.h"
 #include "gromacs/math/functions.h"
@@ -3218,6 +3220,250 @@ TEST_F(PropertyDevComputerTest, SlaterFirstRowAsProcessorGpu)
     for (size_t i = 0; i < reference.size(); i++)
     {
         EXPECT_NEAR(reference[i], energies[i], 0.02 + 5e-5*std::abs(reference[i])) << "energy " << i;
+    }
+}
+
+// Test: With the fixed charges assigned to the atoms, option fixedcharges
+// of the force field, the GPU generates the charges of the processor: the
+// charge of each atom is its net charge from SQE minus the charges of its
+// shells and its share of those of the virtual sites, see gpu::AcmAssigned.
+// Also after the electronegativities, the charges of the shells and the
+// virtual sites, and the parameters that position the sites changed: the
+// last change the charges with the weights of the sites, which it does not
+// with the uniform treatment. The charges differ from those of the uniform
+// treatment, and the energies follow those of the processor.
+TEST_F(PropertyDevComputerTest, FixedChargesAtomAsProcessorGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto mpFile     = fileManager().getInputFilePath("molprop/ion-water.xml");
+    const auto allCharges = [](const std::vector<ACTMol> &mols)
+    {
+        std::vector<double> q;
+        for (const auto &mol : mols)
+        {
+            for (const auto &a : mol.atomsConst())
+            {
+                q.push_back(a.charge());
+            }
+        }
+        return q;
+    };
+    std::vector<double> qUniform;
+    for (auto fc : { FixedCharges::Uniform, FixedCharges::Atom })
+    {
+        SCOPED_TRACE("fixed charges " + fixedChargesName(fc));
+        ForceField pd;
+        readForceField(fileManager().getInputFilePath("forcefields/PG-pol-ions.xml"), &pd);
+        ASSERT_TRUE(pd.polarizable());
+        pd.findForces(InteractionType::ELECTRONEGATIVITYEQUALIZATION)->addOption(fixedChargesOption, fixedChargesName(fc));
+        ASSERT_EQ(fc, fixedCharges(&pd));
+        // The electronegativities, of which the charges follow
+        std::vector<ForceFieldParameter *> chis;
+        for (auto &param : *pd.findForces(InteractionType::ELECTRONEGATIVITYEQUALIZATION)->parametersNoRemoval())
+        {
+            for (auto &pp : param.second)
+            {
+                if (pp.first == "chi")
+                {
+                    chis.push_back(&pp.second);
+                }
+            }
+        }
+        ASSERT_FALSE(chis.empty());
+        // The charges of the shells and the virtual sites
+        std::vector<ForceFieldParameter *> fixedQ;
+        for (auto &pt : *pd.particleTypes())
+        {
+            if ((ActParticle::Shell == pt.second.apType() || ActParticle::Vsite == pt.second.apType()) &&
+                pt.second.hasParameter("charge"))
+            {
+                fixedQ.push_back(pt.second.parameter("charge"));
+            }
+        }
+        ASSERT_FALSE(fixedQ.empty());
+        // The parameters that position the virtual sites
+        std::vector<ForceFieldParameter *> vsitePar;
+        for (auto &fs : *pd.forces())
+        {
+            if (!isVsite(fs.first))
+            {
+                continue;
+            }
+            for (auto &plist : *fs.second.parameters())
+            {
+                for (auto &param : plist.second)
+                {
+                    vsitePar.push_back(&param.second);
+                }
+            }
+        }
+        ASSERT_FALSE(vsitePar.empty());
+        // A tight tolerance, such that the shells end at the same positions
+        ForceComputer processor(1e-10, 100, pd.epsilonr());
+        ForceComputer resident(1e-10, 100, pd.epsilonr());
+        processor.setKeepShells(false);
+        resident.setKeepShells(false);
+        resident.setGpuResident(true);
+        resident.setGpuForces(true);
+        MsgHandler msghandler;
+        auto       molsGpu = prepareMolecules(&msghandler, &pd, &resident, {}, mpFile);
+        ASSERT_FALSE(molsGpu.empty());
+        // The GPU generates the charges of all molecules, and with the
+        // fixed charges assigned to the atoms it has parts of them to
+        // subtract, some with the weights of a virtual site
+        size_t nassigned = 0, nweight = 0;
+        for (const auto &mol : molsGpu)
+        {
+            const auto *fh = mol.fragmentHandler();
+            EXPECT_TRUE(fh->sqeOnGpu(&pd));
+            for (size_t ff = 0; ff < fh->topologies().size(); ff++)
+            {
+                if (fh->acmParticles(ff).empty())
+                {
+                    continue;
+                }
+                QgenAcm::SqeSources src;
+                fh->sqeSources(ff, &pd, &src);
+                nassigned += src.assigned.size();
+                for (const auto &sa : src.assigned)
+                {
+                    nweight += (sa.param[0] != nullptr) ? 1 : 0;
+                }
+            }
+        }
+        if (FixedCharges::Atom == fc)
+        {
+            EXPECT_GT(nassigned, 0);
+            EXPECT_GT(nweight, 0);
+        }
+        else
+        {
+            EXPECT_EQ(0, nassigned);
+        }
+        ASSERT_TRUE(resident.prepareGpuResident(&pd, pointers(&molsGpu)))
+            << "The GPU cannot compute these molecules: " << resident.gpuResidentWhyNot();
+        EXPECT_TRUE(resident.gpuCharges(&pd));
+        // The molecules of the processor, which does not use the GPU for
+        // anything, see ProcessorOnly
+        std::vector<ACTMol> molsCpu;
+        {
+            const ProcessorOnly cpu;
+            molsCpu = prepareMolecules(&msghandler, &pd, &processor, {}, mpFile);
+        }
+        ASSERT_EQ(molsCpu.size(), molsGpu.size());
+        // The parameters as they are, then others, one kind at a time
+        std::vector<double> qPrevious;
+        for (int step = 0; step < 4; step++)
+        {
+            static const char *what[] = { "parameters of the force field", "other electronegativities",
+                                          "other charges of shells and virtual sites",
+                                          "other positions of the virtual sites" };
+            SCOPED_TRACE(what[step]);
+            if (1 == step)
+            {
+                double shift = 0.3;
+                for (auto chi : chis)
+                {
+                    chi->forceSetValue(chi->value() + shift);
+                    shift = -shift;
+                }
+            }
+            else if (2 == step)
+            {
+                for (auto q : fixedQ)
+                {
+                    q->forceSetValue(1.2*q->value());
+                }
+            }
+            else if (3 == step)
+            {
+                for (auto par : vsitePar)
+                {
+                    par->forceSetValue(par->value() - 0.03);
+                }
+            }
+            if (step > 0)
+            {
+                fillAll(&pd, &molsCpu);
+                fillAll(&pd, &molsGpu);
+                // The processor generates the charges again
+                const ProcessorOnly cpu;
+                for (auto &mol : molsCpu)
+                {
+                    auto                   coords = mol.xOriginal();
+                    std::vector<gmx::RVec> forces(mol.atomsConst().size());
+                    mol.generateCharges(&msghandler, &pd, &processor, pd.chargeGenerationAlgorithm(),
+                                        &coords, &forces, true);
+                }
+            }
+            {
+                const ProcessorOnly cpu;
+                processor.computeRelaxedEnergies(&msghandler, &pd, pointers(&molsCpu), true, false, true);
+            }
+            resident.computeRelaxedEnergies(&msghandler, &pd, pointers(&molsGpu), true, false, true);
+            EXPECT_TRUE(msghandler.ok());
+            const auto eCpu = allEnergies(&molsCpu);
+            const auto eGpu = allEnergies(&molsGpu);
+            ASSERT_EQ(eCpu.size(), eGpu.size());
+            ASSERT_FALSE(eCpu.empty());
+            double worstE = 0;
+            for (size_t i = 0; i < eCpu.size(); i++)
+            {
+                // As SlaterFirstRowAsProcessorGpu
+                EXPECT_NEAR(eCpu[i], eGpu[i], 0.02 + 5e-5*std::abs(eCpu[i])) << "energy " << i;
+                worstE = std::max(worstE, std::abs(eCpu[i] - eGpu[i]));
+            }
+            const auto qCpu = allCharges(molsCpu);
+            const auto qGpu = allCharges(molsGpu);
+            ASSERT_EQ(qCpu.size(), qGpu.size());
+            double worstQ = 0, largestQ = 0;
+            for (size_t i = 0; i < qCpu.size(); i++)
+            {
+                EXPECT_NEAR(qCpu[i], qGpu[i], 1e-6) << "charge " << i;
+                worstQ   = std::max(worstQ, std::abs(qCpu[i] - qGpu[i]));
+                largestQ = std::max(largestQ, std::abs(qCpu[i]));
+            }
+            EXPECT_GT(largestQ, 0.1);
+            double changed = 0;
+            for (size_t i = 0; i < std::min(qCpu.size(), qPrevious.size()); i++)
+            {
+                changed = std::max(changed, std::abs(qCpu[i] - qPrevious[i]));
+            }
+            if (3 == step && FixedCharges::Uniform == fc)
+            {
+                // The charges of the atoms do not depend on where the sites are
+                EXPECT_LT(changed, 1e-6);
+            }
+            else if (step > 0)
+            {
+                // The charges changed with the parameters, with the fixed
+                // charges assigned to the atoms also with the weights of
+                // the sites
+                EXPECT_GT(changed, 1e-3);
+            }
+            else if (FixedCharges::Uniform == fc)
+            {
+                qUniform = qCpu;
+            }
+            else
+            {
+                // The two treatments give other charges
+                ASSERT_EQ(qUniform.size(), qCpu.size());
+                double diff = 0;
+                for (size_t i = 0; i < qCpu.size(); i++)
+                {
+                    diff = std::max(diff, std::abs(qCpu[i] - qUniform[i]));
+                }
+                EXPECT_GT(diff, 0.01);
+            }
+            qPrevious = qCpu;
+            fprintf(stderr, "Fixed charges %s on the GPU, %s: largest difference of the energies "
+                    "%.2e kJ/mol, of the charges %.2e e (largest charge %.2f, change %.2e)\n",
+                    fixedChargesName(fc).c_str(), what[step], worstE, worstQ, largestQ, changed);
+        }
     }
 }
 

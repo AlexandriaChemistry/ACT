@@ -608,6 +608,7 @@ public:
     uint32_t                       *acmBondValues_     = nullptr;
     double                         *acmBondFactors_    = nullptr;
     uint32_t                       *acmFixedValues_    = nullptr;
+    AcmAssigned                    *acmAssigned_       = nullptr;
     uint64_t                        nacmValue_ = 0;
     //! Whether the values or coordinates changed since the charges were generated
     bool                            acmChanged_ = false;
@@ -1346,6 +1347,7 @@ void generateAcmCharges(System *sys)
     auto     dBV  = sys->acmBondValues_;
     auto     dBF  = sys->acmBondFactors_;
     auto     dFV  = sys->acmFixedValues_;
+    auto     dAs  = sys->acmAssigned_;
     auto     dQm  = sys->acmCharges_;
     auto     dDn  = sys->acmDone_;
     auto     dW   = sys->acmWork_;
@@ -1429,6 +1431,22 @@ void generateAcmCharges(System *sys)
         for (uint32_t k = 0; k < f.nfixed; k++)
         {
             qfixed -= value(dFV[f.firstFixed + k]);
+        }
+        // The part of a fixed charge that an ACM particle holds, see AcmAssigned
+        const AcmAssigned *as = dAs + f.firstAssigned;
+        auto assigned = [&value](const AcmAssigned &e)
+        {
+            double w = e.constant;
+            for (int m = 0; m < 3; m++)
+            {
+                w += e.factor[m]*value(e.param[m]);
+            }
+            return w*value(e.charge);
+        };
+        // Only the fixed charges that no ACM particle holds are taken from all
+        for (uint32_t k = 0; k < f.nassigned; k++)
+        {
+            qfixed += assigned(as[k]);
         }
         double qshift = qfixed/n;
         for (uint32_t idx = lid; idx < n*n; idx += G)
@@ -1601,7 +1619,16 @@ void generateAcmCharges(System *sys)
                     q -= sol[b];
                 }
             }
-            dQm[f.moleculeAtom + f.atomStart + dA[f.firstAcm + i]] = q + qshift;
+            // The SQE gives the net charge of the particle, that holds its fixed charges
+            double qa = 0;
+            for (uint32_t k = 0; k < f.nassigned; k++)
+            {
+                if (as[k].acm == i)
+                {
+                    qa += assigned(as[k]);
+                }
+            }
+            dQm[f.moleculeAtom + f.atomStart + dA[f.firstAcm + i]] = q + qshift - qa;
         }
     });
     queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
@@ -1701,11 +1728,16 @@ void createAcm(System *sys, const AcmSystem &acm)
     sys->acmBondValues_     = sys->allocate<uint32_t>(2*acm.nbond);
     sys->acmBondFactors_    = sys->allocate<double>(acm.nbond);
     sys->acmFixedValues_    = sys->allocate<uint32_t>(acm.nfixed);
+    sys->acmAssigned_       = sys->allocate<AcmAssigned>(std::max<size_t>(acm.nassigned, 1));
     sys->upload(sys->acmX_, acm.x, 3*acm.nacm);
     sys->upload(sys->acmParticleValues_, acm.particleValues, 3*acm.nacm);
     sys->upload(sys->acmBondValues_, acm.bondValues, 2*acm.nbond);
     sys->upload(sys->acmBondFactors_, acm.bondFactors, acm.nbond);
     sys->upload(sys->acmFixedValues_, acm.fixedValues, acm.nfixed);
+    if (acm.nassigned > 0)
+    {
+        sys->upload(sys->acmAssigned_, acm.assigned, acm.nassigned);
+    }
     sys->acmCharges_   = sys->allocate<double>(natom);
     sys->acmDone_      = sys->allocate<char>(natom);
     sys->acmWork_      = sys->allocate<double>(nwork);
