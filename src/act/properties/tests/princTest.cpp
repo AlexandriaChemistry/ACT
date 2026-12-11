@@ -41,6 +41,7 @@
 #include "act/properties/princ.h"
 #include "act/topology/actatom.h"
 #include "gromacs/math/vectypes.h"
+#include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/real.h"
 #include "testutils/testasserts.h"
 
@@ -198,20 +199,74 @@ TEST_F(PrincTest, PrincipalCompInertia)
     EXPECT_GE(inertia[2], 0.0);
 }
 
-TEST_F(PrincTest, CalcXcmEmptyIndex)
+TEST_F(PrincTest, EmptyIndexIsError)
 {
-    // With empty index, all atoms are used
+    // An index must be passed to all routines
     const std::vector<int> emptyIndex;
-    gmx::RVec xcm1, xcm2;
+    gmx::RVec              xcm = { 0, 0, 0 };
+    const auto             orig = coords_;
+    EXPECT_THROW((void) calc_xcm(coords_, emptyIndex, atoms_, &xcm, false), gmx::InvalidInputError);
+    EXPECT_THROW((void) sub_xcm(&coords_, emptyIndex, atoms_, &xcm, false), gmx::InvalidInputError);
+    EXPECT_THROW(add_xcm(&coords_, emptyIndex, xcm), gmx::InvalidInputError);
+    matrix identity = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    EXPECT_THROW(rotate_atoms(emptyIndex, &coords_, identity), gmx::InvalidInputError);
+    std::vector<real> masses;
+    for (const auto &a : atoms_)
+    {
+        masses.push_back(a.mass());
+    }
+    matrix    trans;
+    gmx::RVec inertia;
+    EXPECT_THROW(principal_comp(emptyIndex, masses, coords_, &trans, &inertia), gmx::InvalidInputError);
+    // Nothing was changed
+    for (size_t i = 0; i < coords_.size(); i++)
+    {
+        for (int m = 0; m < DIM; m++)
+        {
+            EXPECT_EQ(coords_[i][m], orig[i][m]);
+        }
+    }
+}
 
-    real tm1 = calc_xcm(coords_, emptyIndex, atoms_, &xcm1, false);
-    real tm2 = calc_xcm(coords_, index_,      atoms_, &xcm2, false);
+TEST_F(PrincTest, IndexOutOfRangeIsError)
+{
+    gmx::RVec xcm = { 0, 0, 0 };
+    for (const std::vector<int> &wrong : { std::vector<int>{ 0, 3 }, std::vector<int>{ -1, 1 } })
+    {
+        EXPECT_THROW((void) calc_xcm(coords_, wrong, atoms_, &xcm, false), gmx::InvalidInputError);
+        EXPECT_THROW(add_xcm(&coords_, wrong, xcm), gmx::InvalidInputError);
+    }
+}
 
-    // Results should be the same since index_ contains all atoms
-    EXPECT_NEAR(tm1, tm2, 1e-10);
-    EXPECT_NEAR(xcm1[XX], xcm2[XX], 1e-10);
-    EXPECT_NEAR(xcm1[YY], xcm2[YY], 1e-10);
-    EXPECT_NEAR(xcm1[ZZ], xcm2[ZZ], 1e-10);
+TEST_F(PrincTest, OnlyAtomsInIndex)
+{
+    // The two hydrogen atoms only: their center of mass is halfway
+    const std::vector<int> hydrogens = { 1, 2 };
+    const auto             orig      = coords_;
+    gmx::RVec              xcm;
+    const real             tm        = sub_xcm(&coords_, hydrogens, atoms_, &xcm, false);
+    EXPECT_NEAR(tm, 2.016, 1e-6);
+    for (int m = 0; m < DIM; m++)
+    {
+        EXPECT_NEAR(xcm[m], 0.5*(orig[1][m] + orig[2][m]), 1e-7);
+        // The oxygen has not moved, the hydrogens are opposite
+        EXPECT_EQ(coords_[0][m], orig[0][m]);
+        EXPECT_NEAR(coords_[1][m], -coords_[2][m], 1e-7);
+    }
+    // Back, and rotate the hydrogens only by 90 degrees around Z: x' = -y, y' = x
+    add_xcm(&coords_, hydrogens, xcm);
+    matrix rot = { { 0, -1, 0 }, { 1, 0, 0 }, { 0, 0, 1 } };
+    rotate_atoms(hydrogens, &coords_, rot);
+    for (int m = 0; m < DIM; m++)
+    {
+        EXPECT_EQ(coords_[0][m], orig[0][m]);
+    }
+    for (const int i : hydrogens)
+    {
+        EXPECT_NEAR(coords_[i][XX], -orig[i][YY], 1e-7);
+        EXPECT_NEAR(coords_[i][YY],  orig[i][XX], 1e-7);
+        EXPECT_NEAR(coords_[i][ZZ],  orig[i][ZZ], 1e-7);
+    }
 }
 
 } // namespace

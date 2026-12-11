@@ -49,11 +49,37 @@
 #include "gromacs/math/functions.h"
 #include "gromacs/math/vec.h"
 #include "gromacs/math/vectypes.h"
+#include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/real.h"
+#include "gromacs/utility/stringutil.h"
 #include "princ.h"
 
 namespace alexandria
 {
+
+/*! \brief Check the index that the routines here need
+ * \param[in] routine The name of the calling routine
+ * \param[in] index   List of atom numbers
+ * \param[in] natom   The number of coordinates
+ * \throws InvalidInputError if the index is empty or an atom number is out of range
+ */
+static void checkIndex(const char             *routine,
+                       const std::vector<int> &index,
+                       size_t                  natom)
+{
+    if (index.empty())
+    {
+        GMX_THROW(gmx::InvalidInputError(gmx::formatString("%s needs an index with at least one atom", routine).c_str()));
+    }
+    for (const int ai : index)
+    {
+        if (ai < 0 || static_cast<size_t>(ai) >= natom)
+        {
+            GMX_THROW(gmx::InvalidInputError(gmx::formatString("%s: atom number %d in the index is out of range, there are %zu coordinates",
+                                                               routine, ai, natom).c_str()));
+        }
+    }
+}
 
 void principal_comp(const std::vector<int>       &index,
                     const std::vector<real>      &mass,
@@ -61,6 +87,7 @@ void principal_comp(const std::vector<int>       &index,
                     matrix                       *trans,
                     gmx::RVec                    *inertia)
 {
+    checkIndex("principal_comp", index, x.size());
     // The inertia tensor
     double inten[DIM][DIM] = { { 0 } };
     for (size_t i = 0; (i < index.size()); i++)
@@ -95,19 +122,9 @@ void rotate_atoms(const std::vector<int> &index,
                   std::vector<gmx::RVec> *x,
                   const matrix            trans)
 {
-    size_t n = x->size();
-    if (!index.empty())
+    checkIndex("rotate_atoms", index, x->size());
+    for (const int ii : index)
     {
-        n = index.size();
-    }
-    n = index.size();
-    for (size_t i = 0; i < n; i++)
-    {
-        size_t ii    = i;
-        if (!index.empty())
-        {
-            ii = index[i];
-        }
         real xt   = (*x)[ii][XX];
         real yt   = (*x)[ii][YY];
         real zt   = (*x)[ii][ZZ];
@@ -123,20 +140,11 @@ real calc_xcm(const std::vector<gmx::RVec> &x,
               gmx::RVec                    *xcm,
               bool                          bQ)
 {
+    checkIndex("calc_xcm", index, x.size());
     clear_rvec(*xcm);
     real   tm = 0;
-    size_t n  = x.size();
-    if (!index.empty())
+    for (const int ii : index)
     {
-        n = index.size();
-    }
-    for (size_t i = 0; i < n; i++)
-    {
-        size_t ii    = i;
-        if (!index.empty())
-        {
-            ii = index[i];
-        }
         real m0 = 1;
         if (!atoms.empty())
         {
@@ -169,20 +177,10 @@ real sub_xcm(std::vector<gmx::RVec>       *x,
              gmx::RVec                    *xcm,
              bool                          bQ)
 {
+    // This checks the index as well
     real tm  = calc_xcm(*x, index, atoms, xcm, bQ);
-    size_t n = x->size();
-    if (!index.empty())
+    for (const int ii : index)
     {
-        n = index.size();
-    }
-    n = index.size();
-    for (size_t i = 0; i < n; i++)
-    {
-        size_t ii    = i;
-        if (!index.empty())
-        {
-            ii = index[i];
-        }
         rvec_dec((*x)[ii], *xcm);
     }
     return tm;
@@ -192,19 +190,9 @@ void add_xcm(std::vector<gmx::RVec>       *x,
              const std::vector<int>       &index,
              const gmx::RVec              &xcm)
 {
-    size_t n  = x->size();
-    if (!index.empty())
+    checkIndex("add_xcm", index, x->size());
+    for (const int ii : index)
     {
-        n = index.size();
-    }
-    n = index.size();
-    for (size_t i = 0; i < n; i++)
-    {
-        size_t ii    = i;
-        if (!index.empty())
-        {
-            ii = index[i];
-        }
         rvec_inc((*x)[ii], xcm);
     }
 }
