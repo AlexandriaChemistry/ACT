@@ -76,7 +76,8 @@ target_sources(actLib
           #Slater_5S_5S.cpp
           #Slater_5S_6S.cpp
           #Slater_6S_6S.cpp
-          slater_integrals.cpp)
+          slater_integrals.cpp
+          slater_stable.cpp)
 
 if (BUILD_TESTING)
     add_subdirectory(tests)
