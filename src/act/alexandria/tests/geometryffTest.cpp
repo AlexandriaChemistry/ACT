@@ -93,7 +93,8 @@ TEST_F(GeometryFFTest, AlcoholAndAcetone)
     auto &length = ch->find("bondlength")->second;
     EXPECT_EQ(24u, length.ntrain());
     EXPECT_NEAR(109.4, length.value(), 0.05);
-    EXPECT_NEAR(0.5, length.uncertainty(), 0.05);
+    // 1.5 times the standard deviation, rounded to the nearest 0.1 pm
+    EXPECT_NEAR(0.6, length.uncertainty(), 0.05);
     EXPECT_LE(length.minimum(), length.value());
     EXPECT_GE(length.maximum(), length.value());
     auto &energy = ch->find("bondenergy")->second;

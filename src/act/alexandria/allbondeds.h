@@ -124,15 +124,35 @@ class JsonTree;
                             double                  binwidth);
         /*! \brief Extract statistics from this parameter
          *! \todo Implement support for extracting the median value
-         * \param[out] average The average value    
+         * \param[out] average The average value
          * \param[out] sigma   The standard deviation
          * \param[out] N       The number of data points
+         * \param[in]  period  If larger than zero the values are periodic
+         *                     with this period, like dihedral angles with
+         *                     period 360. The values are then shifted by
+         *                     multiples of the period to within half a
+         *                     period of the circular average (the direction
+         *                     of the sum of the unit vectors), such that
+         *                     359 and 1 give average 0 and not 180. The
+         *                     average is returned in [0, period). If the
+         *                     values have no direction, they are used as
+         *                     they are.
          * \return status from statistics library
          */
         eStats getAverageSigmaN(real   *average,
                                 real   *sigma,
-                                size_t *N);
+                                size_t *N,
+                                double  period = 0);
     };
+
+    /*! \brief Round the starting values that geometry_ff derives from structures
+     * \param[inout] av      The average, rounded to the nearest multiple of 1/power10
+     * \param[inout] sig     The standard deviation, which is multiplied by
+     *                       1.5 and rounded to the nearest multiple of
+     *                       1/power10
+     * \param[in]    power10 The inverse of the resolution, 10 for 0.1 pm or degree
+     */
+    void roundAverageSigma(real *av, real *sig, int power10);
 
     /*! Class to analyze structures and derive geometric statistics
      */

@@ -74,14 +74,14 @@
 #include "gromacs/utility/stringutil.h"
 #include "gromacs/utility/textwriter.h"
 
-static void round_numbers(real *av, real *sig, int power10)
-{
-    *av  = ((int)(*av*power10))/(1.0*power10);
-    *sig = ((int)(*sig*1.5*power10))/(1.0*power10);
-}
-
 namespace alexandria
 {
+
+void roundAverageSigma(real *av, real *sig, int power10)
+{
+    *av  = std::round(*av*power10)/(1.0*power10);
+    *sig = std::round(*sig*1.5*power10)/(1.0*power10);
+}
 
 void OneBonded::addPoint(double x)
 {
@@ -127,16 +127,46 @@ void OneBonded::writeHistogram(const char             *fn_prefix,
 
 eStats OneBonded::getAverageSigmaN(real   *average,
                                    real   *sigma,
-                                   size_t *N)
+                                   size_t *N,
+                                   double  period)
 {
-    eStats ok = lsq_.get_average(average);
+    gmx_stats  shifted;
+    gmx_stats *lsq = &lsq_;
+    if (period > 0 && !values_.empty())
+    {
+        // The direction of the sum of the unit vectors of the angles
+        const double toRadian = 2*M_PI/period;
+        double       sumCos   = 0, sumSin = 0;
+        for (const double v : values_)
+        {
+            sumCos += std::cos(toRadian*v);
+            sumSin += std::sin(toRadian*v);
+        }
+        // Without a direction, for instance for values spread evenly over the
+        // period, there is no circular average and the values are used as is
+        if (std::hypot(sumCos, sumSin) > 1e-8*values_.size())
+        {
+            const double center = std::atan2(sumSin, sumCos)/toRadian;
+            for (const double v : values_)
+            {
+                shifted.add_point(shifted.get_npoints(),
+                                  center + std::remainder(v - center, period), 0, 0);
+            }
+            lsq = &shifted;
+        }
+    }
+    eStats ok = lsq->get_average(average);
     if (eStats::OK == ok)
     {
-        ok = lsq_.get_sigma(sigma);
+        ok = lsq->get_sigma(sigma);
     }
     if (eStats::OK == ok)
     {
-        *N = lsq_.get_npoints();
+        *N = lsq->get_npoints();
+        if (period > 0)
+        {
+            *average -= period*std::floor(*average/period);
+        }
     }
     return ok;
 }
@@ -564,7 +594,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
             const auto bondId = i.id();
             // Note that the order of parameters is important!
             // Rounding the numbers to 1/10 pm and 1/10 degree
-            round_numbers(&av, &sig, 10);
+            roundAverageSigma(&av, &sig, 10);
             auto pname = potentialToParameterName(fType);
             switch (fType)
             {
@@ -684,7 +714,8 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
         {
             size_t N = 0;
             real   av = 0, sig = 0;
-            i.getAverageSigmaN(&av, &sig, &N);
+            // Dihedral angles are periodic, the average of 1 and 359 degrees is 0
+            i.getAverageSigmaN(&av, &sig, &N, InteractionType::PROPER_DIHEDRALS == iType ? 360 : 0);
             const auto bondId = i.id();
             switch (iType)
             {
@@ -693,7 +724,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                 break;
             case InteractionType::ANGLES:
                 {
-                    round_numbers(&av, &sig, 10);
+                    roundAverageSigma(&av, &sig, 10);
                     if (fType == Potential::CROSS_BOND_ANGLES)
                     {
                         // This potential has no angle: the equilibrium
@@ -809,7 +840,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                         break;
                     case Potential::PROPER_DIHEDRALS:
                         {
-                            round_numbers(&av, &sig, 10);
+                            roundAverageSigma(&av, &sig, 10);
                             // Since the potential is (1+cos(mult*phi-phi0)) it will be at
                             // a maximum if we use the actual angle found here.
                             fs->addParameter(bondId, pname[pdihANGLE],
@@ -833,7 +864,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                 break;
             case InteractionType::IMPROPER_DIHEDRALS:
                 {
-                    round_numbers(&av, &sig, 10);
+                    roundAverageSigma(&av, &sig, 10);
                     //! \todo make this a parameter
                     if (fabs(av) > 4)
                     {
