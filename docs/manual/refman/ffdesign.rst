@@ -391,6 +391,59 @@ The right-hand side is defined by the electronegativity terms according to
    :label: sqe_rhs
 
 
-The charges of the shells (and virtual sites) are treated as constant in this algorithm, meaning that :math:`q_{tot}` becomes the sum of the charges of the shells and virtual sites and the total charge of the compound.
+The charges of the shells (and virtual sites) are treated as constant in this algorithm.
 During force field training, all of these charges can be modified alongside the SQE parameters.
+There are two ways in which these fixed charges enter the charge generation, selected by the option *fixedcharges* of the electronegativity equalization in the force field file,
+
+.. code-block:: xml
+
+   <interaction type="ELECTRONEGATIVITYEQUALIZATION" function="" canswap="true">
+     <option key="fixedcharges" value="atom"/>
+
+It is set with *alexandria gen_ff -fixedcharges*, which writes *atom* unless told otherwise, or by editing the file, but not when training or using the force field, since the parameters are trained with it.
+
+With the value *uniform*, which is also what force fields without the option have, such as those from before the option existed, the SQE equations above are solved without the fixed charges, and the sum of the fixed charges :math:`q_{\mathrm{fixed}}` is then taken in equal parts from all :math:`N` atoms of the compound,
+
+.. math:: q_i = \sum_{m=1}^{M_i} p_{im} + \frac{q_{\mathrm{tot}} - q_{\mathrm{fixed}}}{N}.
+   :label: sqe_uniform
+
+The charges of the atoms then depend on the sum of the fixed charges only, not on where these are, and the part that an atom has to give depends on the size and the composition of the compound. With shell charges of -3.5 *e* on carbon and -1 *e* on hydrogen, for instance, every atom of ethane gets 13/8 = 1.625 *e* and every atom of propane 18.5/11 = 1.682 *e*. Parameters trained on one compound therefore transfer less well to another, and the electronegativities are coupled to the charges of the shells and virtual sites. With EEM the shells of an atom are counted in its hardness term, and the other fixed charges interact with the atoms from their own positions, such that the charges depend on the positions of the shells and are generated again after the shells are relaxed, until they no longer change.
+
+With the value *atom* each fixed charge is assigned to atoms: that of a shell to its atom, and that of a virtual site :math:`v` to the atoms it is constructed from, with weights :math:`w_{iv}`. Atom :math:`i` holds the fixed charge
+
+.. math:: f_i = \sum_{s \in \mathrm{shells}(i)} q_s + \sum_v w_{iv}\,q_v.
+   :label: fixed_atom
+
+SQE and EEM then generate the *net* charges of the atoms :math:`Q_i`, with the equations above and without any other term for the fixed charges, and the charge of the atom itself is what remains,
+
+.. math:: q_i = Q_i - f_i, \qquad Q_i = \sum_{m=1}^{M_i} p_{im} + \frac{q_{\mathrm{tot}}}{N}\quad\mathrm{for\ SQE}.
+   :label: sqe_atom
+
+The net charges, and with them the charge and the dipole of the compound before its shells are relaxed, now depend on the electronegativities, the hardnesses, the bond corrections and the widths of the atoms only. The charges of the shells and virtual sites and the positions of the virtual sites change the higher moments and the polarization. A virtual site that coincides with an atom is equivalent to a charge on that atom. The charges do not depend on the positions of the shells, so they are generated once.
+
+The weights add up to one for each virtual site and give its position, :math:`\sum_i w_{iv}{\bf x}_i = {\bf x}_v`, which is why the dipole is kept. For the virtual sites that are linear in the positions of the atoms (:numref:`tab-vsite-weights`) these are the weights with which the forces on the site are spread over the atoms. For the sites at a fixed distance the weights depend on the conformation; the spreading of the forces has no scalar equivalent there. An out-of-plane site has a part perpendicular to the plane of its three atoms that the atoms cannot carry. The dipole of that part is not in the net charges; for a pair of sites on either side of the plane with the same charge, such as the lone pairs of TIP5P water, it cancels.
+
+.. table:: The weights of the atoms for the charge of a virtual site, for atoms :math:`i`, :math:`j`, :math:`k` and :math:`l` in the order of the force field. For the sites with a central atom this is the one that the remaining weight is on.
+   :name: tab-vsite-weights
+
+   ========================  =============================================================================================
+   Virtual site              Weights
+   ========================  =============================================================================================
+   VSITE1                    :math:`w_i = 1`
+   VSITE2                    :math:`w_i = 1-a`, :math:`w_j = a`
+   VSITE2FD                  :math:`w_j = a/r_{ij}`, :math:`w_i = 1 - w_j`
+   VSITE3                    :math:`w_i = a`, :math:`w_k = b`, :math:`w_j = 1-a-b`
+   VSITE3S                   :math:`w_i = w_k = a`, :math:`w_j = 1-2a`
+   VSITE3FD                  :math:`w_i = c`, :math:`w_k = ac`, :math:`w_j = 1 - c - ac` with :math:`c = b/|{\bf r}_{ji} + a{\bf r}_{jk}|`
+   VSITE3FAD                 Those of the point in the plane at distance :math:`d` and angle :math:`\theta`
+   VSITE3OUT                 :math:`w_i = a`, :math:`w_k = b`, :math:`w_j = 1-a-b`, the in-plane part
+   VSITE3OUTS                :math:`w_i = w_k = a`, :math:`w_j = 1-2a`, the in-plane part
+   VSITE4                    :math:`w_i = a`, :math:`w_k = b`, :math:`w_l = c`, :math:`w_j = 1-a-b-c`
+   VSITE4S                   :math:`w_i = a`, :math:`w_k = w_l = b`, :math:`w_j = 1-a-2b`
+   VSITE4S3                  :math:`w_j = w_k = w_l = a`, :math:`w_i = 1-3a`
+   ========================  =============================================================================================
+
+For the bisector site M of a water model with charge :math:`q_M`, for instance, the hydrogens hold :math:`a\,q_M` each and the oxygen :math:`(1-2a)\,q_M`. Atoms with a fixed charge of their own, which EEM allows, keep that charge, and the generated charges of the other atoms feel it and what is assigned to it.
+
+Force fields that were trained with the uniform treatment give other charges with *atom* and have to be trained again for it. The charges of a single compound at one conformation can be recovered by a change of its electronegativities, but not those of a set of compounds, since the uniform part differs between them. With *atom* the charges of compounds that have fixed charges are generated on the processor, also when the GPU is used; the GPU generates charges with the uniform treatment only.
 As noted in the paper describing the ACT software :cite:p:`Spoel2025b`, the SQE algorithm may not be flexible enough to reproduce optimal charge distributions, and other algorithms :cite:p:`Verstraelen2013a,Jensen2023a` may need to be implemented in future versions of the software.

@@ -52,18 +52,61 @@
 #include "act/forcefield/forcefield.h"
 #include "act/forcefield/forcefield_parameter.h"
 #include "act/forcefield/particletype.h"
+#include "act/forces/vsitehandler.h"
 #include "act/molprop/molprop.h"
 #include "act/topology/actatom.h"
+#include "act/topology/topology.h"
 #include "act/utility/regression.h"
 #include "gromacs/math/units.h"
 #include "gromacs/math/vec.h"
 #include "gromacs/math/vectypes.h"
+#include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/fatalerror.h"
 #include "gromacs/utility/stringutil.h"
 #include "qgen_acm.h"
 
 namespace alexandria
 {
+
+//! The names of the treatments of the fixed charges
+static const std::map<FixedCharges, std::string> fixedChargesNames = {
+    { FixedCharges::Uniform, "uniform" },
+    { FixedCharges::Atom,    "atom"    }
+};
+
+const std::string &fixedChargesName(FixedCharges fc)
+{
+    return fixedChargesNames.find(fc)->second;
+}
+
+FixedCharges nameToFixedCharges(const std::string &name)
+{
+    for (const auto &fc : fixedChargesNames)
+    {
+        if (fc.second == name)
+        {
+            return fc.first;
+        }
+    }
+    GMX_THROW(gmx::InvalidInputError(gmx::formatString("Unknown value '%s' of option %s, it should be %s or %s",
+                                                       name.c_str(), fixedChargesOption,
+                                                       fixedChargesName(FixedCharges::Uniform).c_str(),
+                                                       fixedChargesName(FixedCharges::Atom).c_str()).c_str()));
+}
+
+FixedCharges fixedCharges(const ForceField *pd)
+{
+    const auto entype = InteractionType::ELECTRONEGATIVITYEQUALIZATION;
+    if (pd->interactionPresent(entype))
+    {
+        const auto &eem = pd->findForcesConst(entype);
+        if (eem.optionExists(fixedChargesOption))
+        {
+            return nameToFixedCharges(eem.optionValue(fixedChargesOption));
+        }
+    }
+    return FixedCharges::Uniform;
+}
 
 QgenAcm::QgenAcm(MsgHandler                 *msghandler,
                  const ForceField           *pd,
@@ -80,6 +123,7 @@ QgenAcm::QgenAcm(MsgHandler                 *msghandler,
     // The width of the charge distribution of particle types without it
     static const ForceFieldParameter pointCharge("1/nm", 0, 0, 0, 0, 0, Mutability::Fixed, true, true);
     bHaveShell_ = pd->polarizable();
+    perAtom_    = FixedCharges::Atom == fixedCharges(pd);
     eQGEN_      = eQgen::OK;
     natom_      = atoms.size();
     qtotal_     = qtotal;
@@ -457,6 +501,17 @@ void QgenAcm::calcRhs(MsgHandler                 *msg_handler,
     {
         qfixed += q_[fixed_[i]];
     }
+    if (perAtom_)
+    {
+        // The unknowns are the net charges of the ACM particles. Their
+        // shells and virtual sites are part of those, what remains are
+        // fixed charges elsewhere.
+        qfixed = 0;
+        for (const auto &ext : qExternal_)
+        {
+            qfixed += ext.second;
+        }
+    }
     for (size_t i = 0; i < nonFixed_.size(); i++)
     {
         auto nfi = nonFixed_[i];
@@ -464,7 +519,16 @@ void QgenAcm::calcRhs(MsgHandler                 *msg_handler,
         rhs_[i]  = -chi0_[nfi]; 
         //! \todo Check this stuff: Delta_Eta * q0
         // rhs_[i] += eta_[nfi]*q0_[i];
-        if (bHaveShell_)
+        if (perAtom_)
+        {
+            for (const auto &ext : qExternal_)
+            {
+                rhs_[i] -= 0.5*ext.second*calcJ(x_[nfi], x_[ext.first],
+                                                zeta_[nfi], zeta_[ext.first],
+                                                row_[nfi], row_[ext.first]);
+            }
+        }
+        else if (bHaveShell_)
         {
             // Core-Shell interaction
             rhs_[i] -= 0.5*calcJcs(msg_handler, nfi, atoms);
@@ -512,6 +576,87 @@ void QgenAcm::updatePositions(MsgHandler                   *msg_handler,
     }
 }
 
+void QgenAcm::assignFixedCharges(const std::vector<ActAtom>   &atoms,
+                                 const std::vector<gmx::RVec> &x,
+                                 const Topology               *top)
+{
+    // The fixed charge that each particle holds
+    std::vector<double> load(q_.size(), 0.0);
+    for (auto k : fixed_)
+    {
+        load[k] = q_[k];
+    }
+    // The second charges are on their atoms
+    for (size_t k = 0; k < parentVS_.size(); k++)
+    {
+        load[parentVS_[k]] += load[natom_+k];
+        load[natom_+k]      = 0;
+    }
+    std::vector<VsiteWeight> weights;
+    if (top && top->hasVsites())
+    {
+        weights = vsiteWeights(top, x);
+    }
+    // A shell may be on a virtual site, and a virtual site could be
+    // constructed from other sites, hence more than one round.
+    const int maxRound = 4;
+    for (int round = 0; round < maxRound; round++)
+    {
+        bool moved = false;
+        for (size_t i = 0; i < natom_; i++)
+        {
+            for (auto shell : atoms[i].shells())
+            {
+                if (load[shell] != 0)
+                {
+                    load[i]    += load[shell];
+                    load[shell] = 0;
+                    moved       = true;
+                }
+            }
+        }
+        std::vector<double> spread(natom_, 0.0);
+        for (const auto &w : weights)
+        {
+            spread[w.particle] += w.weight*load[w.vsite];
+        }
+        for (const auto &w : weights)
+        {
+            if (load[w.vsite] != 0)
+            {
+                load[w.vsite] = 0;
+                moved         = true;
+            }
+        }
+        for (size_t i = 0; i < natom_; i++)
+        {
+            load[i] += spread[i];
+        }
+        if (!moved)
+        {
+            break;
+        }
+    }
+    std::vector<int> acmIndex(q_.size(), -1);
+    for (size_t i = 0; i < nonFixed_.size(); i++)
+    {
+        acmIndex[nonFixed_[i]] = i;
+    }
+    qAssigned_.assign(nonFixed_.size(), 0.0);
+    qExternal_.clear();
+    for (size_t i = 0; i < load.size(); i++)
+    {
+        if (acmIndex[i] >= 0)
+        {
+            qAssigned_[acmIndex[i]] = load[i];
+        }
+        else if (load[i] != 0)
+        {
+            qExternal_.emplace_back(i, load[i]);
+        }
+    }
+}
+
 void QgenAcm::solveEEM(MsgHandler *msg_handler)
 {
     std::vector<double> q;
@@ -538,7 +683,8 @@ void QgenAcm::solveEEM(MsgHandler *msg_handler)
     {
         for (size_t i = 0; i < nelem; i++)
         {
-            q_[nonFixed_[i]] = q[i];
+            // With FixedCharges::Atom the solution is the net charge
+            q_[nonFixed_[i]] = q[i] - (perAtom_ ? qAssigned_[i] : 0.0);
         }
         double qtot = std::accumulate(q_.begin(), q_.end(), 0.0);
         
@@ -691,19 +837,27 @@ void QgenAcm::solveSQE(MsgHandler              *msg_handler,
         }
     }
     double qfixed = qtotal_;
-    for (size_t i = 0; i < fixed_.size(); i++)
+    if (perAtom_)
     {
-        qfixed -= q_[fixed_[i]];
+        // The bond transfers give the net charges of the atoms, each of
+        // which holds the fixed charge assigned to it. Only what could not
+        // be assigned is taken from all atoms.
+        for (const auto &ext : qExternal_)
+        {
+            qfixed -= ext.second;
+        }
+    }
+    else
+    {
+        for (size_t i = 0; i < fixed_.size(); i++)
+        {
+            qfixed -= q_[fixed_[i]];
+        }
     }
     for (size_t i = 0; i < nonFixed_.size(); i++)
     {
         auto nfi = nonFixed_[i];
-        //        myq[i] += qfixed/nonFixed_.size();
-        //if (nonFixed_.size() < static_cast<size_t>(natom_))
-        //{
-        //   myq[i] -= q_[myShell_.find(nfi)->second];
-        //}
-        q_[nfi] = myq[i] + qfixed/nonFixed_.size();
+        q_[nfi] = myq[i] + qfixed/nonFixed_.size() - (perAtom_ ? qAssigned_[i] : 0.0);
     }
 
     // Including the second charges
@@ -743,6 +897,11 @@ bool QgenAcm::sqeOnGpu(const ForceField *pd, const std::vector<Bond> &bonds) con
                  (ChargeDistributionType_ == ChargeDistributionType::Slater &&
                   std::all_of(nonFixed_.begin(), nonFixed_.end(),
                               [this](int i) { return row_[i] <= 1; })));
+    // The GPU takes the fixed charges from all atoms in equal parts
+    if (perAtom_ && !fixed_.empty())
+    {
+        return false;
+    }
     return (eQgen::OK == eQGEN_ &&
             pd->interactionPresent(InteractionType::BONDCORRECTIONS) &&
             pd->chargeGenerationAlgorithm() == ChargeGenerationAlgorithm::SQE && qgpu &&
@@ -791,7 +950,8 @@ eQgen QgenAcm::generateCharges(MsgHandler                   *msg_handler,
                                const ForceField             *pd,
                                std::vector<ActAtom>         *atoms,
                                const std::vector<gmx::RVec> &x,
-                               const std::vector<Bond>      &bonds)
+                               const std::vector<Bond>      &bonds,
+                               const Topology               *top)
 {
     if (nonFixed_.empty())
     {
@@ -808,6 +968,10 @@ eQgen QgenAcm::generateCharges(MsgHandler                   *msg_handler,
     {
         updateParameters();
         updatePositions(msg_handler, x);
+        if (perAtom_)
+        {
+            assignFixedCharges(*atoms, x, top);
+        }
         calcJcc();
         if (pd->interactionPresent(InteractionType::BONDCORRECTIONS) &&
             pd->chargeGenerationAlgorithm() == ChargeGenerationAlgorithm::SQE)

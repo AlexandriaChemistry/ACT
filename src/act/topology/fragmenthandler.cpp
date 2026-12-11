@@ -294,7 +294,7 @@ eQgen FragmentHandler::generateCharges(MsgHandler                   *msg_handler
                 QgenAcm_[ff].setQtotal(qtotal_[ff]);
                 eqgen = QgenAcm_[ff].generateCharges(msg_handler, molname, pd, 
                                                      topologies_[ff].atomsPtr(),
-                                                     xx, bonds_[ff]);
+                                                     xx, bonds_[ff], &topologies_[ff]);
                 if (eQgen::OK != eqgen)
                 {
                     msg_handler->msg(ACTStatus::Warning,

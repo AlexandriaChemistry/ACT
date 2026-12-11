@@ -50,6 +50,7 @@
 #include "act/forcefield/forcefield.h"
 #include "act/forcefield/forcefield_xml.h"
 #include "act/forces/forcecomputer.h"
+#include "act/forces/vsitehandler.h"
 #include "act/import/chargemap.h"
 #include "act/import/import.h"
 #include "act/molprop/experiment.h"
@@ -88,6 +89,8 @@ class AcmTest : public gmx::test::CommandLineTestBase
         gmx::test::TestReferenceChecker checker_;
         //! Our testing molecule
         alexandria::ACTMol               mp_;
+        //! Our own force field, for tests that change the one in the file
+        alexandria::ForceField           pdOwn_;
 
         //! Init set tolerance
         AcmTest () : checker_(this->rootChecker())
@@ -106,7 +109,8 @@ class AcmTest : public gmx::test::CommandLineTestBase
                      inputFormat                      inputformat, 
                      const std::string               &molname, 
                      std::vector<double>              qtotal,
-                     const std::vector<double>       &qcustom)
+                     const std::vector<double>       &qcustom,
+                     FixedCharges                     fc = FixedCharges::Uniform)
         {
             const char           *conf      = (char *)"minimum";
             std::string           fileName("molecules/" + molname);
@@ -130,6 +134,13 @@ class AcmTest : public gmx::test::CommandLineTestBase
             }
             // Get forcefield
             auto pd           = getForceField(model);
+            if (FixedCharges::Uniform != fc)
+            {
+                // The force fields in the files have the uniform treatment
+                readForceField(gmx::test::TestFileManager::getInputFilePath("forcefields/" + model + ".xml"), &pdOwn_);
+                pdOwn_.findForces(InteractionType::ELECTRONEGATIVITYEQUALIZATION)->addOption(fixedChargesOption, fixedChargesName(fc));
+                pd = &pdOwn_;
+            }
             bool   userqtot   = !qcustom.empty();
             double qtot_babel = myqtot;
             MsgHandler msghandler;
@@ -334,6 +345,32 @@ TEST_F (AcmTest, AcetateWaterACSpg)
     testAcm("ACS-pg2", inputFormat::SDF, "acetate-water", {-1,0}, qcustom);
 }
 
+// The fixed charges assigned to the atoms, see FixedCharges::Atom: SQE and
+// EEM with shells, and SQE with a shell and a virtual site.
+TEST_F (AcmTest, SQEpgNeutralFixedChargesAtom)
+{
+    const std::vector<double> qcustom;
+    testAcm("ACS-pg2", inputFormat::PDB, "1-butanol", {0}, qcustom, FixedCharges::Atom);
+}
+
+TEST_F (AcmTest, AcetateWaterACSpgFixedChargesAtom)
+{
+    const std::vector<double> qcustom;
+    testAcm("ACS-pg2", inputFormat::SDF, "acetate-water", {-1,0}, qcustom, FixedCharges::Atom);
+}
+
+TEST_F (AcmTest, AXpgFixedChargesAtom)
+{
+    const std::vector<double> qcustom;
+    testAcm("ACM-pg2", inputFormat::PDB, "1-butanol", {0}, qcustom, FixedCharges::Atom);
+}
+
+TEST_F (AcmTest, WaterDimerVsiteFixedChargesAtom)
+{
+    const std::vector<double> qcustom;
+    testAcm("water_hyperpol1", inputFormat::PDB, "water_dimer", {0,0}, qcustom, FixedCharges::Atom);
+}
+
 
 //! \return The charges of SQE for butanol, which must be supported if ok is true
 static std::vector<double> butanolSQE(ForceField *pd, bool ok)
@@ -360,6 +397,383 @@ static std::vector<double> butanolSQE(ForceField *pd, bool ok)
         q.push_back(a.charge());
     }
     return q;
+}
+
+/*! \brief The net charges of the atoms
+ * \param[in] mol The compound with charges
+ * \param[in] x   The coordinates
+ * \return for each particle its charge, plus those of its shells and its
+ *         share of the virtual sites, see vsiteWeights, and zero for the
+ *         shells and virtual sites themselves
+ */
+std::vector<double> netCharges(const ACTMol &mol, const std::vector<gmx::RVec> &x)
+{
+    const auto          &atoms = mol.atomsConst();
+    std::vector<double>  q;
+    for (const auto &a : atoms)
+    {
+        q.push_back(a.charge() + a.chargeVS());
+    }
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        for (auto shell : atoms[i].shells())
+        {
+            q[i]    += q[shell];
+            q[shell] = 0;
+        }
+    }
+    if (mol.topology()->hasVsites())
+    {
+        const auto weights = vsiteWeights(mol.topology(), x);
+        std::vector<double> spread(q.size(), 0.0);
+        for (const auto &w : weights)
+        {
+            spread[w.particle] += w.weight*q[w.vsite];
+        }
+        for (const auto &w : weights)
+        {
+            q[w.vsite] = 0;
+        }
+        for (size_t i = 0; i < q.size(); i++)
+        {
+            q[i] += spread[i];
+        }
+    }
+    return q;
+}
+
+//! What generateWithFixedCharges returns
+struct FixedChargesResult
+{
+    //! The charges of all particles
+    std::vector<double> q;
+    //! The net charges of the atoms, see netCharges
+    std::vector<double> net;
+    //! The dipole in e nm of the charges where the particles are, with the shells on their atoms
+    gmx::RVec           dipole = { 0, 0, 0 };
+    //! The types of the particles
+    std::vector<ActParticle> ptype;
+    //! The sum of the charges, with the second charges
+    double              total  = 0;
+    //! Whether the GPU can generate the charges, see FragmentHandler::sqeOnGpu
+    bool                sqeOnGpu = false;
+};
+
+/*! \brief Generate charges after scaling those of the shells and virtual sites
+ * \param[in] model     Name of the force field
+ * \param[in] fileName  The structure in the molecules
+ * \param[in] qtotal    The charge of each fragment
+ * \param[in] fc        The treatment of the fixed charges
+ * \param[in] scale     Factor for the charges of shells and virtual sites
+ * \param[in] vsiteStep Change of the parameters that position the virtual sites
+ * \return the charges
+ */
+FixedChargesResult generateWithFixedCharges(const std::string         &model,
+                                            const std::string         &fileName,
+                                            const std::vector<double> &qtotal,
+                                            FixedCharges               fc,
+                                            double                     scale,
+                                            double                     vsiteStep = 0)
+{
+    // A force field of our own, since it is changed
+    ForceField pd;
+    readForceField(gmx::test::TestFileManager::getInputFilePath("forcefields/" + model + ".xml"), &pd);
+    pd.findForces(InteractionType::ELECTRONEGATIVITYEQUALIZATION)->addOption(fixedChargesOption, fixedChargesName(fc));
+    for (auto &pt : *pd.particleTypes())
+    {
+        if ((ActParticle::Shell == pt.second.apType() || ActParticle::Vsite == pt.second.apType()) &&
+            pt.second.hasParameter("charge"))
+        {
+            auto *charge = pt.second.parameter("charge");
+            charge->forceSetValue(scale*charge->value());
+        }
+    }
+    if (vsiteStep != 0)
+    {
+        for (auto &fs : *pd.forces())
+        {
+            if (!isVsite(fs.first))
+            {
+                continue;
+            }
+            for (auto &plist : *fs.second.parameters())
+            {
+                for (auto &param : plist.second)
+                {
+                    param.second.forceSetValue(param.second.value() + vsiteStep);
+                }
+            }
+        }
+    }
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Warning);
+    std::vector<MolProp> molprops;
+    double qtot = std::accumulate(qtotal.begin(), qtotal.end(), 0.0);
+    importFile(&msghandler, &pd, gmx::test::TestFileManager::getInputFilePath("molecules/" + fileName),
+               &molprops, "minimum", JobType::OPT, false, &qtot, true);
+    EXPECT_TRUE(msghandler.ok());
+    FixedChargesResult result;
+    if (!msghandler.ok() || molprops.empty())
+    {
+        return result;
+    }
+    auto fptr = molprops[0].fragmentPtr();
+    EXPECT_EQ(qtotal.size(), fptr->size());
+    for (size_t i = 0; i < std::min(qtotal.size(), fptr->size()); i++)
+    {
+        (*fptr)[i].setCharge(qtotal[i]);
+    }
+    ACTMol mol;
+    mol.Merge(&molprops[0]);
+    mol.GenerateTopology(&msghandler, &pd, missingParameters::Ignore);
+    EXPECT_TRUE(msghandler.ok());
+    if (!msghandler.ok())
+    {
+        return result;
+    }
+    const ForceComputer    forceComp;
+    std::vector<gmx::RVec> forces(mol.atomsConst().size());
+    std::vector<gmx::RVec> coords = mol.xOriginal();
+    mol.generateCharges(&msghandler, &pd, &forceComp, pd.chargeGenerationAlgorithm(), &coords, &forces);
+    EXPECT_TRUE(msghandler.ok());
+    const auto &atoms = mol.atomsConst();
+    // The shells were relaxed, for the dipole they are on their atoms
+    auto        xs    = coords;
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        for (auto shell : atoms[i].shells())
+        {
+            xs[shell] = xs[i];
+        }
+    }
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        result.q.push_back(atoms[i].charge());
+        result.ptype.push_back(atoms[i].pType());
+        result.total += atoms[i].charge() + atoms[i].chargeVS();
+        for (int m = 0; m < DIM; m++)
+        {
+            result.dipole[m] += (atoms[i].charge() + atoms[i].chargeVS())*xs[i][m];
+        }
+    }
+    result.net      = netCharges(mol, coords);
+    result.sqeOnGpu = mol.fragmentHandler()->sqeOnGpu(&pd);
+    return result;
+}
+
+//! The largest difference between two sets of charges
+double largestDifference(const std::vector<double> &a, const std::vector<double> &b)
+{
+    EXPECT_EQ(a.size(), b.size());
+    double diff = 0;
+    for (size_t i = 0; i < std::min(a.size(), b.size()); i++)
+    {
+        diff = std::max(diff, std::abs(a[i] - b[i]));
+    }
+    return diff;
+}
+
+//! A compound and a force field for the tests of the fixed charges
+struct FixedChargesCase
+{
+    //! Name in the output of the test
+    std::string         name;
+    //! The force field
+    std::string         model;
+    //! The structure
+    std::string         fileName;
+    //! The charges of the fragments
+    std::vector<double> qtotal;
+    //! Whether the dipole of the virtual sites is that of their weights, not for out-of-plane sites
+    bool                dipole;
+};
+
+//! \return the compounds: SQE and EEM, with shells, virtual sites, second charges or several of these
+std::vector<FixedChargesCase> fixedChargesCases()
+{
+    return {
+        { "SQE-shells",          "ACS-pg2",         "1-butanol.pdb",      { 0 },    true },
+        { "SQE-shells-cation",   "ACS-pg2",         "guanidinium.sdf",    { 1 },    true },
+        { "SQE-shells-dimer",    "ACS-pg2",         "acetate-water.sdf",  { -1, 0 }, true },
+        { "SQE-shell-vsite",     "water_hyperpol1", "water_dimer.pdb",    { 0, 0 }, true },
+        { "EEM-shells",          "ACM-pg2",         "1-butanol.pdb",      { 0 },    true },
+        { "EEM-shells-cation",   "ACM-pg2",         "guanidinium.sdf",    { 1 },    true },
+        { "SQE-vsites",          "ff-hh",           "hbr-hf.sdf",         { 0, 0 }, true },
+        { "SQE-vsites-two",      "hh-intra",        "hbr-hf.sdf",         { 0, 0 }, true },
+        { "EEM-vsites",          "HF-LJ14-7",       "hfdimer.sdf",        { 0, 0 }, true }
+    };
+}
+
+/* Test: The option of the force field with the treatment of the fixed
+ * charges. Without it the treatment is the uniform one that force fields
+ * were made with, and an unknown value is an error.
+ */
+TEST(FixedChargesTest, Option)
+{
+    ForceField pd;
+    readForceField(gmx::test::TestFileManager::getInputFilePath("forcefields/ACS-pg2.xml"), &pd);
+    EXPECT_EQ(FixedCharges::Uniform, fixedCharges(&pd));
+    auto *eem = pd.findForces(InteractionType::ELECTRONEGATIVITYEQUALIZATION);
+    eem->addOption(fixedChargesOption, "atom");
+    EXPECT_EQ(FixedCharges::Atom, fixedCharges(&pd));
+    eem->removeOption(fixedChargesOption);
+    eem->addOption(fixedChargesOption, "uniform");
+    EXPECT_EQ(FixedCharges::Uniform, fixedCharges(&pd));
+    eem->removeOption(fixedChargesOption);
+    eem->addOption(fixedChargesOption, "shell");
+    EXPECT_THROW(fixedCharges(&pd), gmx::InvalidInputError);
+    EXPECT_EQ("atom", fixedChargesName(FixedCharges::Atom));
+    EXPECT_EQ(FixedCharges::Atom, nameToFixedCharges("atom"));
+    // A force field without charge generation
+    const ForceField none;
+    EXPECT_EQ(FixedCharges::Uniform, fixedCharges(&none));
+}
+
+/* Test: With the fixed charges assigned to the atoms, the net charges of
+ * the atoms do not depend on the charges of the shells and the virtual
+ * sites, for SQE and EEM: the charge of each atom changes by what its
+ * shells and virtual sites take. The total charge of each compound is kept
+ * and the dipole of the charges, before the shells are relaxed, does not
+ * change either. With the uniform treatment the net charges do change, which
+ * is what makes the parameters of the charge generation depend on those of
+ * the shells.
+ */
+TEST(FixedChargesTest, NetChargesIndependentOfFixedCharges)
+{
+    const double toler = GMX_DOUBLE ? 1e-9 : 2e-4;
+    for (const auto &c : fixedChargesCases())
+    {
+        SCOPED_TRACE(c.name);
+        const auto atom1 = generateWithFixedCharges(c.model, c.fileName, c.qtotal, FixedCharges::Atom, 1.0);
+        const auto atom2 = generateWithFixedCharges(c.model, c.fileName, c.qtotal, FixedCharges::Atom, 0.8);
+        ASSERT_FALSE(atom1.q.empty());
+        ASSERT_EQ(atom1.q.size(), atom2.q.size());
+        const double qtot = std::accumulate(c.qtotal.begin(), c.qtotal.end(), 0.0);
+        EXPECT_NEAR(qtot, atom1.total, toler);
+        EXPECT_NEAR(qtot, atom2.total, toler);
+        EXPECT_NEAR(qtot, std::accumulate(atom1.net.begin(), atom1.net.end(), 0.0), toler);
+        // The fixed charges did change, and so did those of the atoms
+        EXPECT_GT(largestDifference(atom1.q, atom2.q), 0.1);
+        EXPECT_LT(largestDifference(atom1.net, atom2.net), toler);
+        if (c.dipole)
+        {
+            for (int m = 0; m < DIM; m++)
+            {
+                EXPECT_NEAR(atom1.dipole[m], atom2.dipole[m], toler);
+            }
+        }
+        const auto uni1 = generateWithFixedCharges(c.model, c.fileName, c.qtotal, FixedCharges::Uniform, 1.0);
+        const auto uni2 = generateWithFixedCharges(c.model, c.fileName, c.qtotal, FixedCharges::Uniform, 0.8);
+        EXPECT_NEAR(qtot, uni1.total, toler);
+        EXPECT_GT(largestDifference(uni1.net, uni2.net), 0.001);
+    }
+}
+
+/* Test: An atom with a fixed charge keeps it when the fixed charges are
+ * assigned to the atoms, and the total charge is that of the compound: the
+ * other atoms take the rest. In this force field the oxygen of the alcohol
+ * has a fixed charge and a shell, and the charges are generated with EEM.
+ */
+TEST(FixedChargesTest, AtomWithFixedCharge)
+{
+    const double toler = GMX_DOUBLE ? 1e-9 : 2e-4;
+    const auto   atom  = generateWithFixedCharges("ACS-pg-vs2", "1-butanol.pdb", { 0 }, FixedCharges::Atom, 1.0);
+    const auto   uni   = generateWithFixedCharges("ACS-pg-vs2", "1-butanol.pdb", { 0 }, FixedCharges::Uniform, 1.0);
+    ASSERT_FALSE(atom.q.empty());
+    ASSERT_EQ(atom.q.size(), uni.q.size());
+    EXPECT_NEAR(0, atom.total, toler);
+    EXPECT_NEAR(0, uni.total, toler);
+    // The charges that are the same in both are the fixed ones
+    size_t nfixedAtom = 0;
+    for (size_t i = 0; i < atom.q.size(); i++)
+    {
+        if (ActParticle::Atom != atom.ptype[i])
+        {
+            EXPECT_DOUBLE_EQ(uni.q[i], atom.q[i]);
+        }
+        else if (uni.q[i] == atom.q[i])
+        {
+            nfixedAtom += 1;
+            EXPECT_GT(atom.q[i], 2);
+        }
+    }
+    EXPECT_EQ(1, nfixedAtom);
+}
+
+/* Test: The GPU generates charges with the uniform treatment only, so with
+ * the fixed charges assigned to the atoms the processor does it, unless
+ * the compound has no fixed charges.
+ */
+TEST(FixedChargesTest, GpuHasUniformOnly)
+{
+    EXPECT_TRUE(generateWithFixedCharges("ACS-pg2", "1-butanol.pdb", { 0 }, FixedCharges::Uniform, 1.0).sqeOnGpu);
+    EXPECT_FALSE(generateWithFixedCharges("ACS-pg2", "1-butanol.pdb", { 0 }, FixedCharges::Atom, 1.0).sqeOnGpu);
+    EXPECT_TRUE(generateWithFixedCharges("ACS-g4", "1-butanol.pdb", { 0 }, FixedCharges::Atom, 1.0).sqeOnGpu);
+}
+
+/* Test: With SQE the bond transfers are the same for both treatments of
+ * the fixed charges, so the net charges of the atoms are those of the
+ * uniform treatment with the sum of the fixed charges taken out of the
+ * uniform shift: the generated charge plus the fixed charge of the compound
+ * divided by its number of atoms.
+ */
+TEST(FixedChargesTest, SqeNetChargesFromUniform)
+{
+    const double toler = GMX_DOUBLE ? 1e-9 : 2e-4;
+    const auto   atom  = generateWithFixedCharges("ACS-pg2", "1-butanol.pdb", { 0 }, FixedCharges::Atom, 1.0);
+    const auto   uni   = generateWithFixedCharges("ACS-pg2", "1-butanol.pdb", { 0 }, FixedCharges::Uniform, 1.0);
+    ASSERT_FALSE(atom.q.empty());
+    ASSERT_EQ(atom.q.size(), uni.q.size());
+    double qfixed = 0;
+    size_t natom  = 0;
+    for (size_t i = 0; i < uni.q.size(); i++)
+    {
+        if (ActParticle::Atom == uni.ptype[i])
+        {
+            natom += 1;
+        }
+        else
+        {
+            qfixed += uni.q[i];
+            // The fixed charges are what the force field has
+            EXPECT_DOUBLE_EQ(uni.q[i], atom.q[i]);
+        }
+    }
+    ASSERT_GT(natom, 0);
+    EXPECT_LT(qfixed, -1);
+    for (size_t i = 0; i < uni.q.size(); i++)
+    {
+        if (ActParticle::Atom == uni.ptype[i])
+        {
+            EXPECT_NEAR(uni.q[i] + qfixed/natom, atom.net[i], toler);
+        }
+    }
+}
+
+/* Test: With the fixed charges assigned to the atoms the dipole does not
+ * depend on where the virtual site of water is, since its charge is taken
+ * from the atoms with the weights that give its position. With the uniform
+ * treatment the dipole follows the site.
+ */
+TEST(FixedChargesTest, DipoleIndependentOfVsitePosition)
+{
+    const double toler = GMX_DOUBLE ? 1e-9 : 2e-4;
+    const std::vector<double> qtotal = { 0, 0 };
+    const auto atom1 = generateWithFixedCharges("water_hyperpol1", "water_dimer.pdb", qtotal, FixedCharges::Atom, 1.0);
+    const auto atom2 = generateWithFixedCharges("water_hyperpol1", "water_dimer.pdb", qtotal, FixedCharges::Atom, 1.0, -0.1);
+    ASSERT_FALSE(atom1.q.empty());
+    EXPECT_GT(largestDifference(atom1.q, atom2.q), 0.01);
+    EXPECT_LT(largestDifference(atom1.net, atom2.net), toler);
+    const auto uni1 = generateWithFixedCharges("water_hyperpol1", "water_dimer.pdb", qtotal, FixedCharges::Uniform, 1.0);
+    const auto uni2 = generateWithFixedCharges("water_hyperpol1", "water_dimer.pdb", qtotal, FixedCharges::Uniform, 1.0, -0.1);
+    double datom = 0, duni = 0;
+    for (int m = 0; m < DIM; m++)
+    {
+        datom = std::max(datom, std::abs(static_cast<double>(atom1.dipole[m] - atom2.dipole[m])));
+        duni  = std::max(duni, std::abs(static_cast<double>(uni1.dipole[m] - uni2.dipole[m])));
+    }
+    EXPECT_LT(datom, toler);
+    EXPECT_GT(duni, 0.001);
 }
 
 /* Test: SQE for a compound with a bond that has no bond charge correction,

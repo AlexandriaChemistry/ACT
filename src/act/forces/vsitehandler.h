@@ -39,6 +39,38 @@ namespace alexandria
 
 class Topology;
 
+//! The share of a particle in a virtual site, see vsiteWeights
+struct VsiteWeight
+{
+    //! The virtual site
+    int    vsite;
+    //! A particle the site is constructed from
+    int    particle;
+    //! The weight of the particle
+    double weight;
+};
+
+/*! \brief The weights of the particles that the virtual sites are constructed from
+ *
+ * The weights of a virtual site add up to one and the sum of the positions
+ * of its particles times their weights is the position of the site, see
+ * VsiteHandler::constructPositions. A scalar on the site that is spread
+ * over the particles with these weights, a charge for instance, keeps its
+ * total and its first moment. For the sites that are linear in the positions
+ * the weights are those that VsiteHandler::distributeForces spreads the
+ * forces with; for VSITE2FD, VSITE3FD and VSITE3FAD they depend on the
+ * positions. The out-of-plane part of VSITE3OUT and VSITE3OUTS cannot be
+ * carried by the three particles, the weights are those of the in-plane
+ * part.
+ * \param[in] top The molecular topology with the parameters assigned
+ * \param[in] x   The coordinates of the particles, those of the virtual
+ *                sites are not used
+ * \return the weights of all virtual sites
+ * \throws gmx::InternalError for a virtual site without parameters
+ */
+std::vector<VsiteWeight> vsiteWeights(const Topology               *top,
+                                      const std::vector<gmx::RVec> &x);
+
 /*! \brief Class to construct vsite positions and distribute vsite forces
  *
  * Periodic boundary conditions are not supported.

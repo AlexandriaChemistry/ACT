@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
+<ReferenceData>
+  <Int Name="qtotSize">20</Int>
+  <Sequence Name="qtotValuesEqdAlgorithm_SQE">
+    <Int Name="Length">20</Int>
+    <Real>0.9928158524922901</Real>
+    <Real>-1.2</Real>
+    <Real>1.0543990881964613</Real>
+    <Real>-1.2</Real>
+    <Real>1.0003628226950507</Real>
+    <Real>-1.2</Real>
+    <Real>1.0003628226950507</Real>
+    <Real>-1.2</Real>
+    <Real>0.7173531379737158</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>0.7173531379737158</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>0.7173531379737158</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>0.86486270618697891</Real>
+    <Real>-0.80000000000000004</Real>
+    <Real>1.0702745876260424</Real>
+    <Real>-1.2</Real>
+    <Real>0.86486270618697891</Real>
+    <Real>-0.80000000000000004</Real>
+  </Sequence>
+  <Real Name="Molecule 1 charge">-0.99999999999999967</Real>
+  <Real Name="Molecule 2 charge">2.2204460492503131e-16</Real>
+</ReferenceData>

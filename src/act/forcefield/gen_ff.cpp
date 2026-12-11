@@ -63,6 +63,7 @@
 #include "act/forcefield/particletype.h"
 #include "act/forcefield/potential.h"
 #include "act/forces/forcecomputer.h"
+#include "act/qgen/qgen_acm.h"
 #include "act/utility/jsontree.h"
 #include "act/utility/stringutil.h"
 #include "act/utility/units.h"
@@ -503,6 +504,14 @@ void GenFFOptions::check() const
         GMX_THROW(gmx::InvalidInputError(gmx::formatString("The value %g of -shellmaxdistance should be zero or more",
                                                            shellMaxDistance)));
     }
+    if (fixedCharges != fixedChargesName(FixedCharges::Uniform) &&
+        fixedCharges != fixedChargesName(FixedCharges::Atom))
+    {
+        GMX_THROW(gmx::InvalidInputError(gmx::formatString("The value '%s' of -fixedcharges should be %s or %s",
+                                                           fixedCharges.c_str(),
+                                                           fixedChargesName(FixedCharges::Uniform).c_str(),
+                                                           fixedChargesName(FixedCharges::Atom).c_str())));
+    }
     checkPotential(bondPotential, genFFBondPotentials(), "-bondfn");
     checkPotential(anglePotential, genFFAnglePotentials(), "-anglefn");
     checkPotential(dihedralPotential, genFFDihedralPotentials(), "-dihfn");
@@ -885,6 +894,12 @@ void runGenFF(const GenFFOptions &options)
         else if (fp.first == InteractionType::ELECTRONEGATIVITYEQUALIZATION)
         {
             fp.second.setCanSwap(CanSwap::Yes);
+            // Force fields without the option have the uniform treatment,
+            // as those from before the option existed
+            if (FixedCharges::Uniform != nameToFixedCharges(options.fixedCharges))
+            {
+                fp.second.addOption(fixedChargesOption, options.fixedCharges);
+            }
         }
         pd.addForces(fp.first, fp.second);
     }
@@ -1004,6 +1019,7 @@ int gen_ff(int argc, char*argv[])
     real              shellMaxDistance = options.shellMaxDistance;
     bool              qsymm    = options.symmetricCharges;
     std::vector<const char *>qdn2    = { nullptr, "GAUSSIAN", "POINT", "SLATER", nullptr };
+    std::vector<const char *> fixedq = { nullptr, "atom", "uniform", nullptr };
     std::vector<const char *> fixkshell = { nullptr, "no", "alpha", "charge", nullptr };
     real              kshell   = options.kshell;
     auto bondfn  = choices(genFFBondPotentials());
@@ -1031,6 +1047,8 @@ int gen_ff(int argc, char*argv[])
           "Relative dielectric constant. 1 is recommended for polarizable force fields, but maybe 1.7 might work for non-polarizable force fields instead of charge scaling." },
         { "-shellmaxdistance", FALSE, etREAL, {&shellMaxDistance},
           "Maximum distance (nm) between a shell and its core, 0 means no maximum. The shells of hyperpolarizable models may not need one." },
+        { "-fixedcharges", FALSE, etENUM, {fixedq.data()},
+          "How the charges of shells and virtual sites enter the charge generation with EEM or SQE. With atom the charge of a shell is assigned to its atom and that of a virtual site to the atoms it is constructed from, and the net charges of the atoms are generated. With uniform, as in force fields from before this option existed, SQE takes the sum of these charges in equal parts from all atoms of the compound. Either" },
         { "-qsymm", FALSE, etBOOL, {&qsymm},
           "Implement symmetrization of charges in the force field" },
         { "-qdist", FALSE, etENUM, {qdn2.data()},
@@ -1084,6 +1102,7 @@ int gen_ff(int argc, char*argv[])
     options.epsilonr            = epsilonr;
     options.shellMaxDistance    = shellMaxDistance;
     options.symmetricCharges    = qsymm;
+    options.fixedCharges        = fixedq[0];
     options.chargeDistribution  = distributionOf(qdn2[0]);
     options.bondPotential       = potentialOf(bondfn[0], "-bondfn");
     options.anglePotential      = potentialOf(anglefn[0], "-anglefn");
