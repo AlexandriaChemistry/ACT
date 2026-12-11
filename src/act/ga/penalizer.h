@@ -116,7 +116,9 @@ public:
      * \brief Create a new VolumeFractionPenalizer
      * \param[in] oenv         gromacs output environment
      * \param[in] logVolume    true if volume in log scale, false otherwise
-     * \param[in] totalVolume  total volume of the parameter space
+     * \param[in] totalVolume  total volume of the parameter space, the
+     *                         logarithm of it if \p logVolume is true, as
+     *                         StaticIndividualInfo::getParamSpaceVolume gives
      * \param[in] volFracLimit if the volume of the population divided by
      *                         \p totalVolume is smaller than \p volFracLimit then
      *                         we punish
