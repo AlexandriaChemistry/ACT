@@ -453,6 +453,12 @@ void OptACM::optionsFinished(const std::vector<t_filenm> &filenames)
         gpu::turnOffGpu("in the master process with train_ff -nogpu_master");
     }
     msghandler_.optionsFinished(filenames, &commRec_);
+    if (commRec_.isMaster() && bch_.adaptiveStep())
+    {
+        // The log file is open now
+        msghandler_.msg(ACTStatus::Warning,
+                        "Adaptive step sizes (-adaptive_steps) are not implemented yet, the option is ignored.");
+    }
     mg_.optionsFinished(&msghandler_);
     filenames_ = filenames;
     // The GPU of each process, and with -lockstep 0 the plan decides which
@@ -909,7 +915,7 @@ void OptACM::printNumCalcDevEstimate()
         }
     }
     if (gach_.optimizer() == OptimizerAlg::HYBRID &&
-        (gach_.maxLocalMinimumGenerations() > 0 || bch_.adaptiveStep()))
+        gach_.maxLocalMinimumGenerations() > 0)
     {
         // The curvature analysis of the best genome in each generation,
         // two-dimensional only if the analysis after training is

@@ -512,6 +512,9 @@ public:
     const std::string &xvgConv() const { return xvgconv_; }
 
     //! \return the base name for the \f$ \chi_2 \f$ convergence file as a const reference
+     *
+     * Not implemented yet: the step size is not changed, and therefore
+     * the optimizer does not do a sensitivity analysis for it.
     const std::string &xvgEpot() const { return xvgepot_; }
 
     //! \return the name for best Force Field output files as a const reference

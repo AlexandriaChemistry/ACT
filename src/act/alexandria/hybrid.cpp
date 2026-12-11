@@ -748,7 +748,9 @@ bool HybridGAMC::evolve(alexandria::MsgHandler       *msghandler,
         bool minimum = false;
         // We only do the sensitivity analysis if needed, and not when the
         // time is up, see -maxh: the training ends after this generation.
-        if (((gach_->maxLocalMinimumGenerations() > 0) || adaptiveSteps_) &&
+        // Adaptive step sizes are not implemented, see updateStepSize,
+        // therefore they are no reason for an analysis.
+        if (gach_->maxLocalMinimumGenerations() > 0 &&
             !gach_->timeLimit().expired())
         {
             alexandria::SensitivityAnalysis sens;
