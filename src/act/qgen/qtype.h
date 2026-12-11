@@ -182,6 +182,13 @@ class QtypeProps
     void setCenterOfCharge(const rvec &coc) { copy_rvec(coc, coc_); }
     
     /*! \brief Compute electric moments and store them.
+     * The moments are relative to the center of the nuclear charge. The
+     * quadrupole is the traceless one in the definition of Buckingham,
+     * 1/2 sum q (3 r r - r^2 I), as in the manual. This is 3/2 times
+     * sum q r r minus a third of its trace, the "Traceless Quadrupole
+     * moment" that Gaussian prints, such that reference quadrupoles from
+     * that program have to be multiplied by 3/2. The octupole and the
+     * hexadecapole are the moments sum q r r r and sum q r r r r.
      * \param[in] msg_handler To write info to.
      */
     void calcMoments(MsgHandler *msg_handler=nullptr);

@@ -27,12 +27,12 @@
         <z>-0.000</z>
       </dipole>
       <quadrupole type="electronic" unit="B" temperature="0">
-        <xx>1.894</xx>
-        <xy>4.010</xy>
+        <xx>2.841</xx>
+        <xy>6.015</xy>
         <xz>0.000</xz>
-        <yy>-1.568</yy>
+        <yy>-2.352</yy>
         <yz>0.000</yz>
-        <zz>-0.326</zz>
+        <zz>-0.489</zz>
       </quadrupole>
       <octupole type="electronic" unit="D.Angstrom2" temperature="0">
         <xxx>32.096</xxx>
@@ -27905,12 +27905,12 @@
         <z>-0.000</z>
       </dipole>
       <quadrupole type="electronic" unit="B" temperature="0">
-        <xx>1.899</xx>
-        <xy>4.301</xy>
-        <xz>-0.001</xz>
-        <yy>-1.578</yy>
+        <xx>2.849</xx>
+        <xy>6.452</xy>
+        <xz>-0.002</xz>
+        <yy>-2.367</yy>
         <yz>0.000</yz>
-        <zz>-0.321</zz>
+        <zz>-0.482</zz>
       </quadrupole>
       <octupole type="electronic" unit="D.Angstrom2" temperature="0">
         <xxx>33.838</xxx>
@@ -28112,12 +28112,12 @@
         <z>-3.080</z>
       </dipole>
       <quadrupole type="electronic" unit="B" temperature="0">
-        <xx>2.008</xx>
+        <xx>3.012</xx>
         <xy>0.000</xy>
         <xz>-0.000</xz>
-        <yy>1.459</yy>
+        <yy>2.189</yy>
         <yz>0.000</yz>
-        <zz>-3.467</zz>
+        <zz>-5.200</zz>
       </quadrupole>
       <octupole type="electronic" unit="D.Angstrom2" temperature="0">
         <xxx>-0.000</xxx>
@@ -50508,12 +50508,12 @@
         <z>-1.847</z>
       </dipole>
       <quadrupole type="electronic" unit="B" temperature="0">
-        <xx>-1.543</xx>
+        <xx>-2.314</xx>
         <xy>0.000</xy>
         <xz>0.000</xz>
-        <yy>1.791</yy>
+        <yy>2.686</yy>
         <yz>0.000</yz>
-        <zz>-0.247</zz>
+        <zz>-0.370</zz>
       </quadrupole>
       <octupole type="electronic" unit="D.Angstrom2" temperature="0">
         <xxx>0.000</xxx>
@@ -61850,12 +61850,12 @@
         <z>-2.028</z>
       </dipole>
       <quadrupole type="electronic" unit="B" temperature="0">
-        <xx>-1.539</xx>
+        <xx>-2.308</xx>
         <xy>0.000</xy>
         <xz>0.000</xz>
-        <yy>1.746</yy>
+        <yy>2.619</yy>
         <yz>-0.000</yz>
-        <zz>-0.206</zz>
+        <zz>-0.309</zz>
       </quadrupole>
       <octupole type="electronic" unit="D.Angstrom2" temperature="0">
         <xxx>0.000</xxx>
