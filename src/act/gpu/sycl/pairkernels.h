@@ -399,8 +399,12 @@ inline float pairInteraction(PairKernel kernel, const float *p, float rsq, float
         float sixdenom   = 1/(2*p[2]*sixterm);
         e[0] = p[1]*delta6*expterm*sixdenom;
         e[1] = -p[1]*(delta6gam2*sixdenom + 1/delterm);
-        float fgbham = (p[1]*((-6*(delta6*(1 - expterm) + 2*p[2])*rstar5)/(p[2]*sixterm*sixterm) +
-                              (delta6*expterm)/sixterm - (2*p[3]*rstardelta)/(rstar*delterm*delterm)))/(2*p[0]);
+        // rstar5/sixterm and rstardelta/delterm written such that they do not
+        // overflow for a large r/rmin, as generalizedBhamOne in forces_simd.cpp
+        float rs5six = 1/(rstar + 1/rstar5);
+        float rsddel = 1/(1 + 1/rstardelta);
+        float fgbham = (p[1]*((-6*(delta6*(1 - expterm) + 2*p[2])*rs5six)/(p[2]*sixterm) +
+                              (delta6*expterm)/sixterm - (2*p[3]*rsddel)/(rstar*delterm)))/(2*p[0]);
         return fgbham*rinv;
     }
     case PairKernel::QuarticBond:

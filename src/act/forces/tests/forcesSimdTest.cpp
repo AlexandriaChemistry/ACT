@@ -977,6 +977,79 @@ TEST_F(ForcesSimdTest, GeneralizedBuckinghamRealDelta)
     test(Potential::GENERALIZED_BUCKINGHAM, inter);
 }
 
+// Test: a generalized Buckingham pair with a tiny rmin, which the MCMC can
+// propose, gives no NaN for each routine, and the routines agree. In single
+// precision (r/rmin)^5 and (r/rmin)^delta overflow for a large r/rmin, which
+// used to give a NaN force. With a large delta nothing more than the pair
+// without parameters remains, with a small delta the dispersion decays
+// slowly.
+TEST_F(ForcesSimdTest, GeneralizedBuckinghamTinyRmin)
+{
+    bool       explicitSimd = setUseExplicitSimd(false);
+    // Tolerance for the comparison with the pair without parameters
+    const auto tolNone      = gmx::test::relativeToleranceAsFloatingPoint(1, 1e-6);
+    // Tolerance between routines: the power functions of the vector math
+    // libraries differ from the scalar ones in the last bits, and the slowly
+    // decaying dispersion of a small delta leaves terms that cancel.
+#if GMX_DOUBLE
+    const auto tolSame      = gmx::test::relativeToleranceAsFloatingPoint(1, 1e-6);
+#else
+    const auto tolSame      = gmx::test::relativeToleranceAsFloatingPoint(1, 1e-5);
+#endif
+    for (double delta : { 0.39, 8.0, 30.0 })
+    {
+        auto none = pairs({ 0.35, 0.5, 12, delta });
+        none[1].params = { 0.35, 0, 12, delta };
+        {
+            auto cRef = makeCoords(x_);
+            computePotential(nullptr, Potential::GENERALIZED_BUCKINGHAM, makeEntries(none), atoms_, &cRef, 1, true);
+            for (const auto &e : cRef.energies.energies(0))
+            {
+                checker_.checkReal(e.second, gmx::formatString("%s-delta-%g", interactionTypeToString(e.first).c_str(), delta).c_str());
+            }
+        }
+        for (double rmin : { 1e-3, 1e-5, 1e-7, 1e-9, 1e-12 })
+        {
+            auto tiny = none;
+            tiny[1].params = { rmin, 0.5, 12, delta };
+            // The conformations in the outer loop are the reference for a small delta
+            setUseExplicitSimd(false);
+            auto cOuter = makeCoords(x_);
+            computePotential(nullptr, Potential::GENERALIZED_BUCKINGHAM, makeEntries(tiny), atoms_, &cOuter, 1, false);
+            for (int routine = 0; routine < 3; routine++)
+            {
+                SCOPED_TRACE(gmx::formatString("delta %g rmin %g routine %d", delta, rmin, routine));
+                setUseExplicitSimd(routine == 2);
+                auto cTiny = makeCoords(x_);
+                computePotential(nullptr, Potential::GENERALIZED_BUCKINGHAM, makeEntries(tiny), atoms_, &cTiny, 1, routine > 0);
+                auto cNone = makeCoords(x_);
+                computePotential(nullptr, Potential::GENERALIZED_BUCKINGHAM, makeEntries(none), atoms_, &cNone, 1, routine > 0);
+                const auto &cRef = delta >= 8 ? cNone : cOuter;
+                const auto &tol  = delta >= 8 ? tolNone : tolSame;
+                for (size_t c = 0; c < nconf_; c++)
+                {
+                    auto eRef = cRef.energies.energies(c);
+                    for (const auto &e : cTiny.energies.energies(c))
+                    {
+                        EXPECT_TRUE(std::isfinite(e.second)) << interactionTypeToString(e.first);
+                        EXPECT_REAL_EQ_TOL(eRef[e.first], e.second, tol);
+                    }
+                    const auto tolForce = forceTolerance(cRef.f(c).toRVec(), tol);
+                    for (size_t a = 0; a < atoms_.size(); a++)
+                    {
+                        for (int m = 0; m < DIM; m++)
+                        {
+                            EXPECT_TRUE(std::isfinite(cTiny.f(c)[a][m])) << "atom " << a << " dim " << m;
+                            EXPECT_REAL_EQ_TOL(cRef.f(c)[a][m], cTiny.f(c)[a][m], tolForce);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    setUseExplicitSimd(explicitSimd);
+}
+
 TEST_F(ForcesSimdTest, CoulombPoint)
 {
     setWidths(pairs({ 0, 0 }));
@@ -1097,10 +1170,25 @@ TEST_F(ForcesSimdTest, PairPotentialsGpu)
     // One pair without dispersion, which has no interaction, as on the processor
     auto bham  = pairs({ 20000, 30, 0.002 });
     bham[1].params = { 20000, 30, 0 };
+    // One pair without parameters, a delta that is not an integer and a
+    // tiny rmin, which overflowed in single precision, see
+    // GeneralizedBuckinghamTinyRmin
+    auto gbh   = pairs({ 0.35, 0.5, 12, 8 });
+    gbh[1].params = { 0.35, 0.5, 0, 8 };
+    auto gbhReal = pairs({ 0.35, 0.5, 12, 0.39 });
+    gbhReal[2].params = { 0.30, 0.8, 10, 4.5 };
+    auto gbhTiny = gbh;
+    gbhTiny[2].params = { 1e-9, 0.5, 12, 8 };
+    auto gbhRealTiny = gbhReal;
+    gbhRealTiny[2].params = { 1e-9, 0.5, 12, 0.39 };
     const std::vector<std::pair<Potential, std::vector<Interaction>>> tests = {
         { Potential::LJ12_6,            pairs({ 0.3, 0.5 }) },
         { Potential::LJ14_7,            lj147 },
         { Potential::LJ14_7,            lj147tiny },
+        { Potential::GENERALIZED_BUCKINGHAM, gbh },
+        { Potential::GENERALIZED_BUCKINGHAM, gbhReal },
+        { Potential::GENERALIZED_BUCKINGHAM, gbhTiny },
+        { Potential::GENERALIZED_BUCKINGHAM, gbhRealTiny },
         { Potential::WANG_BUCKINGHAM,   wbh },
         { Potential::MACDANIEL_SCHMIDT, pairs({ 30000, 10000, 30 }) },
         { Potential::BORN_MAYER,        pairs({ 20000, 30, 0 }) },
