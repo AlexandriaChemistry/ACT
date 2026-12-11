@@ -33,6 +33,7 @@
  */
 
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
@@ -422,20 +423,27 @@ void StaticIndividualInfo::propagateWeightFittingTargets()
 * BEGIN: Weighted temperature stuff        *
 * * * * * * * * * * * * * * * * * * * * * */
 
-void StaticIndividualInfo::computeWeightedTemperature(const bool tempWeight)
+std::vector<double> temperatureWeights(const std::vector<int> &ntrain,
+                                       bool                    tempWeight)
 {
-    if (tempWeight)
+    std::vector<double> weights(ntrain.size(), 1.0);
+    if (tempWeight && !ntrain.empty())
     {
-        for (size_t j = 0; j < paramNames_.size(); j++)
+        const int nmax = *std::max_element(ntrain.begin(), ntrain.end());
+        for (size_t j = 0; j < ntrain.size(); j++)
         {
-            GMX_RELEASE_ASSERT(ntrain_[j] > 0, "ntrain should be > 0 for all parameters");
-            weightedTemperature_.push_back(std::sqrt(1.0/ntrain_[j]));
+            GMX_RELEASE_ASSERT(ntrain[j] > 0, "ntrain should be > 0 for all parameters");
+            // The parameter with most copies has the temperature of
+            // the simulation, the ones with fewer copies a lower one.
+            weights[j] = std::sqrt((1.0*ntrain[j])/nmax);
         }
     }
-    else
-    {  
-        weightedTemperature_.resize(paramNames_.size(), 1.0);
-    }
+    return weights;
+}
+
+void StaticIndividualInfo::computeWeightedTemperature(const bool tempWeight)
+{
+    weightedTemperature_ = temperatureWeights(ntrain_, tempWeight);
 }
 
 /* * * * * * * * * * * * * * * * * * * * * *

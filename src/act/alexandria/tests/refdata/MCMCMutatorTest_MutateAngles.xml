@@ -33,24 +33,24 @@
     <String>h_b~c3_b~o3_b angle</String>
     <String>h_b~c3_b~o3_b kt</String>
   </Sequence>
-  <Real Name="Fitness-after">35382058.42533759</Real>
+  <Real Name="Fitness-after">35383662.743304856</Real>
   <Sequence Name="Genome-after">
     <Int Name="Length">12</Int>
-    <Real>106.02730922569222</Real>
-    <Real>306.87949166823148</Real>
-    <Real>109.89648365899328</Real>
-    <Real>282.32268558830862</Real>
-    <Real>103.96085833169901</Real>
-    <Real>297.51923526007988</Real>
-    <Real>117.08084255332072</Real>
-    <Real>276.62283769683705</Real>
+    <Real>106.95246180739159</Real>
+    <Real>304.97015083240439</Real>
+    <Real>110.4885300330118</Real>
+    <Real>277.13627186406251</Real>
+    <Real>104.71646449972742</Real>
+    <Real>292.13596052012235</Real>
+    <Real>119.03317685901199</Real>
+    <Real>274.34603250747176</Real>
     <Real>107.36128381299218</Real>
-    <Real>293.33045976859023</Real>
-    <Real>109.45092847101493</Real>
-    <Real>315.47207385437105</Real>
+    <Real>292.89615878434535</Real>
+    <Real>110.21854043369368</Real>
+    <Real>325.45741818572725</Real>
   </Sequence>
   <Int64 Name="numberObjectiveFunctionCalls">121</Int64>
-  <Int64 Name="numEvaluations ForceComputer">408</Int64>
+  <Int64 Name="numEvaluations ForceComputer">407</Int64>
   <Int64 Name="numShellIterations ForceComputer">0</Int64>
   <Int64 Name="numShellConvergenceFailed ForceComputer">0</Int64>
   <Sequence Name="Random numbers">
@@ -572,21 +572,21 @@
       <String>h_b~c3_b~o3_b angle</String>
       <String>h_b~c3_b~o3_b kt</String>
     </Sequence>
-    <Real Name="Fitness-after">35375265.735992841</Real>
+    <Real Name="Fitness-after">35373195.814334452</Real>
     <Sequence Name="Genome-after">
       <Int Name="Length">12</Int>
       <Real>107.60799798933276</Real>
-      <Real>315.54657637290688</Real>
-      <Real>110.13047095780735</Real>
-      <Real>283.88743929545666</Real>
+      <Real>316.73973806876472</Real>
+      <Real>109.9893624375237</Real>
+      <Real>286.10720920257091</Real>
       <Real>103.78412401404782</Real>
-      <Real>287.55059417669526</Real>
-      <Real>118.68060253830994</Real>
-      <Real>274.99613101573323</Real>
-      <Real>107.04514266465861</Real>
-      <Real>288.50736138420433</Real>
-      <Real>110.3072501686019</Real>
-      <Real>331.6733121806389</Real>
+      <Real>287.88331946148537</Real>
+      <Real>118.51297852833039</Real>
+      <Real>273.616913427025</Real>
+      <Real>107.24235530099899</Real>
+      <Real>293.27985652105946</Real>
+      <Real>110.42459683220783</Real>
+      <Real>336.64070651893263</Real>
     </Sequence>
     <Int64 Name="numberObjectiveFunctionCalls">121</Int64>
     <Int64 Name="numEvaluations ForceComputer">423</Int64>

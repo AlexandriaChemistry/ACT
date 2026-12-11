@@ -62,6 +62,21 @@ class TextWriter;
 namespace alexandria
 {
 
+/*! \brief Weights of the temperature of the Monte Carlo simulation
+ *
+ * With weighting the weight of parameter j is sqrt(ntrain[j]/max(ntrain)).
+ * The inverse temperature is divided by the weight, such that the
+ * parameter with most copies in the training set has the temperature of the
+ * simulation, and a parameter with fewer copies a lower one: an uphill step
+ * of such a parameter, which is determined by few data points, is accepted
+ * less often.
+ * \param[in] ntrain     The number of copies in the training set of each parameter, all positive
+ * \param[in] tempWeight Whether to weight, if not all weights are one
+ * \return the weight for each parameter, in the range (0, 1]
+ */
+std::vector<double> temperatureWeights(const std::vector<int> &ntrain,
+                                       bool                    tempWeight);
+
 /*!
  * \brief Contains all information that is shared among ACMIndividual objects and other classes that manage them
  */
@@ -354,7 +369,8 @@ public:
 
     /*!
      * \brief Compute weighted temperature for each parameter (for MCMC optimization)
-     * If weighting is not required, it will just be a vector of 1s
+     * If weighting is not required, it will just be a vector of 1s,
+     * see temperatureWeights. May be called more than once.
      * @param tempWeight    whether weighting is required
      */
     void computeWeightedTemperature(const bool tempWeight);
@@ -496,6 +512,9 @@ public:
     const std::vector<double> &stepSize() const { return stepSize_; }
 
     /*! \brief Update step size
+     *
+     * Not implemented yet: the step size is not changed, and therefore
+     * the optimizer does not do a sensitivity analysis for it.
      * \param[in] index The parameter number
      * \param[in] fc    The force constant corresponding to the parameter number
      */
@@ -512,9 +531,6 @@ public:
     const std::string &xvgConv() const { return xvgconv_; }
 
     //! \return the base name for the \f$ \chi_2 \f$ convergence file as a const reference
-     *
-     * Not implemented yet: the step size is not changed, and therefore
-     * the optimizer does not do a sensitivity analysis for it.
     const std::string &xvgEpot() const { return xvgepot_; }
 
     //! \return the name for best Force Field output files as a const reference
