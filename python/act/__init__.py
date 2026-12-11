@@ -32,7 +32,6 @@ it, for instance with logging.basicConfig(level=logging.INFO).
 from __future__ import annotations
 
 import logging
-import warnings
 from typing import Any
 
 from . import commands
@@ -89,12 +88,13 @@ __all__ = [
 
 def __getattr__(name: str) -> Any:
     """!
-    @brief Give a class of ACT, such as act.ForceField, or the class ACT of
-    the earlier module act.py, with a warning.
+    @brief Give a class of ACT, such as act.ForceField.
     @param name The name that was asked for.
-    @return The class of the module _core, or ACT, Alg or Target of act.legacy.
+    @return The class of the module _core.
     @throws ImportError for a class of ACT when ACT was built without them.
-    @throws AttributeError for any other name.
+    @throws AttributeError for any other name, with an explanation for the
+    classes ACT, Alg and Target of the earlier module act.py of
+    ACT-utilities, which have been removed.
     """
     if name in _CLASSES:
         if _core is None:
@@ -102,8 +102,7 @@ def __getattr__(name: str) -> Any:
                               "does not have: build ACT with -DACT_PYTHON=ON" % name)
         return getattr(_core, name)
     if name in ("ACT", "Alg", "Target"):
-        from . import legacy  # pylint: disable=import-outside-toplevel
-        warnings.warn("act.%s has moved to act.legacy.%s and will be removed from act "
-                      "in the next release" % (name, name), DeprecationWarning, stacklevel=2)
-        return getattr(legacy, name)
+        raise AttributeError("act.%s, a class of the earlier module act.py of ACT-utilities, "
+                             "has been removed: run the alexandria program with act.run or "
+                             "the functions of act.commands" % name)
     raise AttributeError("module 'act' has no attribute '%s'" % name)

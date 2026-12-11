@@ -177,7 +177,7 @@ Three rules follow from the specification and from section 2.
 | Python code of the API (layer 1, result classes) | ACT, `python/act` | same package, in `site-packages/act` |
 | Server and front end | New repository `ACT-GUI` | new noarch conda package `act-gui`, depends on `alexandria`, `fastapi`, `uvicorn`, `plotxvg` |
 | `actgui` in ACT-utilities | removed when `act-gui` is released (step B12) | |
-| `act.py` in ACT-utilities | moved to `act.legacy` in step A4, removed one release later | |
+| `act.py` in ACT-utilities | moved to `act.legacy` in step A4, removed in December 2026 (`act_legacy.py` and `act.legacy`) | |
 
 The API has to live in ACT because it must match the C++ code of the same
 commit and is tested in the same CI. The interface gets its own repository,
@@ -187,7 +187,9 @@ The new package takes the name `act`. The class `ACT` of ACT-utilities is
 available as `act.legacy.ACT`, and as `act.ACT` with a deprecation warning.
 The class itself stays in ACT-utilities, whose module `act.py` got the name
 `act_legacy.py` and whose modules moved to `site-packages/act_utilities`, so
-that the two packages never install the same file (section 1).
+that the two packages never install the same file (section 1). In December
+2026 the class was removed from both: `act_legacy.py` from ACT-utilities and
+`act.legacy` from the package, where `act.ACT` now gives an error that says so.
 
 ## 5. Part A: the Python API
 

@@ -18,7 +18,6 @@ import tempfile
 import threading
 import time
 import unittest
-import warnings
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -401,23 +400,29 @@ class CommandsTest(unittest.TestCase):
 
 class LegacyTest(unittest.TestCase):
     """!
-    @brief The class ACT of the earlier module act.py.
+    @brief The class ACT of the earlier module act.py of ACT-utilities,
+    which has been removed.
     """
 
-    def test_old_name_warns_or_explains(self):
+    def test_old_names_explain(self):
         """!
-        @brief act.ACT gives the old class with a warning when ACT-utilities
-        is installed, and otherwise an error that says where the class is.
+        @brief act.ACT, act.Alg and act.Target do not exist, and the error
+        says what to use instead.
         """
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            try:
-                old = act.ACT
-            except ImportError as error:
-                self.assertIn("ACT-utilities", str(error))
-                return
-        self.assertTrue(inspect.isclass(old))
-        self.assertTrue(any(issubclass(w.category, DeprecationWarning) for w in caught))
+        for name in ("ACT", "Alg", "Target"):
+            self.assertFalse(hasattr(act, name))
+            with self.assertRaises(AttributeError) as caught:
+                getattr(act, name)
+            self.assertIn("removed", str(caught.exception))
+            self.assertIn("act.commands", str(caught.exception))
+
+    def test_no_module_legacy(self):
+        """!
+        @brief The module act.legacy, which gave the class of ACT-utilities,
+        is gone as well.
+        """
+        import importlib.util  # pylint: disable=import-outside-toplevel
+        self.assertIsNone(importlib.util.find_spec("act.legacy"))
 
     def test_other_names_do_not_exist(self):
         """!
@@ -425,36 +430,6 @@ class LegacyTest(unittest.TestCase):
         """
         with self.assertRaises(AttributeError):
             act.NoSuchName  # pylint: disable=pointless-statement
-
-    def test_class_comes_from_act_legacy(self):
-        """!
-        @brief act.legacy takes the class from the module act_legacy of
-        ACT-utilities.
-        """
-        saved = {name: sys.modules.pop(name, None) for name in ("act.legacy", "act_legacy")}
-        had_attribute = getattr(act, "legacy", None)
-        with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "act_legacy.py").write_text(
-                "class ACT:\n    marker = 'stand-in'\n"
-                "class Alg:\n    pass\nclass Target:\n    pass\n")
-            sys.path.insert(0, tmp)
-            try:
-                import importlib  # pylint: disable=import-outside-toplevel
-                legacy = importlib.import_module("act.legacy")
-                self.assertEqual("stand-in", legacy.ACT.marker)
-                self.assertTrue(inspect.isclass(legacy.Alg))
-                self.assertTrue(inspect.isclass(legacy.Target))
-            finally:
-                sys.path.remove(tmp)
-                for name, module in saved.items():
-                    sys.modules.pop(name, None)
-                    if module is not None:
-                        sys.modules[name] = module
-                if had_attribute is None:
-                    if "legacy" in vars(act):
-                        delattr(act, "legacy")
-                else:
-                    setattr(act, "legacy", had_attribute)
 
 
 class ProgramLookupTest(unittest.TestCase):
