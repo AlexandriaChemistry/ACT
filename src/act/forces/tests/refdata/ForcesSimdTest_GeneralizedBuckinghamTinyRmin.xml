@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="referencedata.xsl"?>
+<ReferenceData>
+  <Real Name="DISPERSION-delta-0.39">-2.0674757880369814</Real>
+  <Real Name="EXCHANGE-delta-0.39">0.66463073862346234</Real>
+  <Real Name="EPOT-delta-0.39">-1.4028450494135192</Real>
+  <Real Name="DISPERSION-delta-8">-2.1867489385328485</Real>
+  <Real Name="EXCHANGE-delta-8">1.4561549828996068</Real>
+  <Real Name="EPOT-delta-8">-0.7305939556332417</Real>
+  <Real Name="DISPERSION-delta-30">-2.9303894212482855</Real>
+  <Real Name="EXCHANGE-delta-30">3.744398527456132</Real>
+  <Real Name="EPOT-delta-30">0.8140091062078465</Real>
+</ReferenceData>

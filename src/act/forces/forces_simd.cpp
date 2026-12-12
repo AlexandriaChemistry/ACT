@@ -830,8 +830,14 @@ static ACT_ALWAYS_INLINE void generalizedBhamOne(gmx_unused MsgHandler *msghandl
         real sixdenom   = 1/(2*gamma*sixterm);
         real eerep      = epsilon*delta6*expterm*sixdenom;
         real eedisp     = -epsilon*(delta6gam2*sixdenom + 1/delterm);
-        real fgbham     = (epsilon*((-6*(delta6*(1 - expterm) + 2*gamma)*rstar5)/(gamma*gmx::square(sixterm)) +
-                                    (delta6*expterm)/sixterm - (2*delta*rstardelta)/(rstar*gmx::square(delterm))))/(2.*rmin);
+        // The factors rstar5/sixterm and rstardelta/delterm are written as
+        // 1/(rstar + 1/rstar5) and 1/(1 + 1/rstardelta), since rstar5 and
+        // rstardelta overflow in single precision for a large r/rmin,
+        // which gave inf/inf = NaN, as in lj14_7One.
+        real rs5six     = 1/(rstar + 1/rstar5);
+        real rsddel     = 1/(1 + 1/rstardelta);
+        real fgbham     = (epsilon*((-6*(delta6*(1 - expterm) + 2*gamma)*rs5six)/(gamma*sixterm) +
+                                    (delta6*expterm)/sixterm - (2*delta*rsddel)/(rstar*delterm)))/(2.*rmin);
 #ifdef DEBUG
         if (msghandler && msghandler->debug())
         {

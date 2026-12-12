@@ -45,6 +45,7 @@
 #include "act/ga/initializer.h"
 #include "act/ga/penalizer.h"
 #include "act/testutils/ga_test_helper.h"
+#include "gromacs/utility/stringutil.h"
 #include "testutils/cmdlinetest.h"
 #include "testutils/refdata.h"
 #include "testutils/testasserts.h"
@@ -120,7 +121,12 @@ protected:
         {
             gp.addGenome(genes[i], i);
         }
-        VolumeFractionPenalizer vfp(nullptr, logVolume, totalVolume,
+        // The penalizer takes the logarithm of the total volume with
+        // logVolume, which is what train_ff passes
+        const double paramSpaceVolume = gth.sii->getParamSpaceVolume(logVolume);
+        EXPECT_NEAR(logVolume ? std::log(totalVolume) : totalVolume, paramSpaceVolume,
+                    1e-10*(1 + std::abs(paramSpaceVolume)));
+        VolumeFractionPenalizer vfp(nullptr, logVolume, paramSpaceVolume,
                                     volFracLimit, popFrac,
                                     static_cast<Initializer *>(gth.initializer));
         double oldVolume = vfp.getPoolVolume(gp);
@@ -140,6 +146,50 @@ protected:
         EXPECT_TRUE(newVolume > oldVolume);
     }
 };
+
+// Test: the penalizer decides the same with the volume and with its
+// logarithm. The four genomes span 0.3/nParam of the range of each
+// parameter, such that the population is penalized for limits above that
+// fraction only.
+TEST_F (PenalizerTest, LogVolumeDecidesAsVolume)
+{
+    const alexandria::GaTestHelper gth(1, {"sigma"}, {alexandria::eRMS::Interaction});
+    const size_t                   nParam = gth.sii->nParam();
+    ASSERT_GT(nParam, 0u);
+    std::vector<std::vector<double>> genes(4);
+    for (size_t i = 0; i < nParam; i++)
+    {
+        double lb = gth.sii->lowerBoundAtIndex(i);
+        double ub = gth.sii->upperBoundAtIndex(i);
+        for (size_t j = 0; j < genes.size(); j++)
+        {
+            // The first genome at the lower bound, the last at 0.3/nParam of the range
+            genes[j].push_back(lb + 0.1*j*(ub-lb)/nParam);
+        }
+    }
+    const double fraction = 0.3/nParam;
+    for (double factor : { 0.1, 0.5, 0.9, 1.1, 2.0 })
+    {
+        const double volFracLimit = factor*fraction;
+        if (volFracLimit >= 1)
+        {
+            continue;
+        }
+        for (bool logVolume : { false, true })
+        {
+            SCOPED_TRACE(gmx::formatString("limit %g logVolume %d", volFracLimit, logVolume ? 1 : 0));
+            GenePool gp(genes.size());
+            for (size_t i = 0; i < genes.size(); i++)
+            {
+                gp.addGenome(genes[i], i);
+            }
+            VolumeFractionPenalizer vfp(nullptr, logVolume, gth.sii->getParamSpaceVolume(logVolume),
+                                        volFracLimit, 0.25,
+                                        static_cast<Initializer *>(gth.initializer));
+            EXPECT_EQ(factor > 1, vfp.penalize(nullptr, &gp, 1));
+        }
+    }
+}
 
 TEST_F (PenalizerTest, Volume1)
 {

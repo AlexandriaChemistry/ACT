@@ -27,12 +27,12 @@
         <z>-0.000</z>
       </dipole>
       <quadrupole type="electronic" unit="B" temperature="0">
-        <xx>1.894</xx>
-        <xy>4.010</xy>
+        <xx>2.841</xx>
+        <xy>6.015</xy>
         <xz>0.000</xz>
-        <yy>-1.568</yy>
+        <yy>-2.352</yy>
         <yz>0.000</yz>
-        <zz>-0.326</zz>
+        <zz>-0.489</zz>
       </quadrupole>
       <polarizability type="electronic" unit="Angstrom3" temperature="0">
         <average>8.695</average>
@@ -7378,12 +7378,12 @@
         <z>-0.000</z>
       </dipole>
       <quadrupole type="electronic" unit="B" temperature="0">
-        <xx>-3.670</xx>
-        <xy>0.784</xy>
+        <xx>-5.505</xx>
+        <xy>1.176</xy>
         <xz>-0.000</xz>
-        <yy>4.120</yy>
+        <yy>6.180</yy>
         <yz>0.000</yz>
-        <zz>-0.451</zz>
+        <zz>-0.676</zz>
       </quadrupole>
       <polarizability type="electronic" unit="Angstrom3" temperature="0">
         <average>6.846</average>
@@ -13753,12 +13753,12 @@
         <z>-0.000</z>
       </dipole>
       <quadrupole type="electronic" unit="B" temperature="0">
-        <xx>-1.945</xx>
-        <xy>-1.232</xy>
+        <xx>-2.917</xx>
+        <xy>-1.848</xy>
         <xz>0.000</xz>
-        <yy>2.744</yy>
+        <yy>4.116</yy>
         <yz>0.000</yz>
-        <zz>-0.799</zz>
+        <zz>-1.199</zz>
       </quadrupole>
       <polarizability type="electronic" unit="Angstrom3" temperature="0">
         <average>5.044</average>
@@ -19115,12 +19115,12 @@
         <z>-0.000</z>
       </dipole>
       <quadrupole type="electronic" unit="B" temperature="0">
-        <xx>1.222</xx>
-        <xy>2.111</xy>
+        <xx>1.833</xx>
+        <xy>3.167</xy>
         <xz>-0.000</xz>
-        <yy>-0.436</yy>
+        <yy>-0.654</yy>
         <yz>0.000</yz>
-        <zz>-0.786</zz>
+        <zz>-1.179</zz>
       </quadrupole>
       <polarizability type="electronic" unit="Angstrom3" temperature="0">
         <average>3.205</average>

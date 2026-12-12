@@ -38,6 +38,7 @@
 #include "gromacs/utility/stringutil.h"
 #include "slater_integrals.h"
 #include "slater_low.h"
+#include "slater_stable.h"
 
 #if HAVE_LIBCLN
 
@@ -404,6 +405,71 @@ t_slater_NS_func *DSlater_NS[SLATER_MAX] = {
     DNuclear_1S,  DNuclear_2S,  DNuclear_3S
 };
 
+/*! \brief Whether to compute two Slater charges with slaterCoulombStable
+ * The formulas for different widths of the rows beyond the first divide by
+ * the seventh to eleventh power of the difference of the widths and lose
+ * their precision in double precision when the widths are close: 1e-3 for
+ * two charges of the third row with widths 10% apart. The first row has
+ * its own treatment in Slater_1S_1S and DSlater_1S_1S, equal widths and
+ * zero distance have their own formulas.
+ * \param[in] r  The distance
+ * \param[in] i  The row of the first charge, after limiting it to SLATER_MAX
+ * \param[in] j  The row of the second charge, after limiting it to SLATER_MAX
+ * \param[in] xi The width of the first charge
+ * \param[in] xj The width of the second charge
+ * \return whether the charges are in the rows beyond the first, with different widths at a distance
+ */
+static bool useStable(double r, int i, int j, double xi, double xj)
+{
+    return r > 0 && xi != xj && (i > 1 || j > 1);
+}
+
+//! Two Slater charges with their integral and its derivative from slaterCoulombStable
+struct StableResult
+{
+    //! The distance, which is larger than zero once there is a result
+    double r    = -1;
+    //! The row of the first charge
+    int    i    = 0;
+    //! The row of the second charge
+    int    j    = 0;
+    //! The width of the first charge
+    double xi   = 0;
+    //! The width of the second charge
+    double xj   = 0;
+    //! The integral
+    double S    = 0;
+    //! The derivative of the integral with respect to the distance
+    double dSdr = 0;
+};
+
+/*! \brief The integral and its derivative from slaterCoulombStable
+ * The energy and the force of a pair are asked for one after the other,
+ * with Coulomb_SS and DCoulomb_SS, and slaterCoulombStable computes both
+ * in about the time of one. The last result of each thread is therefore
+ * kept.
+ * \param[in] r  The distance
+ * \param[in] i  The row of the first charge
+ * \param[in] j  The row of the second charge
+ * \param[in] xi The width of the first charge
+ * \param[in] xj The width of the second charge
+ * \return the result for these charges at this distance
+ */
+static const StableResult &stableResult(double r, int i, int j, double xi, double xj)
+{
+    static thread_local StableResult last;
+    if (last.r != r || last.i != i || last.j != j || last.xi != xi || last.xj != xj)
+    {
+        slaterCoulombStable(r, i, j, xi, xj, &last.S, &last.dSdr);
+        last.r  = r;
+        last.i  = i;
+        last.j  = j;
+        last.xi = xi;
+        last.xj = xj;
+    }
+    return last;
+}
+
 #endif
 /* HAVE_LIBCLN */
 
@@ -468,7 +534,14 @@ double Coulomb_SS(double r, int i, int j, double xi, double xj)
     double S = 0;
     if ((i > 0) && (j > 0) && (xi > 0) && (xj > 0))
     {
-        S = Slater_SS[i-1][j-1](r, xi, xj);
+        if (useStable(r, i, j, xi, xj))
+        {
+            S = stableResult(r, i, j, xi, xj).S;
+        }
+        else
+        {
+            S = Slater_SS[i-1][j-1](r, xi, xj);
+        }
     }
     else if (j > 0 && xj > 0)
     {
@@ -600,7 +673,15 @@ double DCoulomb_SS(double r, int i, int j, double xi, double xj)
     double S = 0;    
     if (i > 0 && j > 0 && xi > 0 && xj > 0)
     {
-        S = DSlater_SS[i-1][j-1](r, xi, xj);
+        if (useStable(r, i, j, xi, xj))
+        {
+            // The functions in the table give minus the derivative
+            S = -stableResult(r, i, j, xi, xj).dSdr;
+        }
+        else
+        {
+            S = DSlater_SS[i-1][j-1](r, xi, xj);
+        }
     }
     else if (j > 0 && xj > 0)
     {

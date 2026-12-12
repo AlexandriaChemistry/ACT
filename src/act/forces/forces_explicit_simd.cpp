@@ -524,9 +524,14 @@ struct GeneralizedBuckingham
         S sixdenom   = sixinv*(0.5/gamma);
         e[0] += (epsilon*delta6)*expterm*sixdenom;
         e[1] += -epsilon*(p[5]*sixdenom + delinv);
+        // The factors rstar5/sixterm and rstardelta/delterm are written such
+        // that they do not overflow for a tiny rmin, see generalizedBhamOne
+        // in forces_simd.cpp.
+        S rs5six = 1.0/(rstar + 1.0/rstar5);
+        S rsddel = 1.0/(1.0 + 1.0/rstardelta);
         S fgbham = (epsilon*0.5*p[0])*
-            ((-6.0/gamma)*(delta6*(1.0 - expterm) + 2*gamma)*rstar5*sixinv*sixinv +
-             delta6*expterm*sixinv - (2*delta)*rstardelta*delinv*delinv/rstar);
+            ((-6.0/gamma)*(delta6*(1.0 - expterm) + 2*gamma)*rs5six*sixinv +
+             delta6*expterm*sixinv - (2*delta)*rsddel*delinv/rstar);
         *fscal = fgbham*rinv;
     }
 };

@@ -44,11 +44,18 @@
 #include "act/basics/chargemodel.h"
 #include "act/coulombintegrals/gaussian_integrals.h"
 #include "act/coulombintegrals/slater_integrals.h"
+#include "act/coulombintegrals/slater_stable.h"
 #include "config.h"
 #include "gromacs/utility/stringutil.h"
+#include "slaterreferences.h"
 #include "testutils/cmdlinetest.h"
 #include "testutils/refdata.h"
 #include "testutils/testasserts.h"
+
+#if !HAVE_LIBCLN
+// The formulas in double precision, with CLN this header declares other types
+#include "act/coulombintegrals/slater_low.h"
+#endif
 
 namespace gmx
 {
@@ -380,14 +387,13 @@ INSTANTIATE_TEST_CASE_P(IdenticalXi, SlaterTest, ::testing::Combine(::testing::V
 /*! \brief Checks of the Slater integrals for all rows without reference data
  * The derivatives are compared with finite differences of the integrals,
  * the integrals have to be symmetric in the two charges and become those
- * of point charges at large distances. Without the CLN library the rows
- * beyond the first are computed in double precision, and tested only for
- * widths for which that is precise, see HigherRowsDouble.
+ * of point charges at large distances.
  *
  * For close widths, the formulas for different widths lose their
- * precision, since they divide by powers of the difference of the
- * widths. For the first row this is avoided in double precision, see
- * NearlyEqualWidths, and with the CLN library for all rows.
+ * precision in double precision, since they divide by powers of the
+ * difference of the widths. Without the CLN library this is avoided for
+ * the first row in Slater_1S_1S and for the other rows with
+ * slaterCoulombStable, see NearlyEqualWidths and StableForAllWidths.
  */
 class SlaterPhysicsTest : public ::testing::TestWithParam<std::tuple<std::tuple<int, int>, std::tuple<double, double> > >
 {
@@ -506,18 +512,15 @@ TEST (SlaterIntegrals, SpecialCases)
  * Other formulas are used for equal widths. In double precision the error
  * of the formulas for different widths grows without bound when the widths
  * become equal, for the first row from a relative difference of about 1e-3,
- * for the second and third row, which are only used with the CLN library,
- * from 0.3% and 3%. For the first row, close widths are therefore computed
- * from the formula for equal widths and a term of second order in their
- * difference, see Slater_1S_1S. With CLN the precision is arbitrary.
+ * for the second and third row from 30%. For the first row, close widths
+ * are therefore computed from the formula for equal widths and a term of
+ * second order in their difference, see Slater_1S_1S, and for the other
+ * rows with slaterCoulombStable. With CLN the integrals are computed with
+ * 80 digits.
  */
 TEST (SlaterIntegrals, NearlyEqualWidths)
 {
-#if HAVE_LIBCLN
     const int maxRow = 3;
-#else
-    const int maxRow = 1;
-#endif
     for (int irow = 1; irow <= maxRow; irow++)
     {
         for (int jrow = 1; jrow <= maxRow; jrow++)
@@ -528,14 +531,18 @@ TEST (SlaterIntegrals, NearlyEqualWidths)
                 {
                     for (double r : { 0.05, 0.1, 0.3 })
                     {
-                        // Symmetric in the two widths, such that the
-                        // difference is of order d squared
-                        double eq   = Coulomb_SS(r, irow, jrow, xi, xi);
-                        double near = Coulomb_SS(r, irow, jrow, xi*(1 - d/2), xi*(1 + d/2));
+                        // The mean over both orders of the widths is symmetric
+                        // in the two widths, also for different rows, such
+                        // that the difference is of order d squared
+                        const double lo   = xi*(1 - d/2), hi = xi*(1 + d/2);
+                        double       eq   = Coulomb_SS(r, irow, jrow, xi, xi);
+                        double       near = 0.5*(Coulomb_SS(r, irow, jrow, lo, hi) +
+                                                 Coulomb_SS(r, irow, jrow, hi, lo));
                         EXPECT_NEAR(eq, near, 10*d*d*std::abs(eq))
                             << "rows " << irow << " " << jrow << " xi " << xi << " d " << d << " r " << r;
                         double deq   = DCoulomb_SS(r, irow, jrow, xi, xi);
-                        double dnear = DCoulomb_SS(r, irow, jrow, xi*(1 - d/2), xi*(1 + d/2));
+                        double dnear = 0.5*(DCoulomb_SS(r, irow, jrow, lo, hi) +
+                                            DCoulomb_SS(r, irow, jrow, hi, lo));
                         EXPECT_NEAR(deq, dnear, 10*d*d*std::max(1.0, std::abs(deq)))
                             << "derivative, rows " << irow << " " << jrow << " xi " << xi << " d " << d << " r " << r;
                     }
@@ -545,39 +552,133 @@ TEST (SlaterIntegrals, NearlyEqualWidths)
     }
 }
 
-//! The rows to test, all combinations with the CLN library, otherwise the first row
-static const std::vector<std::tuple<int, int> > c_allRows = {
-    { 1, 1 },
+/*! \brief The integrals of two Slater charges of all rows for close and distant widths
+ * The reference values were computed with 320 digits, see
+ * slaterreferences.h. The formulas for different widths in double
+ * precision are off by 1e-3 for two charges of the third row with widths
+ * 10% apart, and by many orders of magnitude for closer widths.
+ */
+TEST (SlaterIntegrals, StableForAllWidths)
+{
+    for (const auto &ref : c_slaterReferences)
+    {
+        SCOPED_TRACE(gmx::formatString("rows %d %d xi %.17g xj %.17g r %g",
+                                       ref.irow, ref.jrow, ref.xi, ref.xj, ref.r));
+        // The derivative vanishes at zero distance, its error is relative to S/r
+        const double tolS  = 5e-11*std::abs(ref.S);
+        const double toldS = 2e-10*std::abs(ref.S)/ref.r;
+        double       S     = 0, dSdr = 0;
+        slaterCoulombStable(ref.r, ref.irow, ref.jrow, ref.xi, ref.xj, &S, &dSdr);
+        EXPECT_NEAR(ref.S, S, tolS);
+        EXPECT_NEAR(ref.dSdr, dSdr, toldS);
+        // Either output only
+        double Sonly = 0, dOnly = 0;
+        slaterCoulombStable(ref.r, ref.irow, ref.jrow, ref.xi, ref.xj, &Sonly, nullptr);
+        slaterCoulombStable(ref.r, ref.irow, ref.jrow, ref.xi, ref.xj, nullptr, &dOnly);
+        EXPECT_DOUBLE_EQ(S, Sonly);
+        EXPECT_DOUBLE_EQ(dSdr, dOnly);
+        // The integral is symmetric in the two charges
+        double Sswap = 0, dSwap = 0;
+        slaterCoulombStable(ref.r, ref.jrow, ref.irow, ref.xj, ref.xi, &Sswap, &dSwap);
+        EXPECT_DOUBLE_EQ(S, Sswap);
+        EXPECT_DOUBLE_EQ(dSdr, dSwap);
 #if HAVE_LIBCLN
-    { 1, 2 }, { 2, 2 }, { 1, 3 }, { 2, 3 }, { 3, 3 }, { 2, 1 }, { 3, 1 }, { 3, 2 }
+        // With 80 digits the formulas cannot be used for the closest widths
+        const bool testCoulomb = std::abs(ref.xi - ref.xj) > 1e-5*ref.xi;
+#else
+        const bool testCoulomb = true;
 #endif
+        if (testCoulomb)
+        {
+            EXPECT_NEAR(ref.S, Coulomb_SS(ref.r, ref.irow, ref.jrow, ref.xi, ref.xj), tolS);
+            EXPECT_NEAR(ref.dSdr, DCoulomb_SS(ref.r, ref.irow, ref.jrow, ref.xi, ref.xj), toldS);
+        }
+    }
+}
+
+/*! \brief slaterCoulombStable gives the formulas for equal widths and for distant widths
+ * For equal widths and for widths that are a factor of two or more apart
+ * the formulas in double precision are precise, except for the derivative
+ * at short distance.
+ */
+TEST (SlaterIntegrals, StableAsFormulas)
+{
+    for (int irow = 1; irow <= SLATER_MAX; irow++)
+    {
+        for (int jrow = 1; jrow <= SLATER_MAX; jrow++)
+        {
+            for (const auto &xx : std::vector<std::pair<double, double>>{ { 8.0, 8.0 }, { 23.5, 23.5 }, { 6.0, 15.0 }, { 30.0, 12.0 }, { 5.0, 25.0 }, { 40.0, 4.0 } })
+            {
+                for (double r : { 1e-4, 0.01, 0.05, 0.1, 0.3, 1.0, 4.0 })
+                {
+                    SCOPED_TRACE(gmx::formatString("rows %d %d xi %g xj %g r %g",
+                                                   irow, jrow, xx.first, xx.second, r));
+                    double S = 0, dSdr = 0;
+                    slaterCoulombStable(r, irow, jrow, xx.first, xx.second, &S, &dSdr);
+                    EXPECT_TRUE(std::isfinite(S) && std::isfinite(dSdr));
+#if HAVE_LIBCLN
+                    const double formula  = Coulomb_SS(r, irow, jrow, xx.first, xx.second);
+                    const double dformula = DCoulomb_SS(r, irow, jrow, xx.first, xx.second);
+                    const bool   testD    = true;
+#else
+                    // The formulas themselves, Coulomb_SS uses
+                    // slaterCoulombStable for different widths
+                    using SlaterFunc = double (*)(double, double, double);
+                    const SlaterFunc formulas[SLATER_MAX][SLATER_MAX] = {
+                        { Slater_1S_1S, Slater_1S_2S, Slater_1S_3S },
+                        { Slater_2S_1S, Slater_2S_2S, Slater_2S_3S },
+                        { Slater_3S_1S, Slater_3S_2S, Slater_3S_3S }
+                    };
+                    const SlaterFunc dformulas[SLATER_MAX][SLATER_MAX] = {
+                        { DSlater_1S_1S, DSlater_1S_2S, DSlater_1S_3S },
+                        { DSlater_2S_1S, DSlater_2S_2S, DSlater_2S_3S },
+                        { DSlater_3S_1S, DSlater_3S_2S, DSlater_3S_3S }
+                    };
+                    const double formula  = formulas[irow-1][jrow-1](r, xx.first, xx.second);
+                    const double dformula = -dformulas[irow-1][jrow-1](r, xx.first, xx.second);
+                    // In double precision the derivative from the formulas for
+                    // different widths is off by up to 1e-2 below 0.01 nm
+                    const bool   testD    = xx.first == xx.second || r > 0.01;
+#endif
+                    EXPECT_NEAR(formula, S, 1e-9*std::abs(formula));
+                    if (testD)
+                    {
+                        EXPECT_NEAR(dformula, dSdr, 1e-8*std::abs(formula)/r);
+                    }
+                    // Far apart the charges interact as point charges
+                    if (std::min(xx.first, xx.second)*r > 30)
+                    {
+                        EXPECT_NEAR(1/r, S, 1e-10/r);
+                        EXPECT_NEAR(-1/(r*r), dSdr, 1e-10/(r*r));
+                    }
+                }
+            }
+        }
+    }
+    // Distances and widths at which the formulas overflow
+    for (double r : { 20.0, 1000.0 })
+    {
+        double S = 0, dSdr = 0;
+        slaterCoulombStable(r, 3, 2, 35.0, 3.0, &S, &dSdr);
+        EXPECT_NEAR(1/r, S, 1e-12/r);
+        EXPECT_NEAR(-1/(r*r), dSdr, 1e-12/(r*r));
+    }
+}
+
+//! The rows to test, all combinations
+static const std::vector<std::tuple<int, int> > c_allRows = {
+    { 1, 1 }, { 1, 2 }, { 2, 2 }, { 1, 3 }, { 2, 3 }, { 3, 3 }, { 2, 1 }, { 3, 1 }, { 3, 2 }
 };
 
 //! Widths in 1/nm of the charges, from nearly the same to a factor of five apart
 static const std::vector<std::tuple<double, double> > c_physicsXi = {
     { 9.0, 18.0 }, { 6.0, 15.0 }, { 30.0, 12.0 }, { 5.0, 25.0 },
-    { 5.6, 5.7 }, { 15.8, 16.0 }, { 22.3, 22.4 }, { 34.6, 34.5 }, { 10.0, 10.000001 }
+    { 5.6, 5.7 }, { 15.8, 16.0 }, { 22.3, 22.4 }, { 34.6, 34.5 }, { 10.0, 10.000001 },
+    { 10.0, 10.0 }, { 22.3, 22.3 }
 };
 
 INSTANTIATE_TEST_CASE_P(Rows, SlaterPhysicsTest, ::testing::Combine(::testing::ValuesIn(c_allRows), ::testing::ValuesIn(c_physicsXi)));
 
-#if !HAVE_LIBCLN
-//! The rows beyond the first, which are computed in double precision without the CLN library
-static const std::vector<std::tuple<int, int> > c_higherRows = {
-    { 1, 2 }, { 2, 2 }, { 1, 3 }, { 2, 3 }, { 3, 3 }, { 2, 1 }, { 3, 1 }, { 3, 2 }
-};
-
-/*! Widths in 1/nm for the rows beyond the first in double precision
- * The formulas for different widths lose their precision when the widths
- * are within a few percent of each other, see NearlyEqualWidths, so only
- * widths that differ more, or are the same, are tested.
- */
-static const std::vector<std::tuple<double, double> > c_higherRowsXi = {
-    { 9.0, 18.0 }, { 6.0, 15.0 }, { 30.0, 12.0 }, { 5.0, 25.0 }, { 10.0, 10.0 }, { 22.3, 22.3 }
-};
-
-INSTANTIATE_TEST_CASE_P(HigherRowsDouble, SlaterPhysicsTest, ::testing::Combine(::testing::ValuesIn(c_higherRows), ::testing::ValuesIn(c_higherRowsXi)));
-#endif
 
 } // namespace
 

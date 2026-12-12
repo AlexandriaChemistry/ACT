@@ -106,7 +106,18 @@ Finally, we get
    \cdot
    {\bf \hat r} 
    \end{align}
-   
+
+This is the traceless quadrupole in the definition of Buckingham, which ACT computes
+relative to the center of the nuclear charge and compares to the reference quadrupole in a
+molecular property file. Quantum chemistry programs may print another traceless tensor:
+the "Traceless Quadrupole moment" in a Gaussian log file is
+:math:`{\bf Q} - \frac{1}{3}{\rm Tr}({\bf Q}){\mathrm \bf I}` with
+:math:`{\bf Q} = \int n(\mathbf{r})\,{\bf rr}\, d{\bf r}`,
+which is two thirds of :math:`\boldsymbol{\Theta_0}`. Such values have to be multiplied
+by 3/2 when a molecular property file is made.
+For water, for instance, the largest component is 2.63 Buckingham in experiment
+and 1.79 Buckingham in the other form.
+
 ==============
 Polarizability
 ==============

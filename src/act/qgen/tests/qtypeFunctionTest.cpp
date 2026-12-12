@@ -36,10 +36,12 @@
 #include <gtest/gtest.h>
 #include <vector>
 
+#include "act/basics/act_particle.h"
 #include "act/basics/msg_handler.h"
 #include "act/molprop/molpropobservable.h"
 #include "act/molprop/multipole_names.h"
 #include "act/qgen/qtype.h"
+#include "act/topology/actatom.h"
 #include "gromacs/math/vectypes.h"
 #include "gromacs/utility/exceptions.h"
 
@@ -205,6 +207,108 @@ TEST(QtypePropsTest, DipoleComputation)
     const std::vector<double> dipValues = { 3.0, 4.0, 0.0 };
     qp.setMultipole(&msghandler, MolPropObservable::DIPOLE, dipValues);
     EXPECT_DOUBLE_EQ(5.0, qp.dipole(&msghandler));
+}
+
+/*! \brief Quadrupole of point charges by hand
+ * \param[in] q The charges
+ * \param[in] x The coordinates relative to the center of charge
+ * \return 1/2 sum q (3 r r - r^2 I) in the order xx, xy, xz, yy, yz, zz
+ */
+static std::vector<double> buckinghamQuadrupole(const std::vector<double>    &q,
+                                                const std::vector<gmx::RVec> &x)
+{
+    std::vector<double> theta;
+    for (int m = 0; m < DIM; m++)
+    {
+        for (int n = m; n < DIM; n++)
+        {
+            double sum = 0;
+            for (size_t i = 0; i < q.size(); i++)
+            {
+                const double r2 = x[i][XX]*x[i][XX] + x[i][YY]*x[i][YY] + x[i][ZZ]*x[i][ZZ];
+                sum += 0.5*q[i]*(3*x[i][m]*x[i][n] - (m == n ? r2 : 0));
+            }
+            theta.push_back(sum);
+        }
+    }
+    return theta;
+}
+
+// Test: calcMoments gives the traceless quadrupole in the definition of
+// Buckingham, Theta = 1/2 sum q (3 r r - r^2 I), relative to the center of
+// the nuclear charge. This is 3/2 times the "Traceless Quadrupole moment"
+// that Gaussian prints, sum q r r minus a third of its trace, and the
+// reference quadrupoles in a molprop file have to follow this definition.
+TEST(QtypePropsTest, QuadrupoleIsBuckingham)
+{
+    MsgHandler msghandler;
+    // A linear molecule as carbon dioxide along z, by hand
+    // Theta_zz = 1/2 * 2 * (-q)(3 d^2 - d^2) = -2 q d^2 and
+    // Theta_xx = Theta_yy = 1/2 * 2 * (-q)(-d^2) = q d^2.
+    {
+        const double                 d = 0.116, qO = 0.35;
+        const std::vector<ActAtom>   atoms = {
+            { "O", "O", "o", ActParticle::Atom, 8, 15.999, -qO, 2 },
+            { "C", "C", "c", ActParticle::Atom, 6, 12.011, 2*qO, 2 },
+            { "O", "O", "o", ActParticle::Atom, 8, 15.999, -qO, 2 }
+        };
+        const std::vector<gmx::RVec> x = { gmx::RVec(0, 0, -d), gmx::RVec(0, 0, 0), gmx::RVec(0, 0, d) };
+        QtypeProps                   qp(qPropertyType::ACM, atoms, x);
+        qp.initializeMoments();
+        qp.setQandX(&msghandler, { -qO, 2*qO, -qO }, x);
+        qp.calcMoments();
+        const auto theta = qp.getMultipole(&msghandler, MolPropObservable::QUADRUPOLE);
+        ASSERT_EQ(6u, theta.size());
+        const double tol = 1e-6*qO*d*d;
+        EXPECT_NEAR(qO*d*d, theta[multipoleIndex({ XX, XX })], tol);
+        EXPECT_NEAR(qO*d*d, theta[multipoleIndex({ YY, YY })], tol);
+        EXPECT_NEAR(-2*qO*d*d, theta[multipoleIndex({ ZZ, ZZ })], tol);
+        EXPECT_NEAR(0, theta[multipoleIndex({ XX, YY })], tol);
+        EXPECT_NEAR(0, theta[multipoleIndex({ XX, ZZ })], tol);
+        EXPECT_NEAR(0, theta[multipoleIndex({ YY, ZZ })], tol);
+        // The form without the factor 3/2 would give -4/3 q d^2
+        EXPECT_GT(std::abs(theta[multipoleIndex({ ZZ, ZZ })] + 4*qO*d*d/3), 0.6*qO*d*d);
+    }
+    // Charges without symmetry, relative to the center of the nuclear charge
+    {
+        const std::vector<int>       atomicNumber = { 8, 1, 6, 17 };
+        const std::vector<double>    q = { -0.4, 0.3, 0.25, -0.15 };
+        const std::vector<gmx::RVec> x = {
+            { 0.01, 0.02, -0.03 }, { 0.09, -0.04, 0.02 }, { -0.07, 0.11, 0.05 }, { 0.03, -0.12, 0.14 }
+        };
+        std::vector<ActAtom> atoms;
+        gmx::RVec            center = { 0, 0, 0 };
+        int                  total  = 0;
+        for (size_t i = 0; i < q.size(); i++)
+        {
+            atoms.emplace_back("X", "X", "x", ActParticle::Atom, atomicNumber[i], 1.0, q[i], 2);
+            for (int m = 0; m < DIM; m++)
+            {
+                center[m] += atomicNumber[i]*x[i][m];
+            }
+            total += atomicNumber[i];
+        }
+        std::vector<gmx::RVec> relative;
+        for (const auto &xi : x)
+        {
+            relative.emplace_back(xi[XX] - center[XX]/total, xi[YY] - center[YY]/total, xi[ZZ] - center[ZZ]/total);
+        }
+        QtypeProps qp(qPropertyType::ACM, atoms, x);
+        qp.initializeMoments();
+        qp.setQandX(&msghandler, q, x);
+        qp.calcMoments();
+        const auto theta    = qp.getMultipole(&msghandler, MolPropObservable::QUADRUPOLE);
+        const auto expected = buckinghamQuadrupole(q, relative);
+        ASSERT_EQ(expected.size(), theta.size());
+        // The order of the components is that of the loops, check one
+        EXPECT_EQ(4, multipoleIndex({ YY, ZZ }));
+        for (size_t k = 0; k < expected.size(); k++)
+        {
+            EXPECT_NEAR(expected[k], theta[k], 1e-7) << "component " << k;
+        }
+        // Traceless
+        EXPECT_NEAR(0, theta[multipoleIndex({ XX, XX })] + theta[multipoleIndex({ YY, YY })] + theta[multipoleIndex({ ZZ, ZZ })], 1e-7);
+    }
 }
 
 // ============================================================

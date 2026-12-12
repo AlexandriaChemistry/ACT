@@ -99,6 +99,31 @@ It should be noted that the  arbitrary  precision library significantly increase
 
 .. _CLN: https://www.ginac.de/CLN/
 
+Without the CLN library the integrals of the first three rows are computed in double precision.
+Eqn. :eq:`hentschke` and its counterparts for the higher rows divide by powers of :math:`\zeta_i - \zeta_j`,
+up to the eleventh for :math:`n = m = 3`. In double precision the result is then off by a relative :math:`10^{-3}` for two
+charges of the third row with widths that are 10% apart, and meaningless for closer widths.
+For two different widths in the rows beyond the first, ACT therefore evaluates the same integral in another way.
+With :math:`a = 2\zeta_i` and :math:`b = 2\zeta_j`, the potential of charge :math:`j` at distance :math:`t` from its center is
+
+.. math:: \Phi_m(t) = \frac{1}{t}\left[1 - e^{-bt}\sum_{k=0}^{2m-1}\frac{2m-k}{2m\,k!}(bt)^k\right]
+   :label: SlaterPotential
+
+and the integral of the density of charge :math:`i` times :math:`\Phi_m` reduces to an integral over the distance :math:`s`
+to the center of charge :math:`i`. This gives the potential :math:`\Phi_n(r)` of charge :math:`i`,
+sums of positive terms for the parts with :math:`e^{-b(r+s)}` and, for :math:`s > r`, :math:`e^{-b(s-r)}`,
+and for :math:`s < r` the integrals
+
+.. math:: \int_0^1 x^p (1-x)^k e^{-(a-b) r x} dx
+   :label: SlaterInner
+
+which are where the powers of :math:`\zeta_i - \zeta_j` in Eqn. :eq:`hentschke` come from. They are computed
+from a series of positive terms, such that close widths need no special treatment.
+At very short distance, :math:`(a+b)r < 0.1`, the integral is taken from its expansion to fourth order in :math:`r`.
+The integral is accurate to a relative :math:`10^{-11}` for any two widths, and its derivative with respect
+to the distance to :math:`10^{-11} J_{ij}/r`. Two charges of the first row with close widths are computed from the formula for equal widths
+and a term of second order in the difference of the widths, which is accurate to :math:`10^{-9}`.
+
 .. index::
    single: Slater charge; GPU
    single: GPU; Slater charge

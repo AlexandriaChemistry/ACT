@@ -35,6 +35,7 @@
 #include <gtest/gtest.h>
 #include <map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -124,6 +125,89 @@ TEST_F (AllBondedsTest, OneBondedStats){
 TEST_F (AllBondedsTest, OneBondedStatsEmpty){
     const std::vector<double> xx;
     runOBstats(xx);
+}
+
+//! Average and standard deviation of values, with a period if that is not zero
+static std::pair<double, double> averageSigma(const std::vector<double> &xx, double period)
+{
+    OneBonded ob(Identifier("h"));
+    for (const auto &x : xx)
+    {
+        ob.addPoint(x);
+    }
+    real   average = 0, sigma = 0;
+    size_t N       = 0;
+    EXPECT_EQ(eStats::OK, ob.getAverageSigmaN(&average, &sigma, &N, period));
+    EXPECT_EQ(xx.size(), N);
+    return { average, sigma };
+}
+
+// Test: the average of periodic values, such as the dihedral angles that
+// geometry_ff collects in [0, 360), is that of the values shifted to within
+// half a period of their circular average. The arithmetic mean of angles
+// on both sides of 0/360 is near 180, on the other side of the circle.
+TEST(OneBondedPeriodicTest, AverageAcrossThePeriod)
+{
+    const double tol = GMX_DOUBLE ? 1e-10 : 1e-4;
+    // By hand: -1, 1, -2, 2 and 0.5 have average 0.1
+    const auto across = averageSigma({ 359, 1, 358, 2, 0.5 }, 360);
+    const auto plain  = averageSigma({ -1, 1, -2, 2, 0.5 }, 0);
+    EXPECT_NEAR(0.1, across.first, tol);
+    EXPECT_NEAR(0.1, plain.first, tol);
+    EXPECT_NEAR(plain.second, across.second, tol);
+    // Without the period the average is that of the numbers, 144.1
+    EXPECT_NEAR(144.1, averageSigma({ 359, 1, 358, 2, 0.5 }, 0).first, tol);
+    // An average just below zero is returned just below the period
+    EXPECT_NEAR(359.5, averageSigma({ 359, 359.5, 0 }, 360).first, tol);
+    EXPECT_NEAR(5, averageSigma({ 350, 20 }, 360).first, tol);
+    // Values that do not cross the period give what they gave without it
+    for (const std::vector<double> &xx : { std::vector<double>{ 170, 190, 185 },
+                                           std::vector<double>{ 55, 62, 60, 71 },
+                                           std::vector<double>{ 60, 180, 180, 300, 175 } })
+    {
+        const auto periodic = averageSigma(xx, 360);
+        const auto numbers  = averageSigma(xx, 0);
+        EXPECT_NEAR(numbers.first, periodic.first, tol);
+        EXPECT_NEAR(numbers.second, periodic.second, tol);
+    }
+    // More gauche than trans: the average is between the gauche angles, by
+    // hand (50*60 + 10*180 - 40*60)/100 = 24, and not the arithmetic 168
+    std::vector<double> gauche;
+    gauche.insert(gauche.end(), 50, 60.0);
+    gauche.insert(gauche.end(), 10, 180.0);
+    gauche.insert(gauche.end(), 40, 300.0);
+    EXPECT_NEAR(24, averageSigma(gauche, 360).first, tol);
+    EXPECT_NEAR(168, averageSigma(gauche, 0).first, tol);
+    // Values without a direction are used as they are
+    EXPECT_NEAR(120, averageSigma({ 0, 120, 240 }, 360).first, tol);
+    // Another period, radians
+    EXPECT_NEAR(0.05, averageSigma({ 0.1, 2*M_PI - 0.1, 0.15 }, 2*M_PI).first, tol);
+}
+
+// Test: the starting values of geometry_ff are rounded to the nearest
+// multiple of the resolution, not truncated, and the standard deviation is
+// multiplied by 1.5 first.
+TEST(RoundAverageSigmaTest, NearestMultiple)
+{
+    const double tol = GMX_DOUBLE ? 1e-12 : 1e-5;
+    const std::vector<std::tuple<double, double, int, double, double>> cases = {
+        // average, sigma, power10, rounded average, rounded sigma
+        { 109.47, 0.04, 10, 109.5, 0.1 },
+        { 109.44, 0.42, 10, 109.4, 0.6 },
+        { 153.96, 1.29, 10, 154.0, 1.9 },
+        // Truncation moved negative numbers towards zero
+        { -3.27, 0.2, 10, -3.3, 0.3 },
+        { 109.476, 0.044, 100, 109.48, 0.07 },
+        { 0.04, 0.01, 10, 0.0, 0.0 }
+    };
+    for (const auto &c : cases)
+    {
+        real av  = std::get<0>(c);
+        real sig = std::get<1>(c);
+        roundAverageSigma(&av, &sig, std::get<2>(c));
+        EXPECT_NEAR(std::get<3>(c), av, tol*(1 + std::abs(std::get<3>(c)))) << "average " << std::get<0>(c);
+        EXPECT_NEAR(std::get<4>(c), sig, tol) << "sigma " << std::get<1>(c);
+    }
 }
 
 /* Test: The geometries are extracted as in geometry_ff for molecules with
