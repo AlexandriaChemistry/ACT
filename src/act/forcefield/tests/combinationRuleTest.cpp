@@ -299,8 +299,238 @@ TEST_F (CombinationRuleTest, GeneralizedMean_1_4_QuiteSmall)
     testGM(1.0, 4.0, 0.11);
 }
 
-// Test: The number of combination rules from the command line that change
-// those of the force field
+//! A value of the generalized mean computed with 60 digits
+struct GeneralizedMeanReference
+{
+    //! First value
+    double x1;
+    //! Second value
+    double x2;
+    //! The exponent
+    double exponent;
+    //! The mean
+    double mean;
+};
+
+//! Generalized means of pairs of values for small, common and large exponents
+const GeneralizedMeanReference c_generalizedMeans[] = {
+    { 1, 4, -1000, 1.00069338746258074e+00 },
+    { 1, 4, -50, 1.01395947979002909e+00 },
+    { 1, 4, -2, 1.37198868114007078e+00 },
+    { 1, 4, -1, 1.60000000000000009e+00 },
+    { 1, 4, -0.11, 1.94789212939265322e+00 },
+    { 1, 4, -0.1, 1.95256470454159770e+00 },
+    { 1, 4, -0.09, 1.95725073753918855e+00 },
+    { 1, 4, -0.01, 1.99520127449971207e+00 },
+    { 1, 4, -1e-5, 1.99999519547563165e+00 },
+    { 1, 4, -1e-9, 1.99999999951954699e+00 },
+    { 1, 4, -1e-15, 1.99999999999999956e+00 },
+    { 1, 4, 0, 2.00000000000000000e+00 },
+    { 1, 4, 1e-15, 2.00000000000000044e+00 },
+    { 1, 4, 1e-9, 2.00000000048045301e+00 },
+    { 1, 4, 1e-5, 2.00000480453591001e+00 },
+    { 1, 4, 0.01, 2.00481026707592802e+00 },
+    { 1, 4, 0.09, 2.04368296983201958e+00 },
+    { 1, 4, 0.1, 2.04858768095937549e+00 },
+    { 1, 4, 0.11, 2.05350180312458441e+00 },
+    { 1, 4, 1, 2.50000000000000000e+00 },
+    { 1, 4, 2, 2.91547594742265037e+00 },
+    { 1, 4, 6, 3.56373986085965733e+00 },
+    { 1, 4, 50, 3.94493081797343681e+00 },
+    { 1, 4, 1000, 3.99722837196181002e+00 },
+    { 0.25, 0.4, -1000, 2.50173346865645185e-01 },
+    { 0.25, 0.4, -50, 2.53489869947191804e-01 },
+    { 0.25, 0.4, -2, 2.99812675598344569e-01 },
+    { 0.25, 0.4, -1, 3.07692307692307709e-01 },
+    { 0.25, 0.4, -0.11, 3.15268812775877483e-01 },
+    { 0.25, 0.4, -0.1, 3.15355853219039639e-01 },
+    { 0.25, 0.4, -0.09, 3.15442922500577871e-01 },
+    { 0.25, 0.4, -0.01, 3.16140458411438841e-01 },
+    { 0.25, 0.4, -1e-5, 3.16227678697109604e-01 },
+    { 0.25, 0.4, -1e-9, 3.16227766008105982e-01 },
+    { 0.25, 0.4, -1e-15, 3.16227766016837941e-01 },
+    { 0.25, 0.4, 0, 3.16227766016837941e-01 },
+    { 0.25, 0.4, 1e-15, 3.16227766016837941e-01 },
+    { 0.25, 0.4, 1e-9, 3.16227766025569901e-01 },
+    { 0.25, 0.4, 1e-5, 3.16227853336590370e-01 },
+    { 0.25, 0.4, 0.01, 3.16315097733728456e-01 },
+    { 0.25, 0.4, 0.09, 3.17014562277322332e-01 },
+    { 0.25, 0.4, 0.1, 3.17102089525961861e-01 },
+    { 0.25, 0.4, 0.11, 3.17189636106154693e-01 },
+    { 0.25, 0.4, 1, 3.25000000000000011e-01 },
+    { 0.25, 0.4, 2, 3.33541601603158322e-01 },
+    { 0.25, 0.4, 6, 3.59814754196133346e-01 },
+    { 0.25, 0.4, 50, 3.94493081797834655e-01 },
+    { 0.25, 0.4, 1000, 3.99722837196181013e-01 },
+    { 0.001, 10, -1000, 1.00069338746258066e-03 },
+    { 0.001, 10, -50, 1.01395947979002914e-03 },
+    { 0.001, 10, -2, 1.41421355530202734e-03 },
+    { 0.001, 10, -1, 1.99980001999800015e-03 },
+    { 0.001, 10, -0.11, 3.26377818269695252e-02 },
+    { 0.001, 10, -0.1, 3.58835437045881903e-02 },
+    { 0.001, 10, -0.09, 3.95261222209409915e-02 },
+    { 0.001, 10, -0.01, 8.99424195460784143e-02 },
+    { 0.001, 10, -1e-5, 9.99893967659653965e-02 },
+    { 0.001, 10, -1e-9, 9.99999989396203881e-02 },
+    { 0.001, 10, -1e-15, 9.99999999999989370e-02 },
+    { 0.001, 10, 0, 1.00000000000000006e-01 },
+    { 0.001, 10, 1e-15, 1.00000000000001060e-01 },
+    { 0.001, 10, 1e-9, 1.00000001060379623e-01 },
+    { 0.001, 10, 1e-5, 1.00010604358439559e-01 },
+    { 0.001, 10, 0.01, 1.11182243600606037e-01 },
+    { 0.001, 10, 0.09, 2.52997244305994351e-01 },
+    { 0.001, 10, 0.1, 2.78679276559894717e-01 },
+    { 0.001, 10, 0.11, 3.06393371124771552e-01 },
+    { 0.001, 10, 1, 5.00049999999999972e+00 },
+    { 0.001, 10, 2, 7.07106784722081461e+00 },
+    { 0.001, 10, 6, 8.90898718140339341e+00 },
+    { 0.001, 10, 50, 9.86232704493359158e+00 },
+    { 0.001, 10, 1000, 9.99307092990452439e+00 },
+    { 3, 3, -1000, 3.00000000000000000e+00 },
+    { 3, 3, -50, 3.00000000000000000e+00 },
+    { 3, 3, -2, 3.00000000000000000e+00 },
+    { 3, 3, -1, 3.00000000000000000e+00 },
+    { 3, 3, -0.11, 3.00000000000000000e+00 },
+    { 3, 3, -0.1, 3.00000000000000000e+00 },
+    { 3, 3, -0.09, 3.00000000000000000e+00 },
+    { 3, 3, -0.01, 3.00000000000000000e+00 },
+    { 3, 3, -1e-5, 3.00000000000000000e+00 },
+    { 3, 3, -1e-9, 3.00000000000000000e+00 },
+    { 3, 3, -1e-15, 3.00000000000000000e+00 },
+    { 3, 3, 0, 3.00000000000000000e+00 },
+    { 3, 3, 1e-15, 3.00000000000000000e+00 },
+    { 3, 3, 1e-9, 3.00000000000000000e+00 },
+    { 3, 3, 1e-5, 3.00000000000000000e+00 },
+    { 3, 3, 0.01, 3.00000000000000000e+00 },
+    { 3, 3, 0.09, 3.00000000000000000e+00 },
+    { 3, 3, 0.1, 3.00000000000000000e+00 },
+    { 3, 3, 0.11, 3.00000000000000000e+00 },
+    { 3, 3, 1, 3.00000000000000000e+00 },
+    { 3, 3, 2, 3.00000000000000000e+00 },
+    { 3, 3, 6, 3.00000000000000000e+00 },
+    { 3, 3, 50, 3.00000000000000000e+00 },
+    { 3, 3, 1000, 3.00000000000000000e+00 },
+};
+
+// Test: The generalized mean has the precision of the machine for any
+// exponent, also for a small one, where the formula with the power 1/p has
+// a relative error of the machine precision divided by the exponent, and
+// for a large one, where the powers of the values overflow. It does not
+// depend on the order of the values.
+TEST(GeneralizedMeanTest, PreciseForAnyExponent)
+{
+    for (const auto &ref : c_generalizedMeans)
+    {
+        SCOPED_TRACE(gmx::formatString("x1 %g x2 %g exponent %g", ref.x1, ref.x2, ref.exponent));
+        const double tolerance = 5e-15*ref.mean;
+        EXPECT_NEAR(ref.mean, combineGeneralizedMean(ref.x1, ref.x2, ref.exponent), tolerance);
+        EXPECT_NEAR(ref.mean, combineGeneralizedMean(ref.x2, ref.x1, ref.exponent), tolerance);
+    }
+}
+
+// Test: The generalized mean passes through the geometric mean at an
+// exponent of zero without a step, with the slope g u^2/2 of the formula,
+// u = log(x2/x1)/2, and it has no step elsewhere either. It used to be the
+// geometric mean for all exponents between -0.1 and 0.1, with a step of 2.4%
+// at both ends for the values 1 and 4 (defect D16 of the test review of
+// 2026-12-11).
+TEST(GeneralizedMeanTest, SmoothThroughZero)
+{
+    const double x1 = 1, x2 = 4;
+    const double g  = std::sqrt(x1*x2);
+    const double u  = 0.5*std::log(x2/x1);
+    EXPECT_EQ(g, combineGeneralizedMean(x1, x2, 0));
+    for (double h : { 1e-3, 1e-6, 1e-9 })
+    {
+        const double slope = (combineGeneralizedMean(x1, x2, h) - combineGeneralizedMean(x1, x2, -h))/(2*h);
+        EXPECT_NEAR(0.5*g*u*u, slope, 1e-3) << "h " << h;
+    }
+    // No step: neighbouring exponents give neighbouring values, and the
+    // mean grows with the exponent everywhere
+    const double dp       = 1e-4;
+    double       previous = combineGeneralizedMean(x1, x2, -0.5);
+    for (int i = 1; i <= 10000; i++)
+    {
+        const double p     = -0.5 + i*dp;
+        const double value = combineGeneralizedMean(x1, x2, p);
+        EXPECT_GT(value, previous) << "exponent " << p;
+        EXPECT_LT(value - previous, 2*dp*g*u*u) << "exponent " << p;
+        previous = value;
+    }
+}
+
+// Test: The generalized mean is the well-known rule for the exponents of
+// the table in the manual
+TEST(GeneralizedMeanTest, WellKnownRules)
+{
+    const std::vector<std::pair<double, CombRule>> rules = {
+        { -2, CombRule::InverseSquare }, { -1, CombRule::HogervorstEpsilon },
+        { -0.5, CombRule::HalgrenEpsilon }, { 0, CombRule::Geometric },
+        { 1, CombRule::Arithmetic }, { 3, CombRule::Volumetric }, { 6, CombRule::WaldmanSigma }
+    };
+    for (const auto &rule : rules)
+    {
+        for (const auto &x : std::vector<std::pair<double, double>>{ { 1, 4 }, { 0.25, 0.4 }, { 3, 3 }, { 0.001, 10 } })
+        {
+            const double expected = combineTwo(rule.second, x.first, x.second);
+            EXPECT_NEAR(expected, combineGeneralizedMean(x.first, x.second, rule.first), 1e-14*expected)
+                << combinationRuleName(rule.second) << " " << x.first << " " << x.second;
+        }
+    }
+}
+
+// Test: The generalized mean lies between the smaller and the larger value,
+// which it reaches for a large negative and positive exponent, without
+// overflow of the powers
+TEST(GeneralizedMeanTest, BetweenTheValues)
+{
+    const double x1 = 0.001, x2 = 10;
+    for (double p : { -1e6, -1e3, -30.0, -1.0, -1e-3, 0.0, 1e-3, 1.0, 30.0, 1e3, 1e6 })
+    {
+        const double value = combineGeneralizedMean(x1, x2, p);
+        EXPECT_TRUE(std::isfinite(value)) << "exponent " << p;
+        EXPECT_GE(value, x1) << "exponent " << p;
+        EXPECT_LE(value, x2) << "exponent " << p;
+    }
+    EXPECT_NEAR(x1, combineGeneralizedMean(x1, x2, -1e6), 1e-5*x1);
+    EXPECT_NEAR(x2, combineGeneralizedMean(x1, x2, 1e6), 1e-5*x2);
+}
+
+// Test: With a value of zero the generalized mean is the limit of the
+// formula: the other value times 2^(-1/p) for a positive exponent and zero
+// otherwise, as the rules InverseSquare and HogervorstEpsilon have it. A
+// value of zero used to be left out of the sum for a negative exponent too,
+// which gave 5.66 for the values 0 and 4 with the exponent -2. The mean is
+// continuous in the values and in the exponent there.
+TEST(GeneralizedMeanTest, ValueOfZero)
+{
+    for (double p : { 1e-3, 0.05, 0.11, 1.0, 2.0, 30.0 })
+    {
+        // The error of the exponent 1/p times log(2) counts for a small p
+        const double expected = 4*std::pow(2.0, -1/p);
+        EXPECT_NEAR(expected, combineGeneralizedMean(0, 4, p), 1e-12*expected) << "exponent " << p;
+        EXPECT_NEAR(expected, combineGeneralizedMean(4, 0, p), 1e-12*expected) << "exponent " << p;
+        // A value that goes to zero, which converges slowly for a small exponent
+        if (p >= 0.05)
+        {
+            EXPECT_NEAR(expected, combineGeneralizedMean(1e-300, 4, p), 1e-6*expected) << "exponent " << p;
+        }
+        EXPECT_EQ(0, combineGeneralizedMean(0, 0, p));
+    }
+    for (double p : { 0.0, -1e-3, -0.05, -1.0, -2.0, -30.0 })
+    {
+        EXPECT_EQ(0, combineGeneralizedMean(0, 4, p)) << "exponent " << p;
+        EXPECT_EQ(0, combineGeneralizedMean(4, 0, p)) << "exponent " << p;
+        EXPECT_EQ(0, combineGeneralizedMean(0, 0, p)) << "exponent " << p;
+        EXPECT_LT(combineGeneralizedMean(1e-300, 4, p), 1e-100) << "exponent " << p;
+    }
+    EXPECT_EQ(combineTwo(CombRule::InverseSquare, 0, 4), combineGeneralizedMean(0, 4, -2));
+    EXPECT_EQ(combineTwo(CombRule::HogervorstEpsilon, 0, 4), combineGeneralizedMean(0, 4, -1));
+    EXPECT_EQ(combineTwo(CombRule::Geometric, 0, 4), combineGeneralizedMean(0, 4, 0));
+    // The exponent that goes to zero from above
+    EXPECT_LT(combineGeneralizedMean(0, 4, 1e-6), 1e-300);
+}
+
 // Test: No combination rule gives a value that is not finite when the values
 // are zero, as HogervorstEpsilon (0/0) did for two zero epsilons, which made
 // the sigma of HogervorstSigma not a number as well (issue #1521). Two zero
@@ -515,17 +745,22 @@ TEST(CombinationRuleExpression, ZeroParameters)
               combinationRuleExpression(CombRule::Yang, "x", 0, {}));
 }
 
-// Test: The generalized mean is the geometric mean for a small exponent,
-// as in ACT, and leaves out values of zero otherwise
+// Test: The expression of the generalized mean for OpenMM: the geometric
+// mean for an exponent of zero, a series without the power 1/p for a small
+// exponent, and the formula itself otherwise, which is zero for a negative
+// exponent if a value is zero, as in ACT
 TEST(CombinationRuleExpression, GeneralizedMean)
 {
     EXPECT_EQ("sigma=sqrt(sigma1*sigma2)",
+              combinationRuleExpression(CombRule::GeneralizedMean, "sigma", 0, {}));
+    EXPECT_EQ("sigma=select(sigma1*sigma2,sqrt(sigma1*sigma2)*exp((0.005)*sigma_u^2*(0.5-sigma_z^2*(1/12-sigma_z^2/45))),0);"
+              "sigma_z=(0.005)*sigma_u;sigma_u=0.5*log(sigma2/sigma1)",
+              combinationRuleExpression(CombRule::GeneralizedMean, "sigma", 0.005, {}));
+    EXPECT_EQ("sigma=(0.5*(sigma1^(0.05)+sigma2^(0.05)))^(20)",
               combinationRuleExpression(CombRule::GeneralizedMean, "sigma", 0.05, {}));
-    EXPECT_EQ("sigma=select(sigma_sum,(0.5*sigma_sum)^(0.5),0);"
-              "sigma_sum=select(sigma1,sigma1^(2),0)+select(sigma2,sigma2^(2),0)",
+    EXPECT_EQ("sigma=(0.5*(sigma1^(2)+sigma2^(2)))^(0.5)",
               combinationRuleExpression(CombRule::GeneralizedMean, "sigma", 2, {}));
-    EXPECT_EQ("epsilon=select(epsilon_sum,(0.5*epsilon_sum)^(-1),0);"
-              "epsilon_sum=select(epsilon1,epsilon1^(-1),0)+select(epsilon2,epsilon2^(-1),0)",
+    EXPECT_EQ("epsilon=select(epsilon1*epsilon2,(0.5*(epsilon1^(-1)+epsilon2^(-1)))^(-1),0)",
               combinationRuleExpression(CombRule::GeneralizedMean, "epsilon", -1, {}));
 }
 

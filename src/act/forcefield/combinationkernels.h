@@ -69,6 +69,14 @@ struct StdMath
     static double pow(double x, double y) { return std::pow(x, y); }
     //! \return the absolute value of x
     static double abs(double x) { return std::abs(x); }
+    //! \return the exponential function of x
+    static double exp(double x) { return std::exp(x); }
+    //! \return the natural logarithm of x
+    static double log(double x) { return std::log(x); }
+    //! \return the natural logarithm of 1 + x, precise for a small x
+    static double log1p(double x) { return std::log1p(x); }
+    //! \return the hyperbolic sine of x
+    static double sinh(double x) { return std::sinh(x); }
 };
 
 /*! \brief Combine two values with a rule that only needs these values
@@ -180,35 +188,65 @@ inline T waldmanEpsilon(T e1, T e2, T s1, T s2)
 }
 
 /*! \brief The generalized mean, see https://en.wikipedia.org/wiki/Generalized_mean
- * The paper by Hohm points out that for very small exponents, double
- * precision is not good enough, however the analytical result converges to
- * the geometric mean, which is therefore used for small exponents.
+ *
+ * M_p = ((x1^p + x2^p)/2)^(1/p), which for p to zero becomes the geometric
+ * mean. The formula as it stands loses precision for a small exponent,
+ * the relative error being the machine precision divided by p, and gives
+ * one for p = 0. Therefore it is computed in a form without the power 1/p:
+ * with g = sqrt(x1 x2) and u = log(x2/x1)/2 the sum of the powers is
+ * 2 g^p cosh(p u), such that
+ *
+ * M_p = g exp(log(cosh(p u))/p)
+ *
+ * which is the same function, precise for any exponent and without
+ * overflow for a large one. The exponent of the exponential goes as
+ * p u^2/2 for a small p, so M_p passes through the geometric mean at p = 0
+ * without a step.
+ *
+ * If a value is zero the result is the limit of the formula: the other
+ * value times 2^(-1/p) for p > 0, and zero otherwise, as for the harmonic
+ * mean (p = -1). The values must not be negative; a negative value is
+ * treated as zero.
  * \tparam M The mathematical functions
  * \tparam T The type of the values
+ * \param[in] x1       First value, not negative
+ * \param[in] x2       Second value, not negative
+ * \param[in] exponent The exponent p
  * \return The combined value
  */
 template <class M, typename T>
 inline T generalizedMean(T x1, T x2, T exponent)
 {
-    const T tolerance = 0.1;
-    if (M::abs(exponent) < tolerance)
+    const T ln2 = 0.693147180559945309417;
+    if (!(x1 > 0 && x2 > 0))
     {
-        return M::sqrt(x1*x2);
+        const T xmax = x1 > x2 ? x1 : x2;
+        if (exponent > 0 && xmax > 0)
+        {
+            return xmax*M::exp(-ln2/exponent);
+        }
+        return 0;
     }
-    T sum = 0;
-    if (x1 > 0)
+    const T geometric = M::sqrt(x1*x2);
+    if (exponent == 0)
     {
-        sum += M::pow(x1, exponent);
+        return geometric;
     }
-    if (x2 > 0)
+    // log(cosh(z)) of z = |p u|, which is an even function of z
+    const T z = M::abs(exponent*0.5*M::log(x2/x1));
+    T       logCosh;
+    if (z < 1)
     {
-        sum += M::pow(x2, exponent);
+        // cosh(z) - 1 = 2 sinh^2(z/2), without loss of precision for a small z
+        const T sh = M::sinh(0.5*z);
+        logCosh    = M::log1p(2*sh*sh);
     }
-    if (sum > 0)
+    else
     {
-        return M::pow(0.5*sum, 1/exponent);
+        // No overflow for a large z
+        logCosh = z + M::log1p(M::exp(-2*z)) - ln2;
     }
-    return 0;
+    return geometric*M::exp(logCosh/exponent);
 }
 
 /*! \brief The gamma of Mason1955a
