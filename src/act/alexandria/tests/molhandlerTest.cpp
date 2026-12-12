@@ -222,10 +222,20 @@ protected:
                                                                                     UINT64_MAX, UINT64_MAX, false));
                     checker_.checkSequence(forceZero.begin(), forceZero.end(), "Equilibrium force");
                     checker_.setDefaultTolerance(tolerance);
-                    // Now test the solver used in minimization
+                    // The Hessian of a free molecule does not determine the
+                    // displacements along its translations and rotations,
+                    // six in number or five for a linear molecule. The
+                    // solver reports how many unknowns are not determined:
+                    // not more than six, and fewer if the rounding errors
+                    // of the numerical second derivatives hide them.
                     std::vector<double> deltaX(DIM*atomIndex.size(), 0.0);
                     int result = hessian.solve(forceZero, &deltaX);
-                    EXPECT_TRUE(0 == result);
+                    EXPECT_GE(result, 0);
+                    EXPECT_LE(result, 6);
+                    for (double dx : deltaX)
+                    {
+                        EXPECT_TRUE(std::isfinite(dx));
+                    }
                     // checker_.checkSequence(deltaX.begin(), deltaX.end(), "DeltaX");
                     
                 }

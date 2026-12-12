@@ -1213,9 +1213,11 @@ inline double combinedWidth(double zi, double zj)
 
 /*! \brief Solve a x = b with Gaussian elimination and complete pivoting
  *
- * As the column pivoted QR of MatrixWrapper::solve, the unknowns of
- * negligible pivots are zero if the matrix is singular, as for the bonds
- * of rings without bond hardness. The matrix and b are overwritten.
+ * The unknowns of negligible pivots are zero if the matrix is singular,
+ * as for the bonds of rings without bond hardness. MatrixWrapper::solve
+ * gives the solution of smallest norm for those, another one of the
+ * solutions that all give the same charges of the atoms. The matrix and
+ * b are overwritten.
  */
 inline void solveLinear(double *a, double *b, double *x, double *perm, uint32_t n)
 {

@@ -116,10 +116,20 @@ class MatrixWrapper
 
         /*! \brief Solve a matrix equation A solution = rhs
          *
+         * With more rows than columns this is the least squares solution.
+         * The solution vector must have the size of the number of columns.
+         *
          * \param[in]  rhs      Vector of right hand side values. This needs to be a copy (hence no &)
          *                      since the underlying routines will modify the (copy) of the vector.
          * \param[out] solution Pointer to vector of solution
-         * \return 0 if ok, non-zero if not.
+         * \return 0 if ok. A positive number if the equations do not
+         * determine the solution: the number of elements of the solution
+         * that are not determined, that is the number of columns minus
+         * the rank of the matrix (two equal columns give 1). The solution
+         * is the least squares solution with the smallest norm then, one
+         * out of infinitely many. If the matrix, the right hand side or
+         * the solution contains a number that is not finite the number of
+         * columns is returned and the solution is zero.
          */
         int solve(std::vector<double> rhs, std::vector<double> *solution);
 

@@ -597,7 +597,15 @@ void QgenResp::optimizeCharges(MsgHandler *msg_handler,
     // Fit the charge
     std::vector<double> q;
     q.resize(ncolumn, -123.0);
-    lhs.solve(rhs, &q);
+    const int info = lhs.solve(rhs, &q);
+    if (info != 0 && msg_handler)
+    {
+        // The charges are those of smallest norm that fit the potential
+        // then, or zero if there are numbers that are not finite.
+        msg_handler->msg(ACTStatus::Warning,
+                         gmx::formatString("The electrostatic potential on %zu points does not determine %d of the %d charges to fit, or it contains numbers that are not finite.",
+                                           nEsp(), info, ncolumn));
+    }
     if (msg_handler && msg_handler->debug())
     {
         msg_handler->writeDebug("Fitted Charges from optimizeCharges:\n");

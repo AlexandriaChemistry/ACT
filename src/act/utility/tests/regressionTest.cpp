@@ -37,6 +37,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <gtest/gtest.h>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -69,10 +70,9 @@ class RegressionTest : public gmx::test::CommandLineTestBase
         {
             std::vector<double> x(a.nColumn());
             int info = a.solve(b, &x);
-            if (info == 0)
-            {
-                checker_.checkSequence(x.begin(), x.end(), "solution");
-            }
+            // There is a solution for a singular matrix as well, the one
+            // with the smallest norm
+            checker_.checkSequence(x.begin(), x.end(), "solution");
             return info;
         }
 };
@@ -221,10 +221,10 @@ TEST_F (RegressionTest, Fail_A_x_is_B)
         }
     }
     const std::vector<double> b({ 1, -1, 1 });
-    // A singular matrix does not make the solver fail: it returns zero
-    // and the least squares solution with the smallest norm, see
-    // SingularMatrixGivesLeastSquares
-    EXPECT_FALSE(testRegression(a, b));
+    // Two of the three unknowns are not determined by this matrix of
+    // rank one, which the solver reports. The solution is the least
+    // squares one with the smallest norm, see SingularMatrixIsReported
+    EXPECT_EQ(2, testRegression(a, b));
 #undef NCOL
 #undef NROW
 }
@@ -379,13 +379,13 @@ TEST(MatrixSolveTest, LeastSquaresLine)
     }
 }
 
-// Test: A singular matrix gives the least squares solution with the
-// smallest norm, with a return value of zero: the solver does not report
-// that the matrix is singular. With two equal columns only the sum of the
+// Test: A matrix without full column rank is reported by the number of
+// unknowns that are not determined, and the solution is the least squares
+// one with the smallest norm. With two equal columns only the sum of the
 // two unknowns is determined, and they are equal in the solution. For a
 // right hand side that cannot be reached the residual is perpendicular to
 // the columns. A matrix of zeroes gives zeroes.
-TEST(MatrixSolveTest, SingularMatrixGivesLeastSquares)
+TEST(MatrixSolveTest, SingularMatrixIsReported)
 {
     const auto a = makeMatrix({ { 1, 1, 0 }, { 2, 2, 1 }, { 3, 3, 0 }, { 4, 4, -1 } });
     {
@@ -393,7 +393,7 @@ TEST(MatrixSolveTest, SingularMatrixGivesLeastSquares)
         const std::vector<double> b = { 2, 7, 6, 5 };
         std::vector<double>       x(3, -123.0);
         MatrixWrapper             work(a);
-        EXPECT_EQ(0, work.solve(b, &x));
+        EXPECT_EQ(1, work.solve(b, &x));
         EXPECT_NEAR(1.0, x[0], 1e-12);
         EXPECT_NEAR(1.0, x[1], 1e-12);
         EXPECT_NEAR(3.0, x[2], 1e-12);
@@ -405,7 +405,7 @@ TEST(MatrixSolveTest, SingularMatrixGivesLeastSquares)
         const std::vector<double> b = { 1, -1, 2, 0.5 };
         std::vector<double>       x(3, -123.0);
         MatrixWrapper             work(a);
-        EXPECT_EQ(0, work.solve(b, &x));
+        EXPECT_EQ(1, work.solve(b, &x));
         EXPECT_NEAR(5.5/56, x[0], 1e-12);
         EXPECT_NEAR(5.5/56, x[1], 1e-12);
         EXPECT_NEAR(5.5/28 - 0.75, x[2], 1e-12);
@@ -423,7 +423,7 @@ TEST(MatrixSolveTest, SingularMatrixGivesLeastSquares)
         const std::vector<double> b = { 1, -1, 2, 0.5 };
         std::vector<double>       x(3, -123.0);
         MatrixWrapper             work(c);
-        EXPECT_EQ(0, work.solve(b, &x));
+        EXPECT_EQ(1, work.solve(b, &x));
         EXPECT_NEAR(x[0], x[1], 1e-10);
         EXPECT_LT(std::abs(x[0]), 1.0);
         for (double g : normalEquations(c, x, b))
@@ -436,16 +436,87 @@ TEST(MatrixSolveTest, SingularMatrixGivesLeastSquares)
         // the line x + 2 y = 1.5
         MatrixWrapper       rows(makeMatrix({ { 1, 2 }, { 1, 2 } }));
         std::vector<double> x(2, -123.0);
-        EXPECT_EQ(0, rows.solve({ 1, 2 }, &x));
+        EXPECT_EQ(1, rows.solve({ 1, 2 }, &x));
         EXPECT_NEAR(0.3, x[0], 1e-12);
         EXPECT_NEAR(0.6, x[1], 1e-12);
     }
     {
+        // Fewer equations than unknowns: the shortest vector in the
+        // plane x + 2 y + 2 z = 9
+        MatrixWrapper       wide(makeMatrix({ { 1, 2, 2 } }));
+        std::vector<double> x(3, -123.0);
+        EXPECT_EQ(2, wide.solve({ 9 }, &x));
+        EXPECT_NEAR(1.0, x[0], 1e-12);
+        EXPECT_NEAR(2.0, x[1], 1e-12);
+        EXPECT_NEAR(2.0, x[2], 1e-12);
+    }
+    {
         MatrixWrapper       zero(makeMatrix({ { 0, 0 }, { 0, 0 } }));
         std::vector<double> x(2, -123.0);
-        EXPECT_EQ(0, zero.solve({ 1, 2 }, &x));
+        EXPECT_EQ(2, zero.solve({ 1, 2 }, &x));
         EXPECT_EQ(0.0, x[0]);
         EXPECT_EQ(0.0, x[1]);
+    }
+}
+
+// Test: Columns that differ by much more than the rounding make a matrix
+// of full rank, however small the difference is for the user: no error,
+// and the solution that the right hand side was made from, with the
+// accuracy that the difference of the columns leaves.
+TEST(MatrixSolveTest, NearlySingularMatrixIsSolved)
+{
+    for (double delta : { 1e-3, 1e-6, 1e-9 })
+    {
+        MatrixWrapper a(makeMatrix({ { 1, 1, 0 }, { 2, 2 + delta, 1 }, { 3, 3, 0 }, { 4, 4, -1 } }));
+        const std::vector<double> expected = { 0.5, -1.5, 2 };
+        std::vector<double>       x(3, -123.0);
+        EXPECT_EQ(0, a.solve(times(a, expected), &x)) << "delta " << delta;
+        for (size_t c = 0; c < x.size(); c++)
+        {
+            EXPECT_NEAR(expected[c], x[c], 1e-14/delta) << "delta " << delta << " unknown " << c;
+        }
+    }
+}
+
+// Test: A number that is not finite in the matrix or in the right hand
+// side is reported as a solution without any determined element, and the
+// solution is zero instead of not a number.
+TEST(MatrixSolveTest, NotFiniteIsReported)
+{
+    const double                           nan = std::numeric_limits<double>::quiet_NaN();
+    const double                           inf = std::numeric_limits<double>::infinity();
+    const std::vector<std::vector<double>> rows = { { 2, 1, 0 }, { 1, 3, 1 }, { 0, 1, 4 }, { 1, 0, 1 } };
+    const std::vector<double>              b    = { 1, 2, 3, 4 };
+    {
+        // The matrix and the right hand side as such are fine
+        MatrixWrapper       fine(makeMatrix(rows));
+        std::vector<double> x(3, -123.0);
+        EXPECT_EQ(0, fine.solve(b, &x));
+    }
+    for (double bad : { nan, inf, -inf })
+    {
+        {
+            auto badRows  = rows;
+            badRows[2][1] = bad;
+            MatrixWrapper       a(makeMatrix(badRows));
+            std::vector<double> x(3, -123.0);
+            EXPECT_EQ(3, a.solve(b, &x)) << "matrix with " << bad;
+            for (double xx : x)
+            {
+                EXPECT_EQ(0.0, xx) << "matrix with " << bad;
+            }
+        }
+        {
+            auto badB = b;
+            badB[3]   = bad;
+            MatrixWrapper       a(makeMatrix(rows));
+            std::vector<double> x(3, -123.0);
+            EXPECT_EQ(3, a.solve(badB, &x)) << "right hand side with " << bad;
+            for (double xx : x)
+            {
+                EXPECT_EQ(0.0, xx) << "right hand side with " << bad;
+            }
+        }
     }
 }
 

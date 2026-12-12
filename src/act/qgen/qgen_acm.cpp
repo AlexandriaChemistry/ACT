@@ -735,8 +735,55 @@ void QgenAcm::solveEEM(MsgHandler *msg_handler)
     }
     else
     {
+        if (msg_handler)
+        {
+            msg_handler->msg(ACTStatus::Warning,
+                             gmx::formatString("The electronegativity equalization matrix of %zu atoms is singular or not finite, %d of the charges are not determined.", nelem, info));
+        }
         eQGEN_ = eQgen::MATRIXSOLVER;
     }    
+}
+
+/*! \brief The number of independent rings in the graph of the bonds
+ *
+ * The number of bonds that connect two atoms that the bonds before it
+ * connect already, which is the number of bonds minus the number of
+ * atoms plus the number of fragments.
+ * \param[in] natom The number of atoms
+ * \param[in] bonds The bonds between them
+ * \return the number of independent rings
+ */
+static int independentRings(size_t natom, const std::vector<Bond> &bonds)
+{
+    std::vector<size_t> root(natom);
+    for (size_t i = 0; i < natom; i++)
+    {
+        root[i] = i;
+    }
+    const auto find = [&root](size_t i)
+    {
+        while (root[i] != i)
+        {
+            root[i] = root[root[i]];
+            i       = root[i];
+        }
+        return i;
+    };
+    int nrings = 0;
+    for (const auto &b : bonds)
+    {
+        const size_t ri = find(b.aI());
+        const size_t rj = find(b.aJ());
+        if (ri == rj)
+        {
+            nrings += 1;
+        }
+        else
+        {
+            root[ri] = rj;
+        }
+    }
+    return nrings;
 }
 
 void QgenAcm::solveSQE(MsgHandler              *msg_handler,
@@ -843,8 +890,19 @@ void QgenAcm::solveSQE(MsgHandler              *msg_handler,
         
         std::vector<double> pij(nbonds, 0.0); 
         info = lhs.solve(rhs, &pij);
-        if (info > 0)
+        // The charge that goes round a ring does not change the charges
+        // of the atoms, such that without bond hardness the equations do
+        // not determine one of the split charges for each independent
+        // ring. The solver gives the split charges of smallest norm then,
+        // and the charges of the atoms are those of all the solutions.
+        // Anything else that is not determined is an error.
+        if (info < 0 || info > independentRings(nonFixed_.size(), bonds))
         {
+            if (msg_handler)
+            {
+                msg_handler->msg(ACTStatus::Warning,
+                                 gmx::formatString("The split charge equilibration matrix of %zu bonds is singular, %d of the split charges are not determined.", nbonds, info));
+            }
             eQGEN_ = eQgen::MATRIXSOLVER;
             return;
         }
