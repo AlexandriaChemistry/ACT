@@ -33,6 +33,7 @@
 
 #include "actpre.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -241,7 +242,30 @@ protected:
                     inten_extern.push_back(convertFromGromacs(*f, uniti));
                 }
                 checker_.checkSequence(freq_extern.begin(), freq_extern.end(), "Frequencies");
-                checker_.checkSequence(inten_extern.begin(), inten_extern.end(), "Intensities");
+                {
+                    /* In single precision the derivatives of the dipole
+                     * have errors that are the same for all modes, such
+                     * that the intensities of modes that hardly change the
+                     * dipole have an error relative to the largest
+                     * intensity, up to 0.04 km/mol for 36 km/mol.
+                     */
+                    double imax = 0;
+                    for (auto in : inten_extern)
+                    {
+                        imax = std::max(imax, in);
+                    }
+                    const double absolute = std::max(5e-2, 1e-2*imax);
+                    auto ichecker = checker_.checkSequenceCompound("Intensities", inten_extern.size());
+                    if (!GMX_DOUBLE)
+                    {
+                        ichecker.setDefaultTolerance(gmx::test::FloatingPointTolerance(absolute, absolute, 5e-2, 5e-2,
+                                                                                       UINT64_MAX, UINT64_MAX, false));
+                    }
+                    for (auto in : inten_extern)
+                    {
+                        ichecker.checkValue(in, nullptr);
+                    }
+                }
                 
                 double scale_factor = 1;
                 AtomizationEnergy atomenergy;

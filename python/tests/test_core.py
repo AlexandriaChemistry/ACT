@@ -747,9 +747,13 @@ class MoleculeTest(unittest.TestCase):
         self.assertEqual(len(theirs), len(modes.frequencies))
         for first, second in zip(theirs, modes.frequencies):
             self.assertAlmostEqual(first, second, delta=0.05)
+        # The intensities are in km/mol. Those of modes that hardly change
+        # the dipole are differences of numbers that are much larger.
+        self.assertEqual("km/mol", modes.intensity_unit)
         for mode, intensity in zip(data["modes"], modes.intensities):
+            self.assertEqual("km/mol", mode["intensity"]["unit"])
             self.assertAlmostEqual(mode["intensity"]["value"], intensity,
-                                   delta=1e-6 + 1e-3 * abs(intensity))
+                                   delta=1e-3 + 1e-3 * abs(intensity))
         self.assertAlmostEqual(
             data["Thermochemistry"]["Alexandria"]["T=0"]["Zero point energy"]["value"],
             modes.thermochemistry["T=0"]["Zero point energy"]["value"], delta=0.01)
