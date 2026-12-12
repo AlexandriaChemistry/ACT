@@ -37,6 +37,7 @@
 #include <cstddef>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <map>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -328,6 +329,55 @@ typesAndBondOrders(const std::vector<MolProp> &molprops)
 // SMILES string: the bond orders are inferred. Before, RDKit gave the
 // atoms implicit hydrogens, which made pyridine piperidine and the oxygen
 // of acetone a hydroxyl.
+/* Test: The multiplicity of radicals and triplets comes from the
+ * database of compounds: the hydroxyl radical, nitric oxide and the
+ * methyl radical are doublets and oxygen is a triplet. It used to be 1
+ * for all compounds, which the check of the number of electrons in
+ * ACTMol reports for the doublets. A compound without unpaired electrons
+ * is a singlet.
+ */
+TEST(ImportRadicalTest, MultiplicityFromDatabase)
+{
+    auto pd = getForceField("ACS-g1");
+    const std::vector<std::pair<std::string, int>> compounds = {
+        { "hydroxyde.sdf", 2 }, { "nitric-oxide.sdf", 2 }, { "methyl.sdf", 2 },
+        { "oxygen.sdf", 3 }, { "sulfur-monoxide.sdf", 3 }, { "water.sdf", 1 },
+        { "carbon-dioxide.sdf", 1 }
+    };
+    for (const auto &c : compounds)
+    {
+        SCOPED_TRACE(c.first);
+        MsgHandler msghandler;
+        msghandler.setPrintLevel(ACTStatus::Warning);
+        std::vector<MolProp> molprops;
+        double               qtot = 0;
+        importFile(&msghandler, pd, gmx::test::TestFileManager::getInputFilePath("molecules/" + c.first),
+                   &molprops, "minimum", JobType::OPT, false, &qtot, true);
+        EXPECT_TRUE(msghandler.ok());
+        ASSERT_EQ(1u, molprops.size());
+        ASSERT_EQ(1u, molprops[0].fragments().size());
+        const auto &fragment = molprops[0].fragments()[0];
+        // Found in the database
+        EXPECT_FALSE(fragment.iupac().empty());
+        EXPECT_EQ(0, fragment.charge());
+        EXPECT_EQ(c.second, fragment.multiplicity());
+        // The number of electrons and the multiplicity are not both even or both odd
+        int nelectron = 0;
+        for (const auto &ca : molprops[0].experimentConst()[0].calcAtomConst())
+        {
+            const std::map<std::string, int> atomicNumber = {
+                { "H", 1 }, { "C", 6 }, { "N", 7 }, { "O", 8 }, { "S", 16 }
+            };
+            auto an = atomicNumber.find(ca.getName());
+            ASSERT_TRUE(an != atomicNumber.end()) << ca.getName();
+            nelectron += an->second;
+        }
+        EXPECT_EQ(1, (nelectron + fragment.multiplicity()) % 2);
+        // For the whole compound only whether it is even or odd is kept
+        EXPECT_EQ(c.second % 2 == 0 ? 2 : 1, molprops[0].totalMultiplicity());
+    }
+}
+
 TEST(ImportPdbTest, BondOrdersOfConectWithoutThem)
 {
     auto pd = getForceField("gaff_hydrogen_types");

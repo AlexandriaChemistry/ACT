@@ -1,0 +1,24 @@
+OPT/oxygen/oxygen3-opt.log.gz
+ OpenBabel07261715163D
+Psi4 MP2/aug-cc-pvtz optimization, energy -150.16819335 Hartree
+  2  1  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    0.6235 O   0  0  0  0  0  0  0  0  0  0  0  0
+    0.0000    0.0000   -0.6235 O   0  0  0  0  0  0  0  0  0  0  0  0
+  2  1  2  0  0  0  0
+M  END
+>  <program>
+Psi4
+
+>  <basis>
+aug-cc-pvtz
+
+>  <method>
+MP2
+
+>  <energy>
+-150.16819335
+
+>  <energy_unit>
+Hartree
+
+$$$$
