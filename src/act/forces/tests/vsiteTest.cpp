@@ -774,6 +774,157 @@ static Topology allVsiteTypes()
     return top;
 }
 
+//! A vector in double precision for the test of the positions
+struct Vec3
+{
+    double x, y, z;
+    Vec3 operator+(const Vec3 &o) const { return { x + o.x, y + o.y, z + o.z }; }
+    Vec3 operator-(const Vec3 &o) const { return { x - o.x, y - o.y, z - o.z }; }
+    Vec3 operator*(double s) const { return { s*x, s*y, s*z }; }
+    double dot(const Vec3 &o) const { return x*o.x + y*o.y + z*o.z; }
+    Vec3 cross(const Vec3 &o) const { return { y*o.z - z*o.y, z*o.x - x*o.z, x*o.y - y*o.x }; }
+    double norm() const { return std::sqrt(dot(*this)); }
+};
+
+/* Test: The position of each type of virtual site from its definition,
+ * with p0 to p3 the particles it is constructed from in the order of the
+ * topology:
+ * - one particle: on that particle,
+ * - two: p0 + a (p1 - p0), or at the distance a from p0 towards p1,
+ * - three: the weights a for p0 and b for p2 and the rest for p1, also
+ *   with a for both; at the distance b from p1 in the direction of
+ *   (p0 - p1) + a (p2 - p1); at the distance d from p0 at the angle theta
+ *   with the bond to p1 in the plane of the three, at the side to which p2
+ *   is from p1; and out of the plane, p1 + a (p0 - p1) + b (p2 - p1)
+ *   + sign c (p0 - p1) x (p2 - p1), also with a for both,
+ * - four: the weights a, b and c for p0, p2 and p3 and the rest for p1,
+ *   also with b for both p2 and p3, and with a for p1, p2 and p3 and the
+ *   rest for p0.
+ */
+TEST(VsiteHandlerArrays, PositionsFromDefinitions)
+{
+    const auto             top   = allVsiteTypes();
+    const size_t           natom = 5;
+    std::vector<gmx::RVec> x(top.atoms().size(), { 0, 0, 0 });
+    // Five atoms without any symmetry
+    const std::vector<gmx::RVec> xatom = {
+        { 0.01, 0.02, -0.03 }, { 0.12, -0.03, 0.04 }, { 0.07, 0.13, 0.02 },
+        { -0.05, 0.08, 0.11 }, { 0.03, -0.09, 0.12 }
+    };
+    for (size_t i = 0; i < natom; i++)
+    {
+        x[i] = xatom[i];
+    }
+    const VsiteHandler vsiteHandler;
+    vsiteHandler.constructPositions(&top, &x);
+    const auto P = [&x](int i) { return Vec3{ x[i][XX], x[i][YY], x[i][ZZ] }; };
+    const double toler = gmx::test::precisionTolerance(1e-14, 2e-7);
+    size_t       ntype = 0;
+    for (const auto &entry : top.entries())
+    {
+        if (!isVsite(entry.first))
+        {
+            continue;
+        }
+        SCOPED_TRACE(interactionTypeToString(entry.first));
+        ASSERT_EQ(1u, entry.second.size());
+        const auto &vs   = entry.second[0];
+        const auto &ia   = vs->atomIndices();
+        const auto &par  = vs->params();
+        const Vec3  site = P(ia.back());
+        Vec3        expected = { 0, 0, 0 };
+        switch (entry.first)
+        {
+        case InteractionType::VSITE1:
+            expected = P(ia[0]);
+            break;
+        case InteractionType::VSITE2:
+            expected = P(ia[0]) + (P(ia[1]) - P(ia[0]))*par[0];
+            break;
+        case InteractionType::VSITE2FD:
+            {
+                const Vec3 bond = P(ia[1]) - P(ia[0]);
+                expected = P(ia[0]) + bond*(par[0]/bond.norm());
+                EXPECT_NEAR(par[0], (site - P(ia[0])).norm(), toler);
+            }
+            break;
+        case InteractionType::VSITE3:
+            expected = P(ia[1])*(1 - par[0] - par[1]) + P(ia[0])*par[0] + P(ia[2])*par[1];
+            break;
+        case InteractionType::VSITE3S:
+            expected = P(ia[1])*(1 - 2*par[0]) + (P(ia[0]) + P(ia[2]))*par[0];
+            break;
+        case InteractionType::VSITE3FD:
+            {
+                const Vec3 dir = (P(ia[0]) - P(ia[1])) + (P(ia[2]) - P(ia[1]))*par[0];
+                expected = P(ia[1]) + dir*(par[1]/dir.norm());
+                EXPECT_NEAR(par[1], (site - P(ia[1])).norm(), toler);
+                // In the plane of the three particles
+                const Vec3 normal = (P(ia[0]) - P(ia[1])).cross(P(ia[2]) - P(ia[1]));
+                EXPECT_NEAR(0, (site - P(ia[1])).dot(normal)/normal.norm(), toler);
+            }
+            break;
+        case InteractionType::VSITE3FAD:
+            {
+                const Vec3   bond  = P(ia[1]) - P(ia[0]);
+                const Vec3   u     = bond*(1/bond.norm());
+                const Vec3   jk    = P(ia[2]) - P(ia[1]);
+                const Vec3   perp  = jk - u*jk.dot(u);
+                const Vec3   w     = perp*(1/perp.norm());
+                const double theta = par[0], d = par[1];
+                expected = P(ia[0]) + u*(d*std::cos(theta)) + w*(d*std::sin(theta));
+                EXPECT_NEAR(d, (site - P(ia[0])).norm(), toler);
+                EXPECT_NEAR(std::cos(theta), (site - P(ia[0])).dot(u)/d, 1e-5);
+            }
+            break;
+        case InteractionType::VSITE3OUT:
+        case InteractionType::VSITE3OUTS:
+            {
+                const int    sign   = static_cast<const Vsite3OUT *>(vs->self())->sign();
+                const bool   same   = InteractionType::VSITE3OUTS == entry.first;
+                const double a      = par[0], b = same ? par[0] : par[1], c = same ? par[1] : par[2];
+                const Vec3   r1     = P(ia[0]) - P(ia[1]);
+                const Vec3   r2     = P(ia[2]) - P(ia[1]);
+                const Vec3   normal = r1.cross(r2);
+                expected = P(ia[1]) + r1*a + r2*b + normal*(sign*c);
+                // The distance from the plane is c times the area spanned by the two bonds
+                EXPECT_NEAR(sign*c*normal.norm(), (site - P(ia[1])).dot(normal)/normal.norm(), toler);
+                EXPECT_EQ(same ? -1 : 1, sign);
+            }
+            break;
+        case InteractionType::VSITE4:
+            expected = P(ia[1])*(1 - par[0] - par[1] - par[2]) + P(ia[0])*par[0] + P(ia[2])*par[1] + P(ia[3])*par[2];
+            break;
+        case InteractionType::VSITE4S:
+            expected = P(ia[1])*(1 - par[0] - 2*par[1]) + P(ia[0])*par[0] + (P(ia[2]) + P(ia[3]))*par[1];
+            break;
+        case InteractionType::VSITE4S3:
+            expected = P(ia[0])*(1 - 3*par[0]) + (P(ia[1]) + P(ia[2]) + P(ia[3]))*par[0];
+            break;
+        default:
+            FAIL() << "A type of virtual site without a definition here";
+        }
+        EXPECT_NEAR(expected.x, site.x, toler);
+        EXPECT_NEAR(expected.y, site.y, toler);
+        EXPECT_NEAR(expected.z, site.z, toler);
+        // Not on the first particle, except when that is the definition
+        if (InteractionType::VSITE1 != entry.first)
+        {
+            EXPECT_GT((site - P(ia[0])).norm(), 1e-3);
+        }
+        ntype++;
+    }
+    EXPECT_EQ(12u, ntype);
+    // The atoms did not move
+    for (size_t i = 0; i < natom; i++)
+    {
+        for (int m = 0; m < DIM; m++)
+        {
+            EXPECT_EQ(xatom[i][m], x[i][m]);
+        }
+    }
+}
+
 // Test: The virtual sites of many conformations at once, in the layout of
 // ConformationArrays, are the same as one conformation at a time, for all
 // types, to rounding, such that optimizing one of the routines does not
