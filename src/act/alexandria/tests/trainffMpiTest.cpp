@@ -609,6 +609,55 @@ TEST_F(TrainFFMpiTest, HybridCurvature2D)
     trainfftest::barrier();
 }
 
+// Test: Adaptive step sizes are not implemented yet. HYBRID with
+// -adaptive_steps therefore does no curvature analysis in each generation,
+// which costs two evaluations per parameter and used to be done without any
+// use of the result, the log file says that the option is ignored, and
+// the training is the same as without the option.
+TEST_F(TrainFFMpiTest, AdaptiveStepsNoCurvatureAnalysis)
+{
+    auto options = combine(gaOptions("HYBRID", 3), mcmcOptions(2));
+    options.emplace_back("-fit", "charge eta chi zeta vs2a sigma epsilon gamma delta");
+    options.emplace_back("-fc_allelec", "1");
+    options.emplace_back("-fc_exch", "1");
+    options.emplace_back("-fc_disp", "1");
+    options.emplace_back("-fc_mu", "1");
+    options.emplace_back("-fc_quad", "1");
+    const auto plain = trainfftest::runTrainFF(&fileManager(), "plainsteps", "4S-lj14-7-pg-hvdw.xml",
+                                               "hf-hf", options);
+    EXPECT_EQ(0, plain.status);
+    options.emplace_back("-adaptive_steps", "");
+    const auto output = trainfftest::runTrainFF(&fileManager(), "adaptive", "4S-lj14-7-pg-hvdw.xml",
+                                                "hf-hf", options);
+    EXPECT_EQ(0, output.status);
+    if (gmx_node_rank() == 0)
+    {
+        bool warned = false;
+        for (const auto &line : output.log)
+        {
+            EXPECT_EQ(std::string::npos, line.find("Curvature analysis")) << line;
+            if (line.find("-adaptive_steps") != std::string::npos &&
+                line.find("option is ignored") != std::string::npos)
+            {
+                warned = true;
+            }
+        }
+        EXPECT_TRUE(warned);
+        for (const auto &line : plain.log)
+        {
+            EXPECT_EQ(std::string::npos, line.find("option is ignored")) << line;
+        }
+        // The same training with and without the option
+        ASSERT_FALSE(plain.fitness.empty());
+        ASSERT_EQ(plain.fitness.size(), output.fitness.size());
+        for (size_t i = 0; i < plain.fitness.size(); i++)
+        {
+            EXPECT_EQ(plain.fitness[i], output.fitness[i]) << "line " << i;
+        }
+    }
+    trainfftest::barrier();
+}
+
 //! \return whether each rank trains polarizable models on the GPU
 bool gpuTraining()
 {

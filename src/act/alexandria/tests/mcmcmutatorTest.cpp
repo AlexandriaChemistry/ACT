@@ -39,6 +39,7 @@
 
 #include "actpre.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <gtest/gtest.h>
@@ -350,6 +351,98 @@ TEST(ReflectIntoBoundsTest, SymmetricProposal)
         atBound += (x == lower) ? 1 : 0;
     }
     EXPECT_EQ(0, atBound);
+}
+
+// Test: Without weighting all parameters have the temperature of the
+// simulation
+TEST(TemperatureWeightsTest, NoWeighting)
+{
+    const auto weights = temperatureWeights({ 100, 1, 25 }, false);
+    ASSERT_EQ(3U, weights.size());
+    for (double w : weights)
+    {
+        EXPECT_EQ(1.0, w);
+    }
+    EXPECT_TRUE(temperatureWeights({}, false).empty());
+    EXPECT_TRUE(temperatureWeights({}, true).empty());
+}
+
+// Test: With weighting (-tweight) the temperature of a parameter goes with
+// the square root of its number of copies in the training set. The parameter
+// with most copies has the temperature of the simulation, such that a step in
+// the wrong direction is accepted less often for a parameter of which there
+// are few copies, as the help text of the option says. It used to be the
+// other way around.
+TEST(TemperatureWeightsTest, FewCopiesLowerTemperature)
+{
+    const std::vector<int>    ntrain   = { 100, 1, 25, 4, 100 };
+    const std::vector<double> expected = { 1, 0.1, 0.5, 0.2, 1 };
+    const auto                weights  = temperatureWeights(ntrain, true);
+    ASSERT_EQ(ntrain.size(), weights.size());
+    for (size_t i = 0; i < ntrain.size(); i++)
+    {
+        EXPECT_DOUBLE_EQ(expected[i], weights[i]) << "parameter " << i;
+    }
+    // The Metropolis probability of an uphill step, as in the mutator
+    const double beta = 2, deltaChi2 = 0.3;
+    const auto   probability = [&](size_t i)
+    {
+        return std::exp(-(beta/weights[i])*deltaChi2);
+    };
+    // Unchanged for the parameter with most copies
+    EXPECT_DOUBLE_EQ(std::exp(-beta*deltaChi2), probability(0));
+    for (size_t i = 0; i < ntrain.size(); i++)
+    {
+        for (size_t j = 0; j < ntrain.size(); j++)
+        {
+            if (ntrain[i] < ntrain[j])
+            {
+                EXPECT_LT(probability(i), probability(j)) << i << " " << j;
+            }
+        }
+    }
+    // Only the ratios of the numbers of copies count
+    const auto twice = temperatureWeights({ 200, 2, 50, 8, 200 }, true);
+    for (size_t i = 0; i < ntrain.size(); i++)
+    {
+        EXPECT_DOUBLE_EQ(weights[i], twice[i]);
+    }
+    // Equal numbers of copies: no weighting
+    for (double w : temperatureWeights({ 7, 7, 7 }, true))
+    {
+        EXPECT_EQ(1.0, w);
+    }
+}
+
+// Test: The weights of the parameters of a training are those of their
+// numbers of copies, also when they are computed again, which used to
+// append them to the old ones.
+TEST(TemperatureWeightsTest, StaticIndividualInfo)
+{
+    const GaTestHelper gth(1, { "kb" }, { eRMS::EPOT });
+    auto              *sii = gth.sii;
+    ASSERT_GT(sii->nParam(), 1U);
+    for (int round = 0; round < 2; round++)
+    {
+        sii->computeWeightedTemperature(true);
+        const auto &weights = sii->weightedTemperature();
+        ASSERT_EQ(sii->nParam(), weights.size());
+        const auto expected = temperatureWeights(sii->nTrain(), true);
+        double     wmax     = 0;
+        for (size_t i = 0; i < weights.size(); i++)
+        {
+            EXPECT_EQ(expected[i], weights[i]);
+            EXPECT_GT(weights[i], 0);
+            wmax = std::max(wmax, weights[i]);
+        }
+        EXPECT_EQ(1.0, wmax);
+    }
+    sii->computeWeightedTemperature(false);
+    ASSERT_EQ(sii->nParam(), sii->weightedTemperature().size());
+    for (double w : sii->weightedTemperature())
+    {
+        EXPECT_EQ(1.0, w);
+    }
 }
 
 } // namespace alexandria

@@ -227,7 +227,9 @@ that number of generations. The test for a minimum is two-dimensional with
 done in each generation, so the two-dimensional test costs :math:`2N^2` evaluations
 of :math:`\chi^2` per generation. With *-v 3* the log file reports for each
 generation how many parameters, and in 2D pairs, are converged. Adaptive step sizes
-(*-adaptive_steps*) use the force constants of the one-dimensional analysis.
+(*-adaptive_steps*), meant to use the force constants of the one-dimensional
+analysis, are not implemented yet: the option has no effect and no analysis is done
+for it.
 
 =============
 Output Format
@@ -321,8 +323,8 @@ The fields are:
 * **flat** - whether :math:`\chi^2` is the same at all points, and
   **n_parameters_flat** the number of flat parameters.
 * **converged** - whether the parameter is converged, see above.
-* **force_constant** - the dimensionless force constant :math:`a/p^2`, used for
-  adaptive step sizes.
+* **force_constant** - the dimensionless force constant :math:`a/p^2`, meant for
+  adaptive step sizes (not implemented yet).
 
 In 2D the file has these as well:
 
