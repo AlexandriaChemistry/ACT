@@ -1104,7 +1104,7 @@ TEST_F(TrainFFTest, TemperatureWeightOption)
             options.emplace_back(tweight, "");
         }
         const auto label  = "tweight" + std::to_string(run++);
-        auto       output = trainfftest::runTrainFF(&fileManager(), label, "lj-pc.xml", "booze-inter", options);
+        const auto output = trainfftest::runTrainFF(&fileManager(), label, "lj-pc.xml", "booze-inter", options);
         ASSERT_EQ(0, output.status);
         EXPECT_GT(output.finalChi2, 0);
         // The table of the parameters in the log file ends with the weight

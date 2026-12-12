@@ -32,6 +32,7 @@
  */
 
 #include "actpre.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <gtest/gtest.h>

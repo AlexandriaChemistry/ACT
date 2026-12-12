@@ -313,7 +313,7 @@ TEST_F(TrainFFMpiTest, GAOptions)
     base.emplace_back("-fc_exch", "1");
     base.emplace_back("-fc_disp", "1");
     // Replace the value of an option, or add the option
-    auto with = [](Options options, const Options &changes)
+    const auto with = [](Options options, const Options &changes)
     {
         for (const auto &c : changes)
         {
@@ -355,7 +355,7 @@ TEST_F(TrainFFMpiTest, GAOptions)
     if (gmx_node_rank() == 0)
     {
         // The fitness of all individuals of a line of the fitness file
-        auto values = [](const std::string &line)
+        const auto values = [](const std::string &line)
         {
             std::istringstream  iss(line);
             std::vector<double> f;
@@ -382,7 +382,7 @@ TEST_F(TrainFFMpiTest, GAOptions)
             EXPECT_LE(out.finalChi2, initialBest*(1 + 1e-6) + 1e-6);
             EXPECT_NE(std::string::npos, out.forceField.find("</alexandria_chemistry>"));
         }
-        auto same = [&output](const std::string &a, const std::string &b)
+        const auto same = [&output](const std::string &a, const std::string &b)
         {
             return output[a].fitness == output[b].fitness;
         };

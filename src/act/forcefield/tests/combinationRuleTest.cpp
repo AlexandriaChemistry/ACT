@@ -759,7 +759,7 @@ TEST(CombinationRuleFormulaTest, WaldmanHagler)
  */
 TEST(CombinationRuleFormulaTest, Hogervorst)
 {
-    auto c6 = [](double e, double g, double s) { return e*g*std::pow(s, 6)/(g - 6); };
+    const auto c6 = [](double e, double g, double s) { return e*g*std::pow(s, 6)/(g - 6); };
     for (const auto &p : c_vdwPairs)
     {
         SCOPED_TRACE(gmx::formatString("sigma %g %g epsilon %g %g gamma %g %g", p.s1, p.s2, p.e1, p.e2, p.g1, p.g2));

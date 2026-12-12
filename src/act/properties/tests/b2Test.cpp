@@ -703,7 +703,7 @@ TEST_F(SecondVirialFlexibleTest, HeteroDimerSwapped)
         ASSERT_TRUE(result["methanol-water"].contains(T) && result["water-methanol"].contains(T));
         const auto &mw = result["methanol-water"][T];
         const auto &wm = result["water-methanol"][T];
-        auto value = [](const nlohmann::json &js, const char *key) { return jsonNumber(js[key]); };
+        const auto value = [](const nlohmann::json &js, const char *key) { return jsonNumber(js[key]); };
         // In cm^3/mol, the classical part is of the order of one with this force field
         const double toler = gmx::test::precisionTolerance(1e-4, 1e-3);
         for (const char *key : { "B2(Classical)", "B2(Force)", "B2(Total)" })

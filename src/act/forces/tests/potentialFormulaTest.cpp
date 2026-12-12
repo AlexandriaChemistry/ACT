@@ -589,7 +589,7 @@ TEST(PotentialFormulaTest, ProperDihedral)
     const std::vector<double> three  = { 2*k, 0, k, k };
     const std::vector<double> phase  = { k, k, 2*k, 0 };
     size_t                    index  = 0;
-    auto numbers = [&](const std::vector<double> &expected)
+    const auto numbers = [&](const std::vector<double> &expected)
     {
         return [&expected, &index](double) { return expected[(index++) % expected.size()]; };
     };

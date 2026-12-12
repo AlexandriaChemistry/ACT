@@ -407,7 +407,7 @@ TEST_F(MetropolisTest, SamplesBoltzmannDistribution)
     ASSERT_GT(pMin, lower + 5*step);
     ASSERT_LT(pMin, upper - 5*step);
     // Mean, standard deviation and the weight within one standard deviation
-    auto moments = [&](double temperature, double *mean, double *sigma, double *within)
+    const auto moments = [&](double temperature, double *mean, double *sigma, double *within)
     {
         double w0 = 0, w1 = 0, w2 = 0;
         for (int i = 0; i <= ngrid; i++)
@@ -470,7 +470,7 @@ TEST_F(MetropolisTest, SamplesBoltzmannDistribution)
         }
     }
     // Average and standard error of the block averages
-    auto blockAverage = [](const std::vector<double> &x, double *error)
+    const auto blockAverage = [](const std::vector<double> &x, double *error)
     {
         double sum = 0, sum2 = 0;
         for (auto v : x)

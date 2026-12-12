@@ -541,7 +541,7 @@ TEST(EemEquationsTest, DiatomicClosedForm)
     const auto  entype = InteractionType::ELECTRONEGATIVITYEQUALIZATION;
     const auto &eem    = pd->findForcesConst(entype);
     const double toler = 1e-10;
-    std::vector<double> neutral;
+    const std::vector<double> neutral;
     for (int qtotal : { 0, 1, -1 })
     {
         std::vector<ActAtom>   atoms;
@@ -598,7 +598,7 @@ void withoutBondCorrections(const std::string   &model,
     ASSERT_EQ(ChargeGenerationAlgorithm::SQE, pd.chargeGenerationAlgorithm());
     ASSERT_TRUE(pd.interactionPresent(InteractionType::BONDCORRECTIONS));
     ASSERT_FALSE(pd.polarizable());
-    auto charges = [&](std::vector<double> *q)
+    const auto charges = [&](std::vector<double> *q)
     {
         std::vector<ActAtom>   atoms;
         std::vector<gmx::RVec> x;

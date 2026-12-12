@@ -368,7 +368,7 @@ TEST(ImportRadicalTest, MultiplicityFromDatabase)
             const std::map<std::string, int> atomicNumber = {
                 { "H", 1 }, { "C", 6 }, { "N", 7 }, { "O", 8 }, { "S", 16 }
             };
-            auto an = atomicNumber.find(ca.getName());
+            const auto an = atomicNumber.find(ca.getName());
             ASSERT_TRUE(an != atomicNumber.end()) << ca.getName();
             nelectron += an->second;
         }
