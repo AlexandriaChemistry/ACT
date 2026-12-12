@@ -55,10 +55,16 @@
 
 /*! \brief Linear regression with many columns
  *
+ * The least squares solution, and for a matrix without full rank the one
+ * with the smallest norm. A QR decomposition with column pivoting alone
+ * will not do for such a matrix: its solver divides by the pivots that
+ * are zero but for the rounding, which gives elements of the order of
+ * 1e15 that are no least squares solution, or not a number at all for a
+ * matrix of zeroes.
  * \param[in]  rhs  The right hand side of the equation
  * \param[in]  a    The matrix
  * \param[out] x    The solution of the problem
- * \return 0 if all is fine, the problematic row number otherwise
+ * \return 0
  */
 static int multi_regression1(const std::vector<double>  *rhs,
                              double                    **a, 
@@ -78,7 +84,7 @@ static int multi_regression1(const std::vector<double>  *rhs,
         }
     }
     
-    const Eigen::ColPivHouseholderQR<Eigen::MatrixXd> dec(Aeigen);
+    const Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> dec(Aeigen);
     Eigen::VectorXd Xeigen = dec.solve(Beigen);
     for(int i = 0; i < ncol; i++)
     {
