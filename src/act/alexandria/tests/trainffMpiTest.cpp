@@ -40,6 +40,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -289,6 +290,135 @@ TEST_F(TrainFFMpiTest, GAInterBooze)
     options.emplace_back("-fc_disp", "1");
     // The initial population and one line per generation
     runAndCheck("lj-pc.xml", "booze-inter", options, 6);
+}
+
+/* Test: The options of the genetic algorithm that no other test switches
+ * on change the evolution, or do not where they should not. All runs start
+ * from the same population. The algorithm for the selection probabilities
+ * (-prob_computer) matters, and RANK is the default. More mutations
+ * (-pr_mut), larger ones (-percent) and more crossovers (-pr_cross) give
+ * other individuals; without crossovers, mutations and catastrophes all
+ * individuals are copies of those of the first population. Randomizing
+ * individuals when the volume of the population is small (-vfp_vol_frac_limit
+ * and -vfp_pop_frac) changes the evolution, and the logarithm of the volume
+ * (-log_volume) gives the same decisions. The lowest chi squared never is
+ * above that of the first population.
+ */
+TEST_F(TrainFFMpiTest, GAOptions)
+{
+    const int nGenerations = 6;
+    auto      base         = gaOptions("GA", nGenerations);
+    base.emplace_back("-fit", "sigma epsilon");
+    base.emplace_back("-fc_allelec", "1");
+    base.emplace_back("-fc_exch", "1");
+    base.emplace_back("-fc_disp", "1");
+    // Replace the value of an option, or add the option
+    auto with = [](Options options, const Options &changes)
+    {
+        for (const auto &c : changes)
+        {
+            bool found = false;
+            for (auto &o : options)
+            {
+                if (o.first == c.first)
+                {
+                    o.second = c.second;
+                    found    = true;
+                }
+            }
+            if (!found)
+            {
+                options.push_back(c);
+            }
+        }
+        return options;
+    };
+    const std::vector<std::pair<std::string, Options>> variants = {
+        { "base", {} },
+        { "rank", { { "-prob_computer", "RANK" } } },
+        { "fitness", { { "-prob_computer", "FITNESS" } } },
+        { "boltzmann", { { "-prob_computer", "BOLTZMANN" } } },
+        { "mut", { { "-pr_mut", "0.9" } } },
+        { "mutpercent", { { "-pr_mut", "0.9" }, { "-percent", "0.5" } } },
+        { "cross", { { "-pr_cross", "0.95" } } },
+        { "copies", { { "-pr_cross", "0" }, { "-pr_mut", "0" }, { "-cp_gen_interval", "-1" } } },
+        { "vfp", { { "-vfp_vol_frac_limit", "1" }, { "-vfp_pop_frac", "0.5" } } },
+        { "vfplog", { { "-vfp_vol_frac_limit", "1" }, { "-vfp_pop_frac", "0.5" }, { "-log_volume", "" } } }
+    };
+    std::map<std::string, TrainOutput> output;
+    for (const auto &v : variants)
+    {
+        output[v.first] = trainfftest::runTrainFF(&fileManager(), "gaopt-" + v.first, "lj-pc.xml", "booze-inter",
+                                                  with(base, v.second));
+        EXPECT_EQ(0, output[v.first].status) << v.first;
+    }
+    if (gmx_node_rank() == 0)
+    {
+        // The fitness of all individuals of a line of the fitness file
+        auto values = [](const std::string &line)
+        {
+            std::istringstream  iss(line);
+            std::vector<double> f;
+            for (double x; iss >> x; )
+            {
+                f.push_back(x);
+            }
+            return f;
+        };
+        const auto &first = output["base"].fitness;
+        ASSERT_EQ(static_cast<size_t>(nGenerations + 1), first.size());
+        const auto initial     = values(first[0]);
+        ASSERT_EQ(static_cast<size_t>(popSize), initial.size());
+        const double initialBest = *std::min_element(initial.begin(), initial.end());
+        for (const auto &v : variants)
+        {
+            SCOPED_TRACE(v.first);
+            const auto &out = output[v.first];
+            ASSERT_EQ(first.size(), out.fitness.size());
+            // The same first population
+            EXPECT_EQ(first[0], out.fitness[0]);
+            EXPECT_GT(out.finalChi2, 0);
+            // The fitness file has six decimals
+            EXPECT_LE(out.finalChi2, initialBest*(1 + 1e-6) + 1e-6);
+            EXPECT_NE(std::string::npos, out.forceField.find("</alexandria_chemistry>"));
+        }
+        auto same = [&output](const std::string &a, const std::string &b)
+        {
+            return output[a].fitness == output[b].fitness;
+        };
+        EXPECT_TRUE(same("base", "rank"));
+        EXPECT_FALSE(same("base", "fitness"));
+        EXPECT_FALSE(same("base", "boltzmann"));
+        EXPECT_FALSE(same("fitness", "boltzmann"));
+        EXPECT_FALSE(same("base", "mut"));
+        EXPECT_FALSE(same("mut", "mutpercent"));
+        EXPECT_FALSE(same("base", "cross"));
+        EXPECT_FALSE(same("base", "copies"));
+        EXPECT_FALSE(same("base", "vfp"));
+        EXPECT_TRUE(same("vfp", "vfplog"));
+        // Without crossovers, mutations and catastrophes there are no new individuals
+        for (const auto &line : output["copies"].fitness)
+        {
+            for (double f : values(line))
+            {
+                EXPECT_TRUE(std::find(initial.begin(), initial.end(), f) != initial.end()) << line;
+            }
+        }
+        // With them there are
+        size_t nnew = 0;
+        for (const auto &line : first)
+        {
+            for (double f : values(line))
+            {
+                if (std::find(initial.begin(), initial.end(), f) == initial.end())
+                {
+                    nnew += 1;
+                }
+            }
+        }
+        EXPECT_GT(nnew, 0u);
+    }
+    trainfftest::barrier();
 }
 
 // Test: GA training continued from the gene pool of a previous run starts
