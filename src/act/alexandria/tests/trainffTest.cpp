@@ -1146,6 +1146,96 @@ TEST_F(TrainFFTest, TemperatureWeightOption)
     EXPECT_NE(chains[0], chains[2]);
 }
 
+//! \return the lines of the log file with the components of chi squared of the initial parameters
+std::vector<std::string> initialComponents(const std::vector<std::string> &log)
+{
+    std::vector<std::string> lines;
+    bool                     reading = false;
+    for (const auto &line : log)
+    {
+        if (line.find("initial parameter vector chi2 components") != std::string::npos)
+        {
+            reading = true;
+        }
+        else if (reading)
+        {
+            if (line.find("weighted:") != std::string::npos)
+            {
+                lines.push_back(line);
+            }
+            else if (!line.empty() && line.find("Components of") == std::string::npos &&
+                     line.find("A change of") == std::string::npos)
+            {
+                // The first line that is no part of the tables
+                break;
+            }
+        }
+    }
+    return lines;
+}
+
+// Test: The order of the compounds in the selection file does not matter.
+// With the lines in reverse order the components of chi squared of the
+// initial parameters, for the training and the test set, are the same in
+// the log file, and so are the Monte Carlo chain with the same random
+// numbers and its result: the sums over the compounds differ in their
+// rounding only.
+TEST_F(TrainFFTest, SelectionOrder)
+{
+    struct Case
+    {
+        //! The force field
+        std::string forceField;
+        //! The molprop and selection file
+        std::string molName;
+        //! The options
+        Options     options;
+    };
+    const std::vector<Case> cases = {
+        { "lj-pc.xml", "booze-inter", combine(mcmcOptions(20), interOptions()) },
+        { "halgren-PG.xml", "booze-mono", combine(mcmcOptions(3), intraOptions()) }
+    };
+    for (const auto &c : cases)
+    {
+        SCOPED_TRACE(c.molName);
+        // The selection in reverse order
+        std::vector<std::string> selection;
+        {
+            std::ifstream in(fileManager().getInputFilePath("molprop/" + c.molName + ".dat"));
+            for (std::string line; std::getline(in, line); )
+            {
+                if (!line.empty())
+                {
+                    selection.push_back(line);
+                }
+            }
+        }
+        ASSERT_GE(selection.size(), 2u);
+        std::reverse(selection.begin(), selection.end());
+        const auto reversed = fileManager().getTemporaryFilePath(c.molName + "-reversed.dat");
+        {
+            std::ofstream out(reversed);
+            for (const auto &line : selection)
+            {
+                out << line << "\n";
+            }
+        }
+        const auto first  = trainfftest::runTrainFF(&fileManager(), c.molName + "-order", c.forceField, c.molName, c.options);
+        const auto second = trainfftest::runTrainFF(&fileManager(), c.molName + "-reversed", c.forceField, c.molName, c.options,
+                                                    "", reversed);
+        ASSERT_EQ(0, first.status);
+        ASSERT_EQ(0, second.status);
+        EXPECT_GT(first.initialChi2, 0);
+        EXPECT_EQ(first.initialChi2, second.initialChi2);
+        const auto components = initialComponents(first.log);
+        // At least a component and the total for the training and the test set
+        EXPECT_GE(components.size(), 4u);
+        EXPECT_EQ(components, initialComponents(second.log));
+        EXPECT_GT(first.finalChi2, 0);
+        EXPECT_NEAR(first.finalChi2, second.finalChi2, 1e-9*first.finalChi2);
+    }
+}
+
 //! \return the number of points and the legends of the sets in an xvg file
 static std::pair<int, std::vector<std::string>> xvgSets(const std::string &fileName)
 {
