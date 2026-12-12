@@ -56,6 +56,7 @@ act_add_gpu_unit_test(
     optionsJsonTest.cpp
     parameterUpdateTest.cpp
     pdbwriterTest.cpp
+    percentmutatorTest.cpp
     queuebalanceTest.cpp
     mcmcmutatorTest.cpp
     trainRedundancyTest.cpp
