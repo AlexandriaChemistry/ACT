@@ -59,6 +59,7 @@
 #include "act/forces/conformationdata.h"
 #include "act/forces/forces_gpu.h"
 #include "act/gpu/gpu.h"
+#include "act/import/import.h"
 #include "act/molprop/experiment.h"
 #include "act/molprop/molprop.h"
 #include "act/molprop/molprop_xml.h"
@@ -1391,8 +1392,28 @@ protected:
     {
         std::vector<alexandria::MolProp> mps;
         MolPropRead(msghandler, mpFile.empty() ? monomerFile().c_str() : mpFile.c_str(), &mps);
+        return prepareMolProps(msghandler, pd, forceComputer, &mps, molecules, modify);
+    }
+
+    /*! \brief Generate topologies and charges like MolGen does
+     * \param[in] msghandler    For messages
+     * \param[in] pd            The force field
+     * \param[in] forceComputer The force computer
+     * \param[in] mps           The compounds
+     * \param[in] molecules     The molecules to use, all if empty
+     * \param[in] modify        If not empty, changes the data of each molecule
+     *                          before its topology is made
+     * \return The molecules
+     */
+    std::vector<ACTMol> prepareMolProps(MsgHandler                           *msghandler,
+                                        ForceField                           *pd,
+                                        const ForceComputer                  *forceComputer,
+                                        std::vector<MolProp>                 *mps,
+                                        const std::set<std::string>          &molecules = {},
+                                        const std::function<void(MolProp *)> &modify    = nullptr)
+    {
         std::vector<ACTMol> mols;
-        for(auto &mp : mps)
+        for(auto &mp : *mps)
         {
             if (!molecules.empty() && molecules.count(mp.getMolname()) == 0)
             {
@@ -2529,8 +2550,11 @@ static void replaceVsites(ForceField                                        *pd,
 // particles after relaxing the shells, with those on the virtual sites
 // spread over their parents, as the processor leaves them in the
 // conformations, within single precision. For monomers and dimers, with
-// bonded interactions and with all kinds of virtual sites of up to three
-// atoms; no molecule of the polarizable force fields here has one of four.
+// bonded interactions and with all kinds of virtual sites. Those of four
+// atoms are on the nitrogen atoms of a dimer of methylamine and ammonia,
+// which is made from a structure file since no molecule file of the tests
+// has an amine: each of the three kinds once, with the other molecule
+// nearby such that there is a force on each site.
 TEST_F(PropertyDevComputerTest, ResidentForcesAsProcessorGpu)
 {
     if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
@@ -2549,6 +2573,8 @@ TEST_F(PropertyDevComputerTest, ResidentForcesAsProcessorGpu)
         std::set<InteractionType>       vsites;
         //! If not empty, changes the force field
         std::function<void(ForceField *)> modify;
+        //! If not empty, a structure file to make the molecule from, instead of mp
+        std::string                     structure;
     };
     const std::vector<ForceCase> cases = {
         // Morse bonds, angles and dihedrals of alcohol monomers
@@ -2571,7 +2597,12 @@ TEST_F(PropertyDevComputerTest, ResidentForcesAsProcessorGpu)
           [](ForceField *pd) { replaceVsites(pd, InteractionType::VSITE2, InteractionType::VSITE2FD,
                                              Potential::VSITE2FD, { { "", 0.02 } }); } },
         // Sites in and out of the plane of the atoms of water
-        { "ACS-pg-vs3", "water-butanol", true, { InteractionType::VSITE3, InteractionType::VSITE3OUT }, nullptr }
+        { "ACS-pg-vs3", "water-butanol", true, { InteractionType::VSITE3, InteractionType::VSITE3OUT }, nullptr },
+        // Sites on four atoms: the amine of methylamine has the general
+        // and the symmetric one, ammonia the one with three equal atoms
+        { "ACS-pg-vs3", "", true,
+          { InteractionType::VSITE4, InteractionType::VSITE4S, InteractionType::VSITE4S3 }, nullptr,
+          "methylamine-ammonia.sdf" }
     };
     auto        &timings = Timings::instance();
     const size_t forceT  = timings.index("GPU resident forces");
@@ -2582,7 +2613,8 @@ TEST_F(PropertyDevComputerTest, ResidentForcesAsProcessorGpu)
         {
             kinds += " " + interactionTypeToString(itype);
         }
-        SCOPED_TRACE(gmx::formatString("%s %s%s", fcase.ff.c_str(), fcase.mp.c_str(), kinds.c_str()));
+        SCOPED_TRACE(gmx::formatString("%s %s%s%s", fcase.ff.c_str(), fcase.mp.c_str(),
+                                       fcase.structure.c_str(), kinds.c_str()));
         ForceField pd;
         readForceField(fileManager().getInputFilePath("forcefields/" + fcase.ff + ".xml"), &pd,
                        nullptr, fcase.convertVsite1);
@@ -2599,11 +2631,41 @@ TEST_F(PropertyDevComputerTest, ResidentForcesAsProcessorGpu)
         resident.setGpuResident(true);
         resident.setGpuForces(true);
         EXPECT_TRUE(resident.gpuForces());
-        MsgHandler msghandler;
-        const auto mpFile  = fileManager().getInputFilePath("molprop/" + fcase.mp + ".xml");
-        auto       molsCpu = prepareMolecules(&msghandler, &pd, &processor, {}, mpFile);
-        auto       molsGpu = prepareMolecules(&msghandler, &pd, &resident, {}, mpFile);
+        MsgHandler          msghandler;
+        std::vector<ACTMol> molsCpu, molsGpu;
+        if (fcase.structure.empty())
+        {
+            const auto mpFile = fileManager().getInputFilePath("molprop/" + fcase.mp + ".xml");
+            molsCpu = prepareMolecules(&msghandler, &pd, &processor, {}, mpFile);
+            molsGpu = prepareMolecules(&msghandler, &pd, &resident, {}, mpFile);
+        }
+        else
+        {
+            // A structure is a conformation of a dimer if it has an
+            // interaction energy, the value does not matter here
+            const auto addEnergy = [](MolProp *mp)
+            {
+                const auto mpo = MolPropObservable::INTERACTIONENERGY;
+                (*mp->experiment())[0].addProperty(mpo, std::make_unique<MolecularEnergy>(mpo, "electronic", "kJ/mol", 0,
+                                                                                         ePhase::GAS, -10.0, 0.0));
+            };
+            const std::vector<std::pair<const ForceComputer *, std::vector<ACTMol> *>> both = {
+                { &processor, &molsCpu }, { &resident, &molsGpu }
+            };
+            for (const auto &b : both)
+            {
+                std::vector<MolProp> mps;
+                double               qtot = 0;
+                importFile(&msghandler, &pd, fileManager().getInputFilePath("molecules/" + fcase.structure),
+                           &mps, "minimum", JobType::OPT, false, &qtot, true);
+                ASSERT_TRUE(msghandler.ok());
+                ASSERT_EQ(1u, mps.size());
+                mps[0].SetMolname(fcase.structure);
+                *b.second = prepareMolProps(&msghandler, &pd, b.first, &mps, {}, addEnergy);
+            }
+        }
         ASSERT_EQ(molsCpu.size(), molsGpu.size());
+        ASSERT_FALSE(molsCpu.empty());
         ASSERT_TRUE(resident.prepareGpuResident(&pd, pointers(&molsGpu)))
             << "The GPU cannot compute these molecules: " << resident.gpuResidentWhyNot();
         processor.computeRelaxedEnergies(&msghandler, &pd, pointers(&molsCpu), true, false, true);
