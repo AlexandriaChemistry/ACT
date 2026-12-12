@@ -33,6 +33,8 @@
  */
  
  
+#include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <utility>
@@ -53,7 +55,8 @@ class RegressionTest : public gmx::test::CommandLineTestBase
         //! Init set tolecrance
         RegressionTest () : checker_(this->rootChecker())
         {
-            const auto tolerance = gmx::test::relativeToleranceAsFloatingPoint(1.0, GMX_DOUBLE ? 1e-10 : 5e-2);
+            // The solver computes in double precision in all builds
+            const auto tolerance = gmx::test::relativeToleranceAsFloatingPoint(1.0, 1e-10);
             checker_.setDefaultTolerance(tolerance);
         }
 
@@ -218,10 +221,255 @@ TEST_F (RegressionTest, Fail_A_x_is_B)
         }
     }
     const std::vector<double> b({ 1, -1, 1 });
-    // Answer should be ( 1, 2 )
+    // A singular matrix does not make the solver fail: it returns zero
+    // and the least squares solution with the smallest norm, see
+    // SingularMatrixGivesLeastSquares
     EXPECT_FALSE(testRegression(a, b));
 #undef NCOL
 #undef NROW
+}
+
+/*! \brief Make a matrix
+ * \param[in] rows The rows of the matrix
+ * \return the matrix
+ */
+static MatrixWrapper makeMatrix(const std::vector<std::vector<double>> &rows)
+{
+    MatrixWrapper m(rows[0].size(), rows.size());
+    for (size_t r = 0; r < rows.size(); r++)
+    {
+        for (size_t c = 0; c < rows[r].size(); c++)
+        {
+            m.set(c, r, rows[r][c]);
+        }
+    }
+    return m;
+}
+
+//! \return the matrix times a vector
+static std::vector<double> times(const MatrixWrapper &m, const std::vector<double> &x)
+{
+    std::vector<double> y(m.nRow(), 0.0);
+    for (int r = 0; r < m.nRow(); r++)
+    {
+        for (int c = 0; c < m.nColumn(); c++)
+        {
+            y[r] += m.get(c, r)*x[c];
+        }
+    }
+    return y;
+}
+
+/*! \brief The gradient of the sum of squares of A x - b
+ * \return the transpose of the matrix times the residual, zero for a
+ *         least squares solution
+ */
+static std::vector<double> normalEquations(const MatrixWrapper       &m,
+                                           const std::vector<double> &x,
+                                           const std::vector<double> &b)
+{
+    const auto          ax = times(m, x);
+    std::vector<double> g(m.nColumn(), 0.0);
+    for (int c = 0; c < m.nColumn(); c++)
+    {
+        for (int r = 0; r < m.nRow(); r++)
+        {
+            g[c] += m.get(c, r)*(ax[r] - b[r]);
+        }
+    }
+    return g;
+}
+
+//! \return the sum of squares of A x - b
+static double sumOfSquares(const MatrixWrapper       &m,
+                           const std::vector<double> &x,
+                           const std::vector<double> &b)
+{
+    const auto ax  = times(m, x);
+    double     sum = 0;
+    for (size_t r = 0; r < b.size(); r++)
+    {
+        sum += (ax[r] - b[r])*(ax[r] - b[r]);
+    }
+    return sum;
+}
+
+// Test: A square matrix without structure: the solution is the vector that
+// the right hand side was made from. The matrix is not changed, such that
+// it can be used again for another right hand side.
+TEST(MatrixSolveTest, SquareMatrix)
+{
+    const int     n = 6;
+    MatrixWrapper a(n, n);
+    for (int r = 0; r < n; r++)
+    {
+        for (int c = 0; c < n; c++)
+        {
+            // Dominant diagonal, no symmetry
+            a.set(c, r, std::sin(1.0 + 3*r + 7*c) + (r == c ? 4 : 0));
+        }
+    }
+    const MatrixWrapper before(a);
+    for (int k = 0; k < 3; k++)
+    {
+        std::vector<double> expected;
+        for (int c = 0; c < n; c++)
+        {
+            expected.push_back(std::cos(2.0*c + k) - 0.3*k);
+        }
+        std::vector<double> x(n, 0.0);
+        EXPECT_EQ(0, a.solve(times(a, expected), &x));
+        for (int c = 0; c < n; c++)
+        {
+            EXPECT_NEAR(expected[c], x[c], 1e-13) << "right hand side " << k << " element " << c;
+        }
+    }
+    for (int r = 0; r < n; r++)
+    {
+        for (int c = 0; c < n; c++)
+        {
+            EXPECT_EQ(before.get(c, r), a.get(c, r));
+        }
+    }
+}
+
+// Test: More equations than unknowns that all hold for one vector: that
+// vector is the solution.
+TEST(MatrixSolveTest, ConsistentEquations)
+{
+    const auto a = makeMatrix({ { 1, 2, 0 }, { 0, 1, -1 }, { 3, 0, 1 }, { 1, 1, 1 }, { 2, -1, 4 } });
+    const std::vector<double> expected = { 0.5, -2, 3 };
+    std::vector<double>       x(3, 0.0);
+    MatrixWrapper             work(a);
+    EXPECT_EQ(0, work.solve(times(a, expected), &x));
+    for (size_t c = 0; c < x.size(); c++)
+    {
+        EXPECT_NEAR(expected[c], x[c], 1e-13);
+    }
+}
+
+// Test: A straight line through five points that are not on a line is the
+// least squares line, y = 1.4 + 0.8 x from the sums by hand, for which the
+// transpose of the matrix times the residual is zero and any other line
+// has a larger sum of squares.
+TEST(MatrixSolveTest, LeastSquaresLine)
+{
+    const auto a = makeMatrix({ { 1, 0 }, { 1, 1 }, { 1, 2 }, { 1, 3 }, { 1, 4 } });
+    const std::vector<double> y = { 1, 3, 2, 5, 4 };
+    std::vector<double>       x(2, 0.0);
+    MatrixWrapper             work(a);
+    EXPECT_EQ(0, work.solve(y, &x));
+    EXPECT_NEAR(1.4, x[0], 1e-13);
+    EXPECT_NEAR(0.8, x[1], 1e-13);
+    for (double g : normalEquations(a, x, y))
+    {
+        EXPECT_NEAR(0.0, g, 1e-12);
+    }
+    // 2^2 + 0 + 1 + 2^2 + 1 - 0.8^2 10
+    const double best = sumOfSquares(a, x, y);
+    EXPECT_NEAR(3.6, best, 1e-12);
+    for (int c = 0; c < 2; c++)
+    {
+        for (double delta : { -0.01, 0.01 })
+        {
+            auto other = x;
+            other[c]  += delta;
+            EXPECT_GT(sumOfSquares(a, other, y), best);
+        }
+    }
+}
+
+// Test: A singular matrix gives the least squares solution with the
+// smallest norm, with a return value of zero: the solver does not report
+// that the matrix is singular. With two equal columns only the sum of the
+// two unknowns is determined, and they are equal in the solution. For a
+// right hand side that cannot be reached the residual is perpendicular to
+// the columns. A matrix of zeroes gives zeroes.
+TEST(MatrixSolveTest, SingularMatrixGivesLeastSquares)
+{
+    const auto a = makeMatrix({ { 1, 1, 0 }, { 2, 2, 1 }, { 3, 3, 0 }, { 4, 4, -1 } });
+    {
+        // Reachable: twice a column and three times the last column
+        const std::vector<double> b = { 2, 7, 6, 5 };
+        std::vector<double>       x(3, -123.0);
+        MatrixWrapper             work(a);
+        EXPECT_EQ(0, work.solve(b, &x));
+        EXPECT_NEAR(1.0, x[0], 1e-12);
+        EXPECT_NEAR(1.0, x[1], 1e-12);
+        EXPECT_NEAR(3.0, x[2], 1e-12);
+        EXPECT_NEAR(0.0, sumOfSquares(a, x, b), 1e-24);
+    }
+    {
+        // Not reachable. With s the sum of the equal unknowns the normal
+        // equations are 30 s - 2 z = 7 and -2 s + 2 z = -1.5
+        const std::vector<double> b = { 1, -1, 2, 0.5 };
+        std::vector<double>       x(3, -123.0);
+        MatrixWrapper             work(a);
+        EXPECT_EQ(0, work.solve(b, &x));
+        EXPECT_NEAR(5.5/56, x[0], 1e-12);
+        EXPECT_NEAR(5.5/56, x[1], 1e-12);
+        EXPECT_NEAR(5.5/28 - 0.75, x[2], 1e-12);
+        for (double g : normalEquations(a, x, b))
+        {
+            EXPECT_NEAR(0.0, g, 1e-12);
+        }
+        EXPECT_GT(sumOfSquares(a, x, b), 0.1);
+    }
+    {
+        // Columns that are equal but for the rounding
+        const double third = 1.0/3;
+        const auto   c     = makeMatrix({ { third, 1 - 2*third, 0.1 }, { 2*third, 2 - 4*third, 0.7 },
+                                          { 0.7, 0.1*7, 0.3 }, { 0.9, 3*0.3, -1 } });
+        const std::vector<double> b = { 1, -1, 2, 0.5 };
+        std::vector<double>       x(3, -123.0);
+        MatrixWrapper             work(c);
+        EXPECT_EQ(0, work.solve(b, &x));
+        EXPECT_NEAR(x[0], x[1], 1e-10);
+        EXPECT_LT(std::abs(x[0]), 1.0);
+        for (double g : normalEquations(c, x, b))
+        {
+            EXPECT_NEAR(0.0, g, 1e-12);
+        }
+    }
+    {
+        // Two equal equations for two unknowns: the shortest vector on
+        // the line x + 2 y = 1.5
+        MatrixWrapper       rows(makeMatrix({ { 1, 2 }, { 1, 2 } }));
+        std::vector<double> x(2, -123.0);
+        EXPECT_EQ(0, rows.solve({ 1, 2 }, &x));
+        EXPECT_NEAR(0.3, x[0], 1e-12);
+        EXPECT_NEAR(0.6, x[1], 1e-12);
+    }
+    {
+        MatrixWrapper       zero(makeMatrix({ { 0, 0 }, { 0, 0 } }));
+        std::vector<double> x(2, -123.0);
+        EXPECT_EQ(0, zero.solve({ 1, 2 }, &x));
+        EXPECT_EQ(0.0, x[0]);
+        EXPECT_EQ(0.0, x[1]);
+    }
+}
+
+// Test: The solution scales with the right hand side and the solutions of
+// two right hand sides add up
+TEST(MatrixSolveTest, Linear)
+{
+    const auto a = makeMatrix({ { 2, 1, 0 }, { 1, 3, 1 }, { 0, 1, 4 }, { 1, 0, 1 } });
+    const std::vector<double> b1 = { 1, 2, 3, 4 };
+    const std::vector<double> b2 = { -2, 0.5, 1, 7 };
+    std::vector<double>       sum;
+    for (size_t r = 0; r < b1.size(); r++)
+    {
+        sum.push_back(2*b1[r] - 3*b2[r]);
+    }
+    std::vector<double> x1(3), x2(3), xsum(3);
+    MatrixWrapper       work(a);
+    EXPECT_EQ(0, work.solve(b1, &x1));
+    EXPECT_EQ(0, work.solve(b2, &x2));
+    EXPECT_EQ(0, work.solve(sum, &xsum));
+    for (size_t c = 0; c < x1.size(); c++)
+    {
+        EXPECT_NEAR(2*x1[c] - 3*x2[c], xsum[c], 1e-13);
+    }
 }
 
 //! \return a matrix of which the elements are their column and row number
