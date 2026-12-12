@@ -20,16 +20,16 @@
   <Object Name="Intensities">
     <Object Name="Alexandria">
       <Object Name="1">
-        <String Name="unit">nm/mol</String>
-        <Real Name="value">0.012622146046339072</Real>
+        <String Name="unit">km/mol</String>
+        <Real Name="value">12.305079144999839</Real>
       </Object>
       <Object Name="2">
-        <String Name="unit">nm/mol</String>
-        <Real Name="value">0.0084723225284223155</Real>
+        <String Name="unit">km/mol</String>
+        <Real Name="value">8.2594987311558761</Real>
       </Object>
       <Object Name="3">
-        <String Name="unit">nm/mol</String>
-        <Real Name="value">0.013871529263904706</Real>
+        <String Name="unit">km/mol</String>
+        <Real Name="value">13.523077995444028</Real>
       </Object>
     </Object>
   </Object>

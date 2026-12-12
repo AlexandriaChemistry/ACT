@@ -48,10 +48,10 @@
   </Sequence>
   <Sequence Name="Intensities">
     <Int Name="Length">4</Int>
-    <Real>5.5526623195574745e-05</Real>
-    <Real>5.5526623187289285e-05</Real>
+    <Real>0.054496244569582422</Real>
+    <Real>0.054496241060734654</Real>
     <Real>9.3650251537990531e-15</Real>
-    <Real>6.3220833792511279e-05</Real>
+    <Real>0.061651519326900765</Real>
   </Sequence>
   <Real Name="Zero point energy (kJ/mol)">17.180892720180719</Real>
   <Real Name="Delta H form (kJ/mol)">517.88158752878792</Real>

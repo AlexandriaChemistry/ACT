@@ -102,7 +102,7 @@ std::map<MolPropObservable, const char *> mpo_unit_ =
 {
     { MolPropObservable::POTENTIAL,         "kJ/mol e" }, 
     { MolPropObservable::FREQUENCY,         "cm^-1" },
-    { MolPropObservable::INTENSITY,         "nm/mol" },
+    { MolPropObservable::INTENSITY,         "km/mol" },
     { MolPropObservable::DIPOLE,            "D" }, 
     { MolPropObservable::QUADRUPOLE,        "B" },
     { MolPropObservable::OCTUPOLE,          "D.Angstrom2" },
