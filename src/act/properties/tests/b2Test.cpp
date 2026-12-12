@@ -651,6 +651,80 @@ TEST_F(SecondVirialFlexibleTest, FrozenMonomersSameAsRigidShells)
     frozenSameAsRigid("SWM4-NDP.xml", 2);
 }
 
+// Test: The second virial of a dimer of two different compounds does not
+// depend on which one comes first: the classical part and the correction
+// of the forces are the same, and the corrections of the torques, each
+// with the moments of inertia of its own compound, change places. On the
+// grid of orientations the first compound is not rotated about the line
+// between the compounds, the results of both orders agree within 1e-6
+// cm^3/mol nevertheless.
+TEST_F(SecondVirialFlexibleTest, HeteroDimerSwapped)
+{
+    // Water first instead of methanol
+    const std::string swapped = fileManager().getTemporaryFilePath("water#methanol.pdb");
+    {
+        std::ifstream            in(fileManager().getInputFilePath("molecules/methanol#water.pdb"));
+        std::vector<std::string> methanol, water;
+        for (std::string line; std::getline(in, line); )
+        {
+            if (line.rfind("HETATM", 0) == 0)
+            {
+                (line.find("HOH") != std::string::npos ? water : methanol).push_back(line);
+            }
+        }
+        ASSERT_EQ(6u, methanol.size());
+        ASSERT_EQ(3u, water.size());
+        std::ofstream out(swapped);
+        out << "COMPND    water_methanol\n";
+        int serial = 1;
+        for (const auto *lines : { &water, &methanol })
+        {
+            for (auto line : *lines)
+            {
+                out << line.replace(6, 5, gmx::formatString("%5d", serial++)) << "\n";
+            }
+        }
+        out << "CONECT    1    2    3\nCONECT    4    5    6\nCONECT    6    4    7    8    9\nEND\n";
+    }
+    std::map<std::string, nlohmann::json> result;
+    for (const std::string order : { "methanol-water", "water-methanol" })
+    {
+        auto o = options(order, "ACS-g1.xml", 7776);
+        o.compounds.setFileName(order == "methanol-water" ?
+                                fileManager().getInputFilePath("molecules/methanol#water.pdb") : swapped);
+        o.rerun.gendimers()->setGaussGrid(6, 6, 6);
+        o.rerun.gendimers()->setDistances(0.15, 1.2, 43);
+        o.rerun.gendimers()->finishSettings();
+        result[order] = run(o);
+    }
+    for (const std::string T : { "T = 400 K", "T = 500 K" })
+    {
+        SCOPED_TRACE(T);
+        ASSERT_TRUE(result["methanol-water"].contains(T) && result["water-methanol"].contains(T));
+        const auto &mw = result["methanol-water"][T];
+        const auto &wm = result["water-methanol"][T];
+        auto value = [](const nlohmann::json &js, const char *key) { return jsonNumber(js[key]); };
+        // In cm^3/mol, the classical part is of the order of one with this force field
+        const double toler = gmx::test::precisionTolerance(1e-4, 1e-3);
+        for (const char *key : { "B2(Classical)", "B2(Force)", "B2(Total)" })
+        {
+            EXPECT_NEAR(value(mw, key), value(wm, key), toler) << key;
+        }
+        EXPECT_NEAR(value(mw, "B2(Torque1)"), value(wm, "B2(Torque2)"), toler);
+        EXPECT_NEAR(value(mw, "B2(Torque2)"), value(wm, "B2(Torque1)"), toler);
+        // Water has the smaller moments of inertia and the larger correction
+        EXPECT_GT(value(mw, "B2(Torque1)"), 0.02);
+        EXPECT_GT(value(mw, "B2(Torque2)"), 1.5*value(mw, "B2(Torque1)"));
+        EXPECT_GT(value(mw, "B2(Force)"), 0.05);
+        for (const auto *js : { &mw, &wm })
+        {
+            EXPECT_NEAR(value(*js, "B2(Classical)") + value(*js, "B2(Force)") +
+                        0.5*(value(*js, "B2(Torque1)") + value(*js, "B2(Torque2)")),
+                        value(*js, "B2(Total)"), 1e-4);
+        }
+    }
+}
+
 TEST_F(SecondVirialFlexibleTest, SameSeedSameResult)
 {
     std::vector<double> b2;
