@@ -112,6 +112,11 @@ static bool updateFragmentFromInchi(MsgHandler           *msg_handler,
         fptr->setCharge(amol->charge);
         fptr->setMass(amol->mass);
         fptr->setFormula(amol->formula);
+        // Radicals and triplets, the structure does not tell
+        if (amol->mult > 0)
+        {
+            fptr->setMultiplicity(amol->mult);
+        }
         // The database value may be wrong for some compounds. The thermochemistry
         // computes the symmetry number from the structure and only uses this as
         // a fallback.

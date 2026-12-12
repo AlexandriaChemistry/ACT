@@ -40,6 +40,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -291,6 +292,411 @@ TEST_F(TrainFFMpiTest, GAInterBooze)
     runAndCheck("lj-pc.xml", "booze-inter", options, 6);
 }
 
+/* Test: The options of the genetic algorithm that no other test switches
+ * on change the evolution, or do not where they should not. All runs start
+ * from the same population. The algorithm for the selection probabilities
+ * (-prob_computer) matters, and RANK is the default. More mutations
+ * (-pr_mut), larger ones (-percent) and more crossovers (-pr_cross) give
+ * other individuals; without crossovers, mutations and catastrophes all
+ * individuals are copies of those of the first population. Randomizing
+ * individuals when the volume of the population is small (-vfp_vol_frac_limit
+ * and -vfp_pop_frac) changes the evolution, and the logarithm of the volume
+ * (-log_volume) gives the same decisions. The lowest chi squared never is
+ * above that of the first population.
+ */
+TEST_F(TrainFFMpiTest, GAOptions)
+{
+    const int nGenerations = 6;
+    auto      base         = gaOptions("GA", nGenerations);
+    base.emplace_back("-fit", "sigma epsilon");
+    base.emplace_back("-fc_allelec", "1");
+    base.emplace_back("-fc_exch", "1");
+    base.emplace_back("-fc_disp", "1");
+    // Replace the value of an option, or add the option
+    const auto with = [](Options options, const Options &changes)
+    {
+        for (const auto &c : changes)
+        {
+            bool found = false;
+            for (auto &o : options)
+            {
+                if (o.first == c.first)
+                {
+                    o.second = c.second;
+                    found    = true;
+                }
+            }
+            if (!found)
+            {
+                options.push_back(c);
+            }
+        }
+        return options;
+    };
+    const std::vector<std::pair<std::string, Options>> variants = {
+        { "base", {} },
+        { "rank", { { "-prob_computer", "RANK" } } },
+        { "fitness", { { "-prob_computer", "FITNESS" } } },
+        { "boltzmann", { { "-prob_computer", "BOLTZMANN" } } },
+        { "mut", { { "-pr_mut", "0.9" } } },
+        { "mutpercent", { { "-pr_mut", "0.9" }, { "-percent", "0.5" } } },
+        { "cross", { { "-pr_cross", "0.95" } } },
+        { "copies", { { "-pr_cross", "0" }, { "-pr_mut", "0" }, { "-cp_gen_interval", "-1" } } },
+        { "vfp", { { "-vfp_vol_frac_limit", "1" }, { "-vfp_pop_frac", "0.5" } } },
+        { "vfplog", { { "-vfp_vol_frac_limit", "1" }, { "-vfp_pop_frac", "0.5" }, { "-log_volume", "" } } }
+    };
+    std::map<std::string, TrainOutput> output;
+    for (const auto &v : variants)
+    {
+        output[v.first] = trainfftest::runTrainFF(&fileManager(), "gaopt-" + v.first, "lj-pc.xml", "booze-inter",
+                                                  with(base, v.second));
+        EXPECT_EQ(0, output[v.first].status) << v.first;
+    }
+    if (gmx_node_rank() == 0)
+    {
+        // The fitness of all individuals of a line of the fitness file
+        const auto values = [](const std::string &line)
+        {
+            std::istringstream  iss(line);
+            std::vector<double> f;
+            for (double x; iss >> x; )
+            {
+                f.push_back(x);
+            }
+            return f;
+        };
+        const auto &first = output["base"].fitness;
+        ASSERT_EQ(static_cast<size_t>(nGenerations + 1), first.size());
+        const auto initial     = values(first[0]);
+        ASSERT_EQ(static_cast<size_t>(popSize), initial.size());
+        const double initialBest = *std::min_element(initial.begin(), initial.end());
+        for (const auto &v : variants)
+        {
+            SCOPED_TRACE(v.first);
+            const auto &out = output[v.first];
+            ASSERT_EQ(first.size(), out.fitness.size());
+            // The same first population
+            EXPECT_EQ(first[0], out.fitness[0]);
+            EXPECT_GT(out.finalChi2, 0);
+            // The fitness file has six decimals
+            EXPECT_LE(out.finalChi2, initialBest*(1 + 1e-6) + 1e-6);
+            EXPECT_NE(std::string::npos, out.forceField.find("</alexandria_chemistry>"));
+        }
+        const auto same = [&output](const std::string &a, const std::string &b)
+        {
+            return output[a].fitness == output[b].fitness;
+        };
+        EXPECT_TRUE(same("base", "rank"));
+        EXPECT_FALSE(same("base", "fitness"));
+        EXPECT_FALSE(same("base", "boltzmann"));
+        EXPECT_FALSE(same("fitness", "boltzmann"));
+        EXPECT_FALSE(same("base", "mut"));
+        EXPECT_FALSE(same("mut", "mutpercent"));
+        EXPECT_FALSE(same("base", "cross"));
+        EXPECT_FALSE(same("base", "copies"));
+        EXPECT_FALSE(same("base", "vfp"));
+        EXPECT_TRUE(same("vfp", "vfplog"));
+        // Without crossovers, mutations and catastrophes there are no new individuals
+        for (const auto &line : output["copies"].fitness)
+        {
+            for (double f : values(line))
+            {
+                EXPECT_TRUE(std::find(initial.begin(), initial.end(), f) != initial.end()) << line;
+            }
+        }
+        // With them there are
+        size_t nnew = 0;
+        for (const auto &line : first)
+        {
+            for (double f : values(line))
+            {
+                if (std::find(initial.begin(), initial.end(), f) == initial.end())
+                {
+                    nnew += 1;
+                }
+            }
+        }
+        EXPECT_GT(nnew, 0u);
+    }
+    trainfftest::barrier();
+}
+
+//! An individual as the verbose log file has it: the genes and the fitness as printed
+struct LoggedGenome
+{
+    //! The genes
+    std::vector<std::string> genes;
+    //! The fitness for the training set
+    double                   fitness = 0;
+};
+
+/*! \brief The populations that the log file has after a header
+ * \param[in] log    The lines of the log file
+ * \param[in] header The line before the populations to return
+ * \return the population after each line with the header
+ */
+std::vector<std::vector<LoggedGenome>> loggedPopulations(const std::vector<std::string> &log,
+                                                         const std::string              &header)
+{
+    std::vector<std::vector<LoggedGenome>> populations;
+    bool                                   reading = false;
+    const std::string                      start("Genome: [");
+    const std::string                      fitness("fitness_[Train]:");
+    for (const auto &line : log)
+    {
+        if (line == header)
+        {
+            populations.emplace_back();
+            reading = true;
+        }
+        else if (reading && line.rfind(start, 0) == 0)
+        {
+            LoggedGenome       genome;
+            std::istringstream iss(line.substr(start.size(), line.find(']') - start.size()));
+            for (std::string gene; iss >> gene; )
+            {
+                genome.genes.push_back(gene);
+            }
+            const auto fpos = line.find(fitness);
+            if (fpos != std::string::npos)
+            {
+                genome.fitness = std::stod(line.substr(fpos + fitness.size()));
+            }
+            populations.back().push_back(genome);
+        }
+        else if (reading && !line.empty() && line != ".")
+        {
+            reading = false;
+        }
+    }
+    return populations;
+}
+
+/*! \brief Check the generations of a run of the genetic algorithm
+ *
+ * In a function of its own, such that a failed assertion on the master
+ * does not skip the barrier at the end of the test, for which the other
+ * processes wait.
+ * \param[in] output       The output of train_ff with verbosity 4
+ * \param[in] nGenerations The number of generations
+ * \param[in] nElites      The number of elites
+ * \param[in] prCross      The probability of a crossover
+ * \param[in] prMut        The probability of a mutation
+ */
+void checkGenerations(const TrainOutput &output,
+                      int                nGenerations,
+                      int                nElites,
+                      double             prCross,
+                      double             prMut)
+{
+    const auto oldPops = loggedPopulations(output.log, "Old population after probability calculation.");
+    const auto newPops = loggedPopulations(output.log, "Population after mutating.");
+    ASSERT_EQ(static_cast<size_t>(nGenerations), oldPops.size());
+    ASSERT_EQ(static_cast<size_t>(nGenerations), newPops.size());
+    double best       = oldPops[0][0].fitness;
+    size_t nNewGenes  = 0;
+    size_t nRecombine = 0;
+    for (int g = 0; g < nGenerations; g++)
+    {
+        SCOPED_TRACE("generation " + std::to_string(g + 1));
+        const auto &oldPop = oldPops[g];
+        const auto &newPop = newPops[g];
+        ASSERT_EQ(static_cast<size_t>(popSize), oldPop.size());
+        ASSERT_EQ(static_cast<size_t>(popSize), newPop.size());
+        const size_t nGenes = oldPop[0].genes.size();
+        ASSERT_GT(nGenes, 1u);
+        for (int i = 0; i < popSize; i++)
+        {
+            ASSERT_EQ(nGenes, oldPop[i].genes.size());
+            ASSERT_EQ(nGenes, newPop[i].genes.size());
+            best = std::min(best, std::min(oldPop[i].fitness, newPop[i].fitness));
+        }
+        // The old population is sorted, the best first
+        for (int i = 1; i < popSize; i++)
+        {
+            EXPECT_LE(oldPop[i-1].fitness, oldPop[i].fitness);
+        }
+        if (g > 0)
+        {
+            // It is the new population of the previous generation
+            std::vector<double> before, now;
+            for (int i = 0; i < popSize; i++)
+            {
+                before.push_back(newPops[g-1][i].fitness);
+                now.push_back(oldPop[i].fitness);
+            }
+            std::sort(before.begin(), before.end());
+            EXPECT_EQ(before, now);
+        }
+        // The elites
+        for (int i = 0; i < nElites; i++)
+        {
+            EXPECT_EQ(oldPop[i].genes, newPop[i].genes) << "elite " << i;
+            EXPECT_EQ(oldPop[i].fitness, newPop[i].fitness) << "elite " << i;
+        }
+        if (nElites > 0)
+        {
+            // The best is the first of the elites, nothing is worse than that
+            double newBest = newPop[0].fitness;
+            for (int i = 1; i < popSize; i++)
+            {
+                newBest = std::min(newBest, newPop[i].fitness);
+            }
+            EXPECT_LE(newBest, oldPop[0].fitness);
+        }
+        // The children, in pairs
+        for (int child = nElites; child < popSize; child += 2)
+        {
+            const auto &c1 = newPop[child].genes;
+            const auto &c2 = newPop[child+1].genes;
+            // The pairs of different parents that these children can have
+            int nParents  = 0;
+            // Whether the children are the unchanged parents
+            bool copies   = false;
+            for (int p1 = 0; p1 < popSize; p1++)
+            {
+                for (int p2 = 0; p2 < popSize; p2++)
+                {
+                    if (p1 == p2)
+                    {
+                        continue;
+                    }
+                    const auto &g1 = oldPop[p1].genes;
+                    const auto &g2 = oldPop[p2].genes;
+                    bool        ok = true;
+                    for (size_t j = 0; ok && j < nGenes; j++)
+                    {
+                        ok = ((c1[j] == g1[j] && c2[j] == g2[j]) ||
+                              (c1[j] == g2[j] && c2[j] == g1[j]));
+                    }
+                    if (ok)
+                    {
+                        nParents += 1;
+                        if (c1 == g1 && c2 == g2)
+                        {
+                            copies = true;
+                        }
+                    }
+                }
+            }
+            // Genes that no individual of the old population has at this place
+            size_t newGenes = 0;
+            for (const auto &c : { c1, c2 })
+            {
+                for (size_t j = 0; j < nGenes; j++)
+                {
+                    bool found = false;
+                    for (int p = 0; p < popSize; p++)
+                    {
+                        found = found || (c[j] == oldPop[p].genes[j]);
+                    }
+                    if (!found)
+                    {
+                        newGenes += 1;
+                    }
+                }
+            }
+            nNewGenes += newGenes;
+            if (0 == prMut)
+            {
+                EXPECT_EQ(0u, newGenes) << "children " << child << " and " << child + 1;
+                EXPECT_GT(nParents, 0) << "children " << child << " and " << child + 1;
+                if (0 == prCross)
+                {
+                    EXPECT_TRUE(copies) << "children " << child << " and " << child + 1;
+                }
+                if (nParents > 0 && !copies)
+                {
+                    nRecombine += 1;
+                }
+            }
+        }
+    }
+    if (0 == prMut)
+    {
+        EXPECT_EQ(0u, nNewGenes);
+        if (0 == prCross)
+        {
+            EXPECT_EQ(0u, nRecombine);
+        }
+        else
+        {
+            EXPECT_GT(nRecombine, 0u);
+        }
+    }
+    else
+    {
+        // All genes of all children are changed, but for those at a bound
+        const size_t nChildGenes = nGenerations*(popSize - nElites)*oldPops[0][0].genes.size();
+        EXPECT_GT(nNewGenes, nChildGenes*3/4);
+    }
+    // The result is the best of all generations, the log file has six digits
+    EXPECT_NEAR(best, output.finalChi2, 2e-6*best);
+}
+
+// Test: The generations of the genetic algorithm, as the verbose log file
+// shows them. With two elites the two best individuals go unchanged, with
+// their fitness, to the next generation, and the best fitness never gets
+// worse. Without mutations and catastrophes each pair of children has all
+// the genes of two different parents, each gene once and at its own place,
+// and nothing else. With mutations the children have genes that were not in
+// the old population. In all cases the result is the best individual
+// of all generations, also without elites.
+TEST_F(TrainFFMpiTest, GADriver)
+{
+    const int nGenerations = 6;
+    auto      base         = gaOptions("GA", nGenerations);
+    base.emplace_back("-fit", "sigma epsilon");
+    base.emplace_back("-fc_allelec", "1");
+    base.emplace_back("-fc_exch", "1");
+    base.emplace_back("-fc_disp", "1");
+    for (auto &o : base)
+    {
+        if (o.first == "-v")
+        {
+            o.second = "4";
+        }
+        else if (o.first == "-cp_gen_interval")
+        {
+            o.second = "-1";
+        }
+    }
+    struct Variant
+    {
+        //! Label of the run
+        std::string label;
+        //! Number of elites
+        int         nElites;
+        //! Probability of a crossover
+        double      prCross;
+        //! Probability of a mutation
+        double      prMut;
+    };
+    const std::vector<Variant> variants = {
+        { "cross", 2, 1, 0 },
+        { "crosshalf", 2, 0.5, 0 },
+        { "nocross", 2, 0, 0 },
+        { "mutate", 2, 1, 1 },
+        { "noelites", 0, 1, 1 },
+        { "noelitescross", 0, 1, 0 }
+    };
+    for (const auto &v : variants)
+    {
+        SCOPED_TRACE(v.label);
+        auto options = base;
+        options.emplace_back("-n_elites", std::to_string(v.nElites));
+        options.emplace_back("-pr_cross", std::to_string(v.prCross));
+        options.emplace_back("-pr_mut", std::to_string(v.prMut));
+        const auto output = trainfftest::runTrainFF(&fileManager(), "gadriver-" + v.label, "lj-pc.xml", "booze-inter", options);
+        EXPECT_EQ(0, output.status);
+        if (gmx_node_rank() == 0)
+        {
+            checkGenerations(output, nGenerations, v.nElites, v.prCross, v.prMut);
+        }
+    }
+    trainfftest::barrier();
+}
+
 // Test: GA training continued from the gene pool of a previous run starts
 // with the best individual of that run
 TEST_F(TrainFFMpiTest, GAGenePool)
@@ -322,6 +728,156 @@ TEST_F(TrainFFMpiTest, GAGenePool)
         // The fitness file has six decimals
         EXPECT_NEAR(first.finalChi2, best, 1e-6*first.finalChi2 + 1e-6);
         EXPECT_LE(second.finalChi2, first.finalChi2*(1 + 1e-6) + 1e-6);
+    }
+    trainfftest::barrier();
+}
+
+/*! \brief Check that a run started from the gene pool of another run
+ *
+ * In a function of its own, see checkGenerations.
+ * \param[in] first    The output of the run that wrote the pool, with verbosity 4
+ * \param[in] second   The output of the run that read it, with verbosity 4
+ * \param[in] poolFile The gene pool
+ */
+void checkGenePoolRestart(const TrainOutput &first,
+                          const TrainOutput &second,
+                          const std::string &poolFile)
+{
+    // The genomes in the pool
+    std::vector<std::vector<double>> genomes;
+    for (const auto &line : trainfftest::readLines(poolFile))
+    {
+        std::istringstream  iss(line);
+        std::vector<double> genome;
+        for (double gene; iss >> gene; )
+        {
+            genome.push_back(gene);
+        }
+        if (!genome.empty())
+        {
+            genomes.push_back(genome);
+        }
+    }
+    ASSERT_EQ(static_cast<size_t>(popSize), genomes.size());
+    // Whether an individual of the log file, with six digits, is one of the pool
+    const auto same = [](const LoggedGenome &logged, const std::vector<double> &genome)
+    {
+        if (logged.genes.size() != genome.size())
+        {
+            return false;
+        }
+        for (size_t j = 0; j < genome.size(); j++)
+        {
+            if (std::abs(std::stod(logged.genes[j]) - genome[j]) > 1e-5*std::abs(genome[j]) + 1e-12)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    // The population of the first run that was written: that of the last
+    // generation with a new best individual, or the first population,
+    // which the log file has sorted. The fitness of each individual of
+    // the pool comes from that population.
+    auto       populations = loggedPopulations(first.log, "Population after mutating.");
+    const auto sorted      = loggedPopulations(first.log, "Old population after probability calculation.");
+    ASSERT_FALSE(sorted.empty());
+    populations.insert(populations.begin(), sorted[0]);
+    std::vector<double> expected;
+    int                 generation = -1;
+    for (size_t p = 0; p < populations.size(); p++)
+    {
+        std::vector<double> fitness;
+        std::vector<bool>   used(populations[p].size(), false);
+        for (const auto &genome : genomes)
+        {
+            for (size_t i = 0; i < populations[p].size(); i++)
+            {
+                if (!used[i] && same(populations[p][i], genome))
+                {
+                    used[i] = true;
+                    fitness.push_back(populations[p][i].fitness);
+                    break;
+                }
+            }
+        }
+        if (fitness.size() == genomes.size())
+        {
+            expected   = fitness;
+            generation = p;
+        }
+    }
+    ASSERT_GE(generation, 0) << "No generation of the first run has the population of the gene pool";
+    // A generation with a better individual than the first population had
+    EXPECT_GT(generation, 0);
+    // The second run starts with these individuals, in the order of the pool
+    ASSERT_FALSE(second.fitness.empty());
+    std::istringstream  iss(second.fitness[0]);
+    std::vector<double> fitness;
+    for (double f; iss >> f; )
+    {
+        fitness.push_back(f);
+    }
+    ASSERT_EQ(static_cast<size_t>(popSize), fitness.size());
+    double best = fitness[0];
+    for (int i = 0; i < popSize; i++)
+    {
+        EXPECT_NEAR(expected[i], fitness[i], 1e-5*fitness[i] + 1e-6) << "individual " << i;
+        best = std::min(best, fitness[i]);
+    }
+    // The best one is the result of the first run
+    EXPECT_NEAR(first.finalChi2, best, 1e-6*first.finalChi2 + 1e-6);
+    // The first generation of the second run is made from this population, sorted
+    const auto oldPops = loggedPopulations(second.log, "Old population after probability calculation.");
+    ASSERT_FALSE(oldPops.empty());
+    ASSERT_EQ(static_cast<size_t>(popSize), oldPops[0].size());
+    std::sort(fitness.begin(), fitness.end());
+    for (int i = 0; i < popSize; i++)
+    {
+        EXPECT_NEAR(fitness[i], oldPops[0][i].fitness, 1e-5*fitness[i] + 1e-6) << "individual " << i;
+        bool inPool = false;
+        for (const auto &genome : genomes)
+        {
+            inPool = inPool || same(oldPops[0][i], genome);
+        }
+        EXPECT_TRUE(inPool) << "individual " << i;
+    }
+}
+
+// Test: A gene pool that is read back gives the population that was
+// written, with the same fitness for each individual. The pool has the
+// population of the last generation with a new best individual, which the
+// verbose log file of the first run has with its fitness values. The run
+// that continues from the pool starts with these individuals in the same
+// order, and its fitness file starts with their fitness values, within the
+// six digits of the log file.
+TEST_F(TrainFFMpiTest, GAGenePoolReproducesFitnesses)
+{
+    // Mutations of all genes, such that a better individual is found
+    auto options = gaOptions("GA", 8);
+    options.emplace_back("-fit", "sigma epsilon");
+    options.emplace_back("-fc_allelec", "1");
+    options.emplace_back("-fc_exch", "1");
+    options.emplace_back("-fc_disp", "1");
+    options.emplace_back("-n_elites", "2");
+    options.emplace_back("-pr_mut", "1");
+    for (auto &o : options)
+    {
+        if (o.first == "-v")
+        {
+            o.second = "4";
+        }
+    }
+    const auto first = trainfftest::runTrainFF(&fileManager(), "poolfirst", "lj-pc.xml", "booze-inter", options);
+    EXPECT_EQ(0, first.status);
+    const auto pool = fileManager().getTemporaryFilePath("poolfirst-pool.csv");
+    auto continued = options;
+    continued.emplace_back("-gpin", pool);
+    const auto second = trainfftest::runTrainFF(&fileManager(), "poolsecond", "lj-pc.xml", "booze-inter", continued);
+    EXPECT_EQ(0, second.status);
+    if (gmx_node_rank() == 0)
+    {
+        checkGenePoolRestart(first, second, pool);
     }
     trainfftest::barrier();
 }

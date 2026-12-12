@@ -57,12 +57,14 @@
 #include "act/molprop/molprop.h"
 #include "act/molprop/molpropobservable.h"
 #include "act/properties/thermochemistry.h"
+#include "act/properties/velocityhandler.h"
 #include "act/qgen/qgen_acm.h"
 #include "act/testutils/forcefield_utils.h"
 #include "act/topology/actmol.h"
 #include "act/topology/actmol_low.h"
 #include "act/utility/regression.h"
 #include "act/utility/units.h"
+#include "gromacs/math/functions.h"
 #include "gromacs/math/vec.h"
 #include "gromacs/math/vectypes.h"
 #include "gromacs/utility/real.h"
@@ -386,7 +388,7 @@ TEST_F (MolHandlerTest, MinimizersConvergeWithShells)
  * molecule, without the translations and rotations, independent of the
  * orientation and position of the molecule
  */
-static void testNormalModes(const char *file, size_t nvibration)
+static void testNormalModes(const char *file, size_t nvibration, std::vector<double> *frequencies = nullptr)
 {
     SCOPED_TRACE(file);
     auto pd = getForceField("ACS-g1");
@@ -408,6 +410,10 @@ static void testNormalModes(const char *file, size_t nvibration)
     for (auto f : freq)
     {
         EXPECT_GT(f, 1) << "a translation or rotation";
+    }
+    if (frequencies)
+    {
+        *frequencies = freq;
     }
     // Rotated and moved
     double c = std::cos(0.7), sn = std::sin(0.7);
@@ -434,6 +440,36 @@ TEST_F (MolHandlerTest, NormalModesWithoutRigidBody)
 {
     testNormalModes("acetone.sdf", 24);
     testNormalModes("carbon-dioxide.sdf", 4);
+}
+
+// Test: Linear molecules of three to five atoms have 3N - 5 vibrations:
+// N - 1 stretching vibrations and N - 2 bending vibrations that each come
+// twice, in the two directions perpendicular to the molecule
+TEST_F (MolHandlerTest, NormalModesOfLinearMolecules)
+{
+    const std::vector<std::pair<const char *, size_t>> linear = {
+        { "hydrogen-cyanide.sdf", 3 }, { "acetylene.sdf", 4 },
+        { "oxalonitrile.sdf", 4 }, { "cyanoacetylene.sdf", 5 }
+    };
+    for (const auto &lin : linear)
+    {
+        SCOPED_TRACE(lin.first);
+        size_t              natom = lin.second;
+        std::vector<double> freq;
+        testNormalModes(lin.first, 3*natom - 5, &freq);
+        ASSERT_EQ(3*natom - 5, freq.size());
+        std::sort(freq.begin(), freq.end());
+        size_t npair = 0;
+        for (size_t k = 0; k + 1 < freq.size(); k++)
+        {
+            if (freq[k+1] - freq[k] < 1e-3*freq[k])
+            {
+                npair += 1;
+                k     += 1;
+            }
+        }
+        EXPECT_EQ(natom - 2, npair);
+    }
 }
 
 /*! \brief The infrared intensity in km/mol of a squared dipole derivative of one e^2/Da
@@ -576,6 +612,401 @@ TEST_F (MolHandlerTest, InfraredIntensityCarbonDioxide)
         EXPECT_NEAR(expected, intens[mode], toler*expected) << "mode " << mode;
     }
     EXPECT_LT(intens[2], toler*expected);
+}
+
+//! \return the indices of the real atoms of a molecule, without shells and virtual sites
+static std::vector<int> realAtoms(const ACTMol &mol)
+{
+    std::vector<int> atomIndex;
+    const auto      &atoms = mol.topology()->atoms();
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        if (ActParticle::Atom == atoms[i].pType())
+        {
+            atomIndex.push_back(i);
+        }
+    }
+    return atomIndex;
+}
+
+/* Test: The Hessian is symmetric, since the order of the two derivatives
+ * of the energy does not matter, although it is computed here as the
+ * derivative of the forces to one coordinate at a time. The sum over the
+ * atoms of the elements for one direction is zero, since moving the whole
+ * molecule does not change the forces. Both hold away from the minimum as
+ * well, and with shells, which follow the atoms.
+ */
+TEST_F (MolHandlerTest, HessianSymmetryAndSumRule)
+{
+    struct Case
+    {
+        const char *model;
+        const char *file;
+    };
+    for (const auto &c : { Case{ "ACS-g1", "water.sdf" }, Case{ "ACS-g1", "acetone.sdf" },
+                           Case{ "ACS-pg1", "water.sdf" }, Case{ "ACS-pg1", "acetone.sdf" } })
+    {
+        for (bool minimize : { false, true })
+        {
+            SCOPED_TRACE(gmx::formatString("%s %s%s", c.model, c.file, minimize ? " at the minimum" : ""));
+            auto pd = getForceField(c.model);
+            MsgHandler msghandler;
+            msghandler.setPrintLevel(ACTStatus::Warning);
+            const ForceComputer    forceComp(1e-12, 100, 1);
+            ACTMol                 mol;
+            std::vector<gmx::RVec> x;
+            prepareMolecule(pd, c.file, forceComp, &mol, &x);
+            ASSERT_FALSE(HasFatalFailure());
+            const MolHandler                  mh;
+            std::map<InteractionType, double> energies;
+            if (minimize)
+            {
+                SimulationConfigHandler simConfig;
+                simConfig.setForceTolerance(gmx::test::precisionTolerance(1e-10, 1e-4));
+                ASSERT_EQ(eMinimizeStatus::OK, mh.minimizeCoordinates(&msghandler, pd, mol.topology(), &forceComp,
+                                                                      simConfig, &x, &energies, {}));
+            }
+            const auto          atomIndex = realAtoms(mol);
+            const int           side      = DIM*atomIndex.size();
+            MatrixWrapper       hessian(side, side);
+            std::vector<double> f0;
+            mh.computeHessian(pd, mol.topology(), &forceComp, &x, atomIndex, &hessian, &f0, &energies);
+            double hmax = 0;
+            for (int i = 0; i < side; i++)
+            {
+                for (int j = 0; j < side; j++)
+                {
+                    hmax = std::max(hmax, std::abs(hessian.get(i, j)));
+                }
+            }
+            // Bonds have force constants of 1e5 kJ/mol nm^2 and more
+            EXPECT_GT(hmax, 1e5);
+            const double toler = gmx::test::precisionTolerance(1e-6, 1e-3)*hmax;
+            for (int i = 0; i < side; i++)
+            {
+                for (int j = i + 1; j < side; j++)
+                {
+                    EXPECT_NEAR(hessian.get(i, j), hessian.get(j, i), toler) << i << " " << j;
+                }
+                for (int d = 0; d < DIM; d++)
+                {
+                    double sum = 0, other = 0;
+                    for (size_t a = 0; a < atomIndex.size(); a++)
+                    {
+                        sum   += hessian.get(i, a*DIM + d);
+                        other += hessian.get(a*DIM + d, i);
+                    }
+                    EXPECT_NEAR(0, sum, toler) << i << " direction " << d;
+                    EXPECT_NEAR(0, other, toler) << i << " direction " << d;
+                }
+            }
+        }
+    }
+}
+
+/* Test: Along a normal mode the energy is that of a harmonic oscillator.
+ * With the atoms displaced by s times the vector d of the mode, the force
+ * along the mode, sum_i F_i d_i, changes by -c s, and the frequency is
+ * sqrt(c/M)/(2 pi) with M = sum_i m_i d_i^2, whatever the length of d.
+ * The derivative is of fourth order in s. With shells too, which relax.
+ */
+TEST_F (MolHandlerTest, CurvatureAlongNormalModes)
+{
+    struct Case
+    {
+        const char *model;
+        const char *file;
+        size_t      nmode;
+    };
+    for (const auto &c : { Case{ "ACS-g1", "water.sdf", 3 }, Case{ "ACS-g1", "acetone.sdf", 24 },
+                           Case{ "ACS-pg1", "water.sdf", 3 } })
+    {
+        SCOPED_TRACE(gmx::formatString("%s %s", c.model, c.file));
+        auto pd = getForceField(c.model);
+        MsgHandler msghandler;
+        msghandler.setPrintLevel(ACTStatus::Warning);
+        const ForceComputer    forceComp(gmx::test::precisionTolerance(1e-14, 1e-8), 200, 1);
+        ACTMol                 mol;
+        std::vector<gmx::RVec> x;
+        prepareMolecule(pd, c.file, forceComp, &mol, &x);
+        ASSERT_FALSE(HasFatalFailure());
+        const MolHandler                  mh;
+        std::map<InteractionType, double> energies;
+        SimulationConfigHandler           simConfig;
+        simConfig.setForceTolerance(gmx::test::precisionTolerance(1e-10, 1e-4));
+        ASSERT_EQ(eMinimizeStatus::OK, mh.minimizeCoordinates(&msghandler, pd, mol.topology(), &forceComp,
+                                                              simConfig, &x, &energies, {}));
+        std::vector<double>     freq, intens;
+        std::vector<NormalMode> modes;
+        mh.nma(pd, &mol, &forceComp, &x, &freq, &intens, nullptr, false, &modes);
+        ASSERT_EQ(c.nmode, freq.size());
+        ASSERT_EQ(c.nmode, modes.size());
+        const auto &atoms = mol.topology()->atoms();
+        for (size_t k = 0; k < modes.size(); k++)
+        {
+            const auto &d = modes[k].displacement;
+            ASSERT_EQ(atoms.size(), d.size());
+            double mass = 0, dmax = 0;
+            for (size_t i = 0; i < atoms.size(); i++)
+            {
+                if (ActParticle::Atom == atoms[i].pType())
+                {
+                    const double d2 = d[i][XX]*d[i][XX] + d[i][YY]*d[i][YY] + d[i][ZZ]*d[i][ZZ];
+                    mass += atoms[i].mass()*d2;
+                    dmax  = std::max(dmax, std::sqrt(d2));
+                }
+            }
+            ASSERT_GT(dmax, 0);
+            // The atom that moves most is displaced by this distance in nm and twice as much
+            const double step = gmx::test::precisionTolerance(5e-4, 2e-3)/dmax;
+            double       g[4];
+            const int    offsets[4] = { -2, -1, 1, 2 };
+            for (int o = 0; o < 4; o++)
+            {
+                auto xs = x;
+                for (size_t i = 0; i < atoms.size(); i++)
+                {
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        xs[i][m] += offsets[o]*step*d[i][m];
+                    }
+                }
+                std::vector<gmx::RVec> forces(xs.size());
+                forceComp.compute(&msghandler, pd, mol.topology(), &xs, &forces, &energies);
+                g[o] = 0;
+                for (size_t i = 0; i < atoms.size(); i++)
+                {
+                    if (ActParticle::Atom == atoms[i].pType())
+                    {
+                        // The displacement that was made, in single precision
+                        for (int m = 0; m < DIM; m++)
+                        {
+                            g[o] += forces[i][m]*d[i][m];
+                        }
+                    }
+                }
+            }
+            const double curvature = -(8*(g[2] - g[1]) - (g[3] - g[0]))/(12*step);
+            ASSERT_GT(curvature, 0) << "mode " << k;
+            const double frequency = std::sqrt(curvature/mass)/(2*M_PI);
+            EXPECT_NEAR(freq[k], frequency, gmx::test::precisionTolerance(1e-5, 1e-2)*freq[k]) << "mode " << k;
+        }
+        // Stretches of bonds with hydrogen are faster than 80 THz, 2700 cm^-1
+        EXPECT_GT(freq.back(), 80);
+    }
+}
+
+/*! \brief Molecular dynamics of a molecule without files
+ * \param[in]  model       The force field
+ * \param[in]  file        The structure
+ * \param[in]  nsteps      The number of steps
+ * \param[in]  deltat      The time step in ps
+ * \param[in]  temperature The temperature of the initial velocities in K
+ * \param[in]  stretch     Factor for the coordinates of the minimum, from which the simulation starts
+ * \param[out] mol         The molecule
+ * \param[out] frequencies The frequencies at the minimum in 1/ps, may be nullptr
+ * \param[out] etot        The total energy of each step in kJ/mol
+ * \param[out] traj        The coordinates of each step
+ */
+static void runDynamics(const char                          *model,
+                        const char                          *file,
+                        int                                  nsteps,
+                        double                               deltat,
+                        double                               temperature,
+                        double                               stretch,
+                        ACTMol                              *mol,
+                        std::vector<double>                 *frequencies,
+                        std::vector<double>                 *etot,
+                        std::vector<std::vector<gmx::RVec>> *traj)
+{
+    auto pd = getForceField(model);
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Warning);
+    const ForceComputer    forceComp(1e-12, 100, 1);
+    std::vector<gmx::RVec> x;
+    prepareMolecule(pd, file, forceComp, mol, &x);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    const MolHandler                  mh;
+    std::map<InteractionType, double> energies;
+    SimulationConfigHandler           simConfig;
+    simConfig.setForceTolerance(gmx::test::precisionTolerance(1e-10, 1e-4));
+    ASSERT_EQ(eMinimizeStatus::OK, mh.minimizeCoordinates(&msghandler, pd, mol->topology(), &forceComp,
+                                                          simConfig, &x, &energies, {}));
+    if (frequencies)
+    {
+        std::vector<double> intens;
+        mh.nma(pd, mol, &forceComp, &x, frequencies, &intens, nullptr, false);
+    }
+    for (auto &xi : x)
+    {
+        for (int m = 0; m < DIM; m++)
+        {
+            xi[m] *= stretch;
+        }
+    }
+    // Nothing is taken from the velocities, to see what the integrator conserves
+    simConfig.setSimulation(nsteps, deltat, temperature, 1993, 1, 1);
+    simConfig.setCommRemoval(COMMRemoval::None);
+    SimulationObserver observer;
+    observer.energies = [etot](int, double, double, double ekin, const std::map<InteractionType, double> &e)
+    {
+        etot->push_back(ekin + e.at(InteractionType::EPOT));
+        return true;
+    };
+    observer.coordinates = [traj](int, double, const std::vector<gmx::RVec> &xt)
+    {
+        traj->push_back(xt);
+        return true;
+    };
+    mh.simulate(&msghandler, pd, mol, x, &forceComp, simConfig, nullptr, nullptr, nullptr, nullptr, &observer);
+    ASSERT_EQ(static_cast<size_t>(nsteps), etot->size());
+    ASSERT_EQ(static_cast<size_t>(nsteps), traj->size());
+}
+
+/* Test: The integrator conserves the momentum and the angular momentum.
+ * With the velocity between two steps, the displacement divided by the
+ * time step, these are sum m v and sum m x cross v with the positions of
+ * either step, and they do not change at all, apart from rounding, since
+ * the forces add up to zero and have no torque.
+ */
+TEST_F (MolHandlerTest, MDConservesMomentumAndAngularMomentum)
+{
+    ACTMol                              mol;
+    std::vector<double>                 etot;
+    std::vector<std::vector<gmx::RVec>> traj;
+    const double                        deltat = 0.0002;
+    runDynamics("ACS-g1", "acetone.sdf", 500, deltat, 300, 1, &mol, nullptr, &etot, &traj);
+    ASSERT_FALSE(HasFatalFailure());
+    const auto            &atoms = mol.topology()->atoms();
+    std::vector<gmx::DVec> p, L;
+    double                 scale = 0;
+    for (size_t n = 0; n + 1 < traj.size(); n++)
+    {
+        gmx::DVec pn = { 0, 0, 0 }, Ln = { 0, 0, 0 };
+        for (size_t i = 0; i < atoms.size(); i++)
+        {
+            double xx[DIM], vv[DIM];
+            for (int m = 0; m < DIM; m++)
+            {
+                xx[m]  = traj[n][i][m];
+                vv[m]  = (static_cast<double>(traj[n+1][i][m]) - traj[n][i][m])/deltat;
+                pn[m] += atoms[i].mass()*vv[m];
+                if (0 == n)
+                {
+                    scale += atoms[i].mass()*std::abs(vv[m]);
+                }
+            }
+            Ln[XX] += atoms[i].mass()*(xx[YY]*vv[ZZ] - xx[ZZ]*vv[YY]);
+            Ln[YY] += atoms[i].mass()*(xx[ZZ]*vv[XX] - xx[XX]*vv[ZZ]);
+            Ln[ZZ] += atoms[i].mass()*(xx[XX]*vv[YY] - xx[YY]*vv[XX]);
+        }
+        p.push_back(pn);
+        L.push_back(Ln);
+    }
+    // The molecule moves and turns
+    EXPECT_GT(p[0].norm(), 0.01*scale);
+    EXPECT_GT(L[0].norm(), 0.001*scale);
+    // In single precision the positions that come out are rounded
+    const double toler = gmx::test::precisionTolerance(1e-9, 2e-3)*scale;
+    for (size_t n = 1; n < p.size(); n++)
+    {
+        for (int m = 0; m < DIM; m++)
+        {
+            EXPECT_NEAR(p[0][m], p[n][m], toler) << "step " << n;
+            // The atoms are within 0.3 nm from the origin
+            EXPECT_NEAR(L[0][m], L[n][m], 0.3*toler) << "step " << n;
+        }
+    }
+}
+
+/* Test: The error of the total energy is of second order in the time
+ * step: over the same time with half the time step it fluctuates four
+ * times less.
+ */
+TEST_F (MolHandlerTest, MDEnergyErrorIsSecondOrder)
+{
+    std::vector<double> fluctuation;
+    for (int factor : { 1, 2, 4 })
+    {
+        ACTMol                              mol;
+        std::vector<double>                 etot;
+        std::vector<std::vector<gmx::RVec>> traj;
+        runDynamics("ACS-g1", "acetone.sdf", 250*factor, 0.0004/factor, 300, 1, &mol, nullptr, &etot, &traj);
+        ASSERT_FALSE(HasFatalFailure());
+        double mean = 0;
+        for (double e : etot)
+        {
+            mean += e/etot.size();
+        }
+        double msd = 0;
+        for (double e : etot)
+        {
+            msd += (e - mean)*(e - mean)/etot.size();
+        }
+        fluctuation.push_back(std::sqrt(msd));
+    }
+    // With the largest time step the fluctuation is visible, but small
+    // compared to the kinetic energy of 37 kJ/mol
+    EXPECT_GT(fluctuation[0], 1e-3);
+    EXPECT_LT(fluctuation[0], 0.5);
+    EXPECT_NEAR(4, fluctuation[0]/fluctuation[1], 0.2);
+    EXPECT_NEAR(4, fluctuation[1]/fluctuation[2], 0.2);
+}
+
+/* Test: Hydrogen chloride that starts with a slightly stretched bond and
+ * without velocities vibrates with the frequency nu of the normal mode
+ * analysis. The integrator makes a harmonic oscillator a little faster,
+ * the bond length repeats after pi deltat/asin(pi nu deltat).
+ */
+TEST_F (MolHandlerTest, MDPeriodOfDiatomic)
+{
+    ACTMol                              mol;
+    std::vector<double>                 frequencies, etot;
+    std::vector<std::vector<gmx::RVec>> traj;
+    const double                        deltat = 0.0001;
+    runDynamics("ACS-g1", "hydrogen-chloride.sdf", 2500, deltat, 0, 1.002, &mol, &frequencies, &etot, &traj);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_EQ(1u, frequencies.size());
+    const double nu = frequencies[0];
+    // Between 2000 and 3500 cm^-1
+    EXPECT_GT(nu, 60);
+    EXPECT_LT(nu, 105);
+    std::vector<double> bond;
+    for (const auto &xt : traj)
+    {
+        ASSERT_EQ(2u, xt.size());
+        double r2 = 0;
+        for (int m = 0; m < DIM; m++)
+        {
+            r2 += gmx::square(static_cast<double>(xt[0][m]) - xt[1][m]);
+        }
+        bond.push_back(std::sqrt(r2));
+    }
+    // The bond starts stretched by 0.2% and passes the length of the
+    // minimum, with a small amplitude the middle of the vibration
+    const double        r0 = bond[0]/1.002;
+    std::vector<double> crossing;
+    for (size_t n = 0; n + 1 < bond.size(); n++)
+    {
+        if (bond[n] > r0 && bond[n+1] <= r0)
+        {
+            crossing.push_back(deltat*(n + (bond[n] - r0)/(bond[n] - bond[n+1])));
+        }
+    }
+    // 0.25 ps is more than 15 periods
+    ASSERT_GT(crossing.size(), 15u);
+    const double period   = (crossing.back() - crossing.front())/(crossing.size() - 1);
+    const double expected = M_PI*deltat/std::asin(M_PI*nu*deltat);
+    EXPECT_NEAR(expected, period, gmx::test::precisionTolerance(1e-5, 1e-4)*expected);
+    // The time step changes the period by less than that
+    EXPECT_NEAR(1/nu, expected, 5e-4/nu);
+    // The amplitude stays the same, the bond comes back to its first length
+    double longest = 0;
+    for (size_t n = bond.size() - 150; n < bond.size(); n++)
+    {
+        longest = std::max(longest, bond[n]);
+    }
+    EXPECT_NEAR(bond[0], longest, 0.02*(bond[0] - r0));
 }
 
 TEST_F (MolHandlerTest, MethaneThiolNoFreq)

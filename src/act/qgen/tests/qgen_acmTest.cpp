@@ -485,6 +485,180 @@ TEST(EemEquationsTest, EqualChemicalPotential)
     EXPECT_GT(full, 0.1);
 }
 
+/*! \brief Charges of the alexandria charge model for a compound
+ * \param[in]  pd       The force field
+ * \param[in]  fileName The structure in the molecules
+ * \param[in]  qtotal   The total charge
+ * \param[out] atoms    The atoms with their charges
+ * \param[out] x        The coordinates
+ * \return whether there are charges
+ */
+bool acmCharges(ForceField             *pd,
+                const std::string      &fileName,
+                int                     qtotal,
+                std::vector<ActAtom>   *atoms,
+                std::vector<gmx::RVec> *x)
+{
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Warning);
+    std::vector<MolProp> molprops;
+    double qtot = 0;
+    importFile(&msghandler, pd, gmx::test::TestFileManager::getInputFilePath("molecules/" + fileName),
+               &molprops, "minimum", JobType::OPT, false, &qtot, true);
+    EXPECT_TRUE(msghandler.ok());
+    if (!msghandler.ok() || molprops.empty())
+    {
+        return false;
+    }
+    ACTMol mol;
+    mol.Merge(&molprops[0]);
+    mol.GenerateTopology(&msghandler, pd, missingParameters::Ignore);
+    EXPECT_TRUE(msghandler.ok());
+    if (!msghandler.ok())
+    {
+        return false;
+    }
+    *atoms = mol.atomsConst();
+    *x     = mol.xOriginal();
+    QgenAcm qgen(&msghandler, pd, *atoms, mol.bondsConst(), qtotal);
+    auto    eqgen = qgen.generateCharges(&msghandler, fileName, pd, atoms, *x, mol.bondsConst());
+    EXPECT_EQ(eQgen::OK, eqgen) << qgen.status();
+    return eQgen::OK == eqgen;
+}
+
+/* Test: The charges of a diatomic follow from two equations,
+ * eta_0 q_0 + J q_1/2 + chi_0 = eta_1 q_1 + J q_0/2 + chi_1 and
+ * q_0 + q_1 = Q, so
+ * q_0 = (chi_1 - chi_0 + (eta_1 - J/2) Q)/(eta_0 + eta_1 - J)
+ * with J the Coulomb interaction between unit charges on the two atoms.
+ * For the neutral molecule and for both ions.
+ */
+TEST(EemEquationsTest, DiatomicClosedForm)
+{
+    ForceField *pd = getForceField("ACM-g1");
+    ASSERT_EQ(ChargeGenerationAlgorithm::EEM, pd->chargeGenerationAlgorithm());
+    ASSERT_EQ(ChargeDistributionType::Gaussian, pd->chargeDistribution());
+    const auto  entype = InteractionType::ELECTRONEGATIVITYEQUALIZATION;
+    const auto &eem    = pd->findForcesConst(entype);
+    const double toler = 1e-10;
+    const std::vector<double> neutral;
+    for (int qtotal : { 0, 1, -1 })
+    {
+        std::vector<ActAtom>   atoms;
+        std::vector<gmx::RVec> x;
+        ASSERT_TRUE(acmCharges(pd, "hydrogen-chloride.sdf", qtotal, &atoms, &x));
+        ASSERT_EQ(2u, atoms.size());
+        double chi[2], eta[2], zeta[2];
+        for (int i = 0; i < 2; i++)
+        {
+            const auto atype = pd->findParticleType(atoms[i].ffType());
+            const auto acm   = atype->interactionTypeToIdentifier(entype).id();
+            chi[i]  = eem.findParameterTypeConst(acm, "chi").value();
+            eta[i]  = eem.findParameterTypeConst(acm, "eta").value();
+            zeta[i] = atype->parameterConst(zetaName).value();
+        }
+        const double r  = std::sqrt(gmx::square(x[0][XX]-x[1][XX]) +
+                                    gmx::square(x[0][YY]-x[1][YY]) +
+                                    gmx::square(x[0][ZZ]-x[1][ZZ]));
+        // In eV, the unit of chi
+        const double J  = ONE_4PI_EPS0*Coulomb_GG(r, zeta[0], zeta[1])/ELECTRONVOLT;
+        const double q0 = (chi[1] - chi[0] + (eta[1] - 0.5*J)*qtotal)/(eta[0] + eta[1] - J);
+        EXPECT_NEAR(q0, atoms[0].charge(), toler) << "total charge " << qtotal;
+        EXPECT_NEAR(qtotal - q0, atoms[1].charge(), toler) << "total charge " << qtotal;
+        if (0 == qtotal)
+        {
+            // Chlorine is the first atom and the more electronegative one
+            EXPECT_EQ("Cl", atoms[0].element());
+            EXPECT_LT(q0, -0.05);
+        }
+    }
+}
+
+/*! \brief Charges of a compound for split charge equilibration without bond corrections
+ * \param[in]  model    The force field, which must use split charge equilibration
+ * \param[in]  fileName The structure in the molecules
+ * \param[in]  qtotal   The total charge
+ * \param[out] qfile    The charges for the force field as it is in the file
+ * \param[out] qsqe     The charges for split charge equilibration without
+ *                      bond corrections: no bond hardness and no difference
+ *                      in electronegativity
+ * \param[out] qeem     The charges of the electronegativity equalization
+ *                      with the same parameters of the atoms
+ */
+void withoutBondCorrections(const std::string   &model,
+                            const std::string   &fileName,
+                            int                  qtotal,
+                            std::vector<double> *qfile,
+                            std::vector<double> *qsqe,
+                            std::vector<double> *qeem)
+{
+    // A force field of our own, since it is changed
+    ForceField pd;
+    readForceField(gmx::test::TestFileManager::getInputFilePath("forcefields/" + model + ".xml"), &pd);
+    ASSERT_EQ(ChargeGenerationAlgorithm::SQE, pd.chargeGenerationAlgorithm());
+    ASSERT_TRUE(pd.interactionPresent(InteractionType::BONDCORRECTIONS));
+    ASSERT_FALSE(pd.polarizable());
+    const auto charges = [&](std::vector<double> *q)
+    {
+        std::vector<ActAtom>   atoms;
+        std::vector<gmx::RVec> x;
+        ASSERT_TRUE(acmCharges(&pd, fileName, qtotal, &atoms, &x));
+        for (const auto &a : atoms)
+        {
+            q->push_back(a.charge());
+        }
+    };
+    charges(qfile);
+    for (auto &plist : *pd.findForces(InteractionType::BONDCORRECTIONS)->parameters())
+    {
+        for (auto &param : plist.second)
+        {
+            param.second.forceSetValue(0);
+        }
+    }
+    charges(qsqe);
+    pd.setChargeGenerationAlgorithm(ChargeGenerationAlgorithm::EEM);
+    charges(qeem);
+}
+
+/* Test: Split charge equilibration moves charge over the bonds. Without
+ * bond hardness and without difference in electronegativity of the bonds
+ * it minimizes the same energy as the electronegativity equalization, and
+ * in a molecule without rings the charges over the bonds can give any
+ * distribution of the charges, so the two give the same charges. For a
+ * neutral molecule and for an ion, where the charge is first divided
+ * equally over the atoms.
+ */
+TEST(EemEquationsTest, SqeWithoutBondCorrectionsIsEem)
+{
+    struct Compound
+    {
+        std::string fileName;
+        int         qtotal;
+    };
+    for (const auto &c : { Compound{ "1-butanol.pdb", 0 }, Compound{ "guanidinium.sdf", 1 },
+                           Compound{ "acetate.sdf", -1 } })
+    {
+        SCOPED_TRACE(c.fileName);
+        std::vector<double> qfile, qsqe, qeem;
+        withoutBondCorrections("ACS-g1", c.fileName, c.qtotal, &qfile, &qsqe, &qeem);
+        ASSERT_FALSE(qsqe.empty());
+        ASSERT_EQ(qsqe.size(), qeem.size());
+        ASSERT_EQ(qsqe.size(), qfile.size());
+        double diff = 0, change = 0;
+        for (size_t i = 0; i < qsqe.size(); i++)
+        {
+            diff   = std::max(diff, std::abs(qsqe[i] - qeem[i]));
+            change = std::max(change, std::abs(qsqe[i] - qfile[i]));
+        }
+        EXPECT_LT(diff, 1e-10);
+        // The bond corrections of the force field do change the charges
+        EXPECT_GT(change, 0.01);
+        EXPECT_NEAR(c.qtotal, std::accumulate(qsqe.begin(), qsqe.end(), 0.0), 1e-10);
+        EXPECT_NEAR(c.qtotal, std::accumulate(qeem.begin(), qeem.end(), 0.0), 1e-10);
+    }
+}
+
 /*! \brief The net charges of the atoms
  * \param[in] mol The compound with charges
  * \param[in] x   The coordinates

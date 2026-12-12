@@ -651,6 +651,80 @@ TEST_F(SecondVirialFlexibleTest, FrozenMonomersSameAsRigidShells)
     frozenSameAsRigid("SWM4-NDP.xml", 2);
 }
 
+// Test: The second virial of a dimer of two different compounds does not
+// depend on which one comes first: the classical part and the correction
+// of the forces are the same, and the corrections of the torques, each
+// with the moments of inertia of its own compound, change places. On the
+// grid of orientations the first compound is not rotated about the line
+// between the compounds, the results of both orders agree within 1e-6
+// cm^3/mol nevertheless.
+TEST_F(SecondVirialFlexibleTest, HeteroDimerSwapped)
+{
+    // Water first instead of methanol
+    const std::string swapped = fileManager().getTemporaryFilePath("water#methanol.pdb");
+    {
+        std::ifstream            in(fileManager().getInputFilePath("molecules/methanol#water.pdb"));
+        std::vector<std::string> methanol, water;
+        for (std::string line; std::getline(in, line); )
+        {
+            if (line.rfind("HETATM", 0) == 0)
+            {
+                (line.find("HOH") != std::string::npos ? water : methanol).push_back(line);
+            }
+        }
+        ASSERT_EQ(6u, methanol.size());
+        ASSERT_EQ(3u, water.size());
+        std::ofstream out(swapped);
+        out << "COMPND    water_methanol\n";
+        int serial = 1;
+        for (const auto *lines : { &water, &methanol })
+        {
+            for (auto line : *lines)
+            {
+                out << line.replace(6, 5, gmx::formatString("%5d", serial++)) << "\n";
+            }
+        }
+        out << "CONECT    1    2    3\nCONECT    4    5    6\nCONECT    6    4    7    8    9\nEND\n";
+    }
+    std::map<std::string, nlohmann::json> result;
+    for (const std::string order : { "methanol-water", "water-methanol" })
+    {
+        auto o = options(order, "ACS-g1.xml", 7776);
+        o.compounds.setFileName(order == "methanol-water" ?
+                                fileManager().getInputFilePath("molecules/methanol#water.pdb") : swapped);
+        o.rerun.gendimers()->setGaussGrid(6, 6, 6);
+        o.rerun.gendimers()->setDistances(0.15, 1.2, 43);
+        o.rerun.gendimers()->finishSettings();
+        result[order] = run(o);
+    }
+    for (const std::string T : { "T = 400 K", "T = 500 K" })
+    {
+        SCOPED_TRACE(T);
+        ASSERT_TRUE(result["methanol-water"].contains(T) && result["water-methanol"].contains(T));
+        const auto &mw = result["methanol-water"][T];
+        const auto &wm = result["water-methanol"][T];
+        const auto value = [](const nlohmann::json &js, const char *key) { return jsonNumber(js[key]); };
+        // In cm^3/mol, the classical part is of the order of one with this force field
+        const double toler = gmx::test::precisionTolerance(1e-4, 1e-3);
+        for (const char *key : { "B2(Classical)", "B2(Force)", "B2(Total)" })
+        {
+            EXPECT_NEAR(value(mw, key), value(wm, key), toler) << key;
+        }
+        EXPECT_NEAR(value(mw, "B2(Torque1)"), value(wm, "B2(Torque2)"), toler);
+        EXPECT_NEAR(value(mw, "B2(Torque2)"), value(wm, "B2(Torque1)"), toler);
+        // Water has the smaller moments of inertia and the larger correction
+        EXPECT_GT(value(mw, "B2(Torque1)"), 0.02);
+        EXPECT_GT(value(mw, "B2(Torque2)"), 1.5*value(mw, "B2(Torque1)"));
+        EXPECT_GT(value(mw, "B2(Force)"), 0.05);
+        for (const auto *js : { &mw, &wm })
+        {
+            EXPECT_NEAR(value(*js, "B2(Classical)") + value(*js, "B2(Force)") +
+                        0.5*(value(*js, "B2(Torque1)") + value(*js, "B2(Torque2)")),
+                        value(*js, "B2(Total)"), 1e-4);
+        }
+    }
+}
+
 TEST_F(SecondVirialFlexibleTest, SameSeedSameResult)
 {
     std::vector<double> b2;
@@ -1107,6 +1181,124 @@ TEST(B2DataTest, TorqueCorrection)
     const auto res2     = integrateSynthetic(0, 0, F2, tau, { 18, 18 }, { I, I2 }, beta);
     EXPECT_DOUBLE_EQ(res.torque1, res2.torque1);
     EXPECT_NEAR(0.5*res.torque2, res2.torque2, 1e-12*res.torque2);
+}
+
+/*! \brief Integral over x from zero to infinity of exp(-a x^-12) x^-s
+ * \param[in] a The prefactor in the exponent, positive
+ * \param[in] s The power, larger than one
+ * \return Gamma((s-1)/12) a^((1-s)/12) / 12
+ */
+double repulsionIntegral(double a, double s)
+{
+    return std::tgamma((s-1)/12)*std::pow(a, (1-s)/12)/12;
+}
+
+/* Test: The second virial coefficient of the Lennard-Jones potential
+ * 4 eps ((sigma/r)^12 - (sigma/r)^6) is known as a series in the reduced
+ * temperature T* = kT/eps (Hirschfelder, Curtiss and Bird, Molecular
+ * theory of gases and liquids, 1954, Eqn. 3.6-3),
+ * B2 = -(2 pi sigma^3/3) sum_j 2^(j+1/2)/(4 j!) Gamma((2j-1)/4) T*^(-(2j+1)/4)
+ * and so is the first quantum correction, which is
+ * 2 pi hbar^2 beta^3/(12 m) times the integral of exp(-beta u) u'^2 r^2.
+ * With exp(4 x^-6/T*) as a series, both are sums of integrals of
+ * exp(-4 x^-12/T*) times a power of x = r/sigma. The grid ends at a finite
+ * distance, beyond which the Mayer function is -beta u within 1e-9.
+ */
+TEST(B2DataTest, LennardJonesSeries)
+{
+    // Argon, numbers from Hirschfelder, Curtiss & Bird
+    const double sigma = 0.3405;
+    const double eps   = 119.8*BOLTZ;
+    const double mass  = 39.948;
+    // From below the critical temperature to far above the Boyle
+    // temperature, T* = 3.418, where B2 changes sign.
+    const std::vector<double> Tstar = { 0.7, 1.0, 1.5, 2.5, 3.3, 3.5, 5, 10, 30, 100 };
+    std::vector<double>       Temperature;
+    for (const auto ts : Tstar)
+    {
+        Temperature.push_back(ts*eps/BOLTZ);
+    }
+    // As the dimers of b2: the grid starts at a distance where the Mayer function is -1
+    const double x0    = 0.1;
+    const double bw    = 0.0001;
+    const int    nbins = 100001;
+    const double rmax  = x0 + (nbins-1)*bw;
+    B2Data       b2data(nbins, Temperature);
+    const gmx::RVec zero = { 0, 0, 0 };
+    for (int i = 0; i < nbins; i++)
+    {
+        double r  = x0 + i*bw;
+        double s6 = std::pow(sigma/r, 6);
+        double u  = 4*eps*(s6*s6 - s6);
+        double f  = 4*eps*(12*s6*s6 - 6*s6)/r;
+        for (size_t iTemp = 0; iTemp < Temperature.size(); iTemp++)
+        {
+            double boltzmann = std::exp(-u/(BOLTZ*Temperature[iTemp]));
+            b2data.addData(iTemp, i, r, boltzmann-1, boltzmann*f*f, boltzmann*f*f, zero, zero);
+        }
+    }
+    const double b0       = 2*M_PI*std::pow(sigma, 3)/3;
+    double       previous = 0;
+    for (size_t iTemp = 0; iTemp < Temperature.size(); iTemp++)
+    {
+        SCOPED_TRACE(gmx::formatString("T* = %g", Tstar[iTemp]));
+        const double beta = 1.0/(BOLTZ*Temperature[iTemp]);
+        // The classical series
+        double series = 0, jfac = 1;
+        for (int j = 0; j < 200; j++)
+        {
+            if (j > 0)
+            {
+                jfac *= j;
+            }
+            series -= std::pow(2.0, j+0.5)/(4*jfac)*std::tgamma((2*j-1)/4.0)*std::pow(Tstar[iTemp], -(2*j+1)/4.0);
+        }
+        // The Mayer function beyond the grid is 4 beta eps (sigma/r)^6
+        const double tail = 2*M_PI*4*beta*eps*std::pow(sigma, 6)/(3*std::pow(rmax, 3));
+        // The integral of exp(-beta u) u'^2 r^2
+        const double a = 4/Tstar[iTemp];
+        double       integral = 0, aj = 1;
+        jfac = 1;
+        for (int j = 0; j < 200; j++)
+        {
+            if (j > 0)
+            {
+                jfac *= j;
+                aj   *= a;
+            }
+            integral += (aj/jfac)*(144*repulsionIntegral(a, 24+6*j) - 144*repulsionIntegral(a, 18+6*j) +
+                                   36*repulsionIntegral(a, 12+6*j));
+        }
+        integral *= 16*eps*eps*sigma;
+        const double quantum = 2*M_PI*gmx::square(PLANCK/(2*M_PI))*std::pow(beta, 3)/(12*mass)*integral;
+
+        MsgHandler msghandler;
+        double     Bclass, BqmForce, BqmTorque1, BqmTorque2;
+        b2data.integrate(&msghandler, iTemp, beta, { mass, mass }, { zero, zero },
+                         &Bclass, &BqmForce, &BqmTorque1, &BqmTorque2);
+        EXPECT_TRUE(msghandler.ok());
+        EXPECT_NEAR(b0*series + tail, Bclass, 1e-7*b0);
+        EXPECT_NEAR(quantum, BqmForce, 1e-7*quantum);
+        EXPECT_EQ(0, BqmTorque1);
+        EXPECT_EQ(0, BqmTorque2);
+        // The correction is positive and small for argon, 3.6 % of
+        // 2 pi sigma^3/3 at the lowest temperature
+        EXPECT_GT(BqmForce, 0);
+        EXPECT_LT(BqmForce, 0.05*b0);
+        // B2 rises with the temperature here: the maximum is at T* = 25
+        if (iTemp > 0 && Tstar[iTemp] < 25)
+        {
+            EXPECT_GT(Bclass, previous);
+        }
+        previous = Bclass;
+        // Negative below the Boyle temperature, positive above
+        EXPECT_EQ(Tstar[iTemp] > 3.418, Bclass > 0);
+        if (Tstar[iTemp] == 1.0)
+        {
+            // The tabulated value, B2/b0 = -2.5381
+            EXPECT_NEAR(-2.5381, (Bclass-tail)/b0, 5e-5);
+        }
+    }
 }
 
 // Test: Axes with zero moment of inertia (linear molecules) do not contribute

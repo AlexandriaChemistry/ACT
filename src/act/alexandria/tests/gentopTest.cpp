@@ -49,20 +49,27 @@
 
 #include "act/alexandria/alex_modules.h"
 #include "act/alexandria/gentop.h"
+#include "act/alexandria/gromacs_top.h"
 #include "act/basics/chargemodel.h"
 #include "act/basics/identifier.h"
 #include "act/basics/interactiontype.h"
+#include "act/basics/msg_handler.h"
 #include "act/forcefield/forcefield.h"
 #include "act/forcefield/forcefield_parameter.h"
 #include "act/forcefield/forcefield_xml.h"
+#include "act/forces/forcecomputer.h"
+#include "act/import/import.h"
 #include "act/molprop/experiment.h"
 #include "act/molprop/molprop.h"
 #include "act/molprop/molprop_xml.h"
 #include "act/testutils/output_checks.h"
+#include "act/topology/actmol.h"
+#include "gromacs/math/vectypes.h"
 #include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/stringutil.h"
 #include "testutils/cmdlinetest.h"
 #include "testutils/refdata.h"
+#include "testutils/testasserts.h"
 #include "testutils/testfilemanager.h"
 
 namespace alexandria
@@ -345,7 +352,8 @@ protected:
         std::map<std::string, size_t> natoms = { { "bonds", 2 }, { "angles", 3 }, { "dihedrals", 4 } };
         std::map<std::pair<std::string, int>, size_t> nparams = {
             { { "bonds", 1 }, 2 }, { { "bonds", 3 }, 3 },
-            { { "angles", 1 }, 2 }, { { "angles", 5 }, 4 }, { { "angles", 9 }, 2 },
+            { { "angles", 1 }, 2 }, { { "angles", 3 }, 3 }, { { "angles", 4 }, 4 },
+            { { "angles", 5 }, 4 }, { { "angles", 6 }, 6 }, { { "angles", 9 }, 2 },
             { { "dihedrals", 1 }, 3 }, { { "dihedrals", 2 }, 2 }, { { "dihedrals", 3 }, 6 }
         };
         for (const auto &s : top)
@@ -1255,6 +1263,432 @@ TEST_F(GentopTest, OtherFunctions)
         }
     }
     EXPECT_GT(nfourier, 0);
+}
+
+//! A position or a vector in double precision, whatever the precision of the build
+using DVec = std::array<double, 3>;
+
+//! \return a - b
+DVec operator-(const DVec &a, const DVec &b)
+{
+    return { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+}
+
+//! \return the inner product
+double inner(const DVec &a, const DVec &b)
+{
+    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+}
+
+//! \return the outer product
+DVec outer(const DVec &a, const DVec &b)
+{
+    return { a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0] };
+}
+
+//! \return the length
+double length(const DVec &a)
+{
+    return std::sqrt(inner(a, a));
+}
+
+//! \return the angle between two vectors in radians
+double vectorAngle(const DVec &a, const DVec &b)
+{
+    return std::atan2(length(outer(a, b)), inner(a, b));
+}
+
+/*! \brief The dihedral angle of four positions in the convention of GROMACS
+ * \return the angle between the planes i, j, k and j, k, l in radians, zero
+ *         for cis, with the sign of the IUPAC convention
+ */
+double dihedralAngle(const DVec &xi, const DVec &xj, const DVec &xk, const DVec &xl)
+{
+    const DVec rij = xi - xj;
+    const DVec rkj = xk - xj;
+    const DVec rkl = xk - xl;
+    const DVec m   = outer(rij, rkj);
+    const DVec n   = outer(rkj, rkl);
+    const auto phi = vectorAngle(m, n);
+    return inner(rij, n) < 0 ? -phi : phi;
+}
+
+/*! \brief The energies of a molecule from a GROMACS topology
+ *
+ * The functions are those of the reference manual of GROMACS, with the
+ * parameters in the order and the units of the topology:
+ * - bonds 1: k (r - b)^2/2 with b, k
+ * - bonds 3: D (1 - exp(-beta (r - b)))^2 with b, D, beta
+ * - angles 1: k (theta - theta0)^2/2 with theta0, k
+ * - angles 3: k (rij - r1)(rkj - r2) with r1, r2, k
+ * - angles 4: k (rik - r3)(rij - r1 + rkj - r2) with r1, r2, r3, k
+ * - angles 5: k (theta - theta0)^2/2 + kub (rik - r13)^2/2 with theta0, k, r13, kub
+ * - angles 6: the sum of Cn (theta - theta0)^n with theta0, C0 to C4
+ * - angles 9: k |xj - a xi - (1 - a) xk|^2/2 with a, k
+ * - dihedrals 1: k (1 + cos(n phi - phis)) with phis, k, n
+ * - dihedrals 2: k (xi - xi0)^2/2 with xi0, k
+ * - dihedrals 3: the sum of Cn cos^n(phi - 180) with C0 to C5
+ * - Lennard-Jones 4 epsilon ((sigma/r)^12 - (sigma/r)^6) with sigma and
+ *   epsilon of nonbond_params and the Coulomb energy of the charges of
+ *   the atoms, for all pairs that are not excluded by the exclusions and
+ *   by the bonds, see expectedExclusionPairs.
+ * Angles are in degrees in the topology.
+ * \param[in]  top       The topology
+ * \param[in]  x         The positions of all particles (nm)
+ * \param[out] functions The sections and function numbers that are used, as "bonds 1"
+ * \param[out] vdwRounding What the six digits of sigma and epsilon in the
+ *                         topology can change in the van der Waals energy (kJ/mol)
+ * \return the energy of each interaction type of ACT (kJ/mol)
+ */
+std::map<InteractionType, double> gromacsEnergies(const Topology          &top,
+                                                  const std::vector<DVec> &x,
+                                                  std::set<std::string>   *functions,
+                                                  double                  *vdwRounding)
+{
+    *vdwRounding = 0;
+    std::map<InteractionType, double> energies;
+    const double                      deg2rad = M_PI/180;
+    // The parameters of a line after the atoms and the function
+    const auto params = [](const TopLine &line, size_t natoms, size_t nparams)
+    {
+        std::vector<double> p;
+        EXPECT_EQ(natoms + 1 + nparams, line.fields.size()) << line.comment;
+        for (size_t k = natoms + 1; k < line.fields.size(); k++)
+        {
+            p.push_back(std::stod(line.fields[k]));
+        }
+        p.resize(nparams, 0.0);
+        return p;
+    };
+    // The positions of the first atoms of a line
+    const auto positions = [&x](const TopLine &line, size_t natoms)
+    {
+        std::vector<DVec> xx;
+        for (size_t k = 0; k < natoms; k++)
+        {
+            xx.push_back(x.at(std::stoi(line.fields.at(k)) - 1));
+        }
+        return xx;
+    };
+    for (const auto &b : section(top, "bonds"))
+    {
+        const auto   xx   = positions(b, 2);
+        const double r    = length(xx[0] - xx[1]);
+        const int    func = std::stoi(b.fields[2]);
+        functions->insert("bonds " + b.fields[2]);
+        if (1 == func)
+        {
+            const auto p = params(b, 2, 2);
+            energies[InteractionType::BONDS] += 0.5*p[1]*(r - p[0])*(r - p[0]);
+        }
+        else if (3 == func)
+        {
+            const auto   p = params(b, 2, 3);
+            const double e = 1 - std::exp(-p[2]*(r - p[0]));
+            energies[InteractionType::BONDS] += p[1]*e*e;
+        }
+        else
+        {
+            ADD_FAILURE() << "No function for bonds " << func;
+        }
+    }
+    for (const auto &a : section(top, "angles"))
+    {
+        const auto   xx    = positions(a, 3);
+        const double rij   = length(xx[0] - xx[1]);
+        const double rkj   = length(xx[2] - xx[1]);
+        const double rik   = length(xx[0] - xx[2]);
+        const double theta = vectorAngle(xx[0] - xx[1], xx[2] - xx[1]);
+        const int    func  = std::stoi(a.fields[3]);
+        functions->insert("angles " + a.fields[3]);
+        if (1 == func)
+        {
+            const auto   p  = params(a, 3, 2);
+            const double dt = theta - deg2rad*p[0];
+            energies[InteractionType::ANGLES] += 0.5*p[1]*dt*dt;
+        }
+        else if (3 == func)
+        {
+            const auto p = params(a, 3, 3);
+            energies[InteractionType::ANGLES] += p[2]*(rij - p[0])*(rkj - p[1]);
+        }
+        else if (4 == func)
+        {
+            const auto p = params(a, 3, 4);
+            energies[InteractionType::ANGLES] += p[3]*(rik - p[2])*(rij - p[0] + rkj - p[1]);
+        }
+        else if (5 == func)
+        {
+            const auto   p  = params(a, 3, 4);
+            const double dt = theta - deg2rad*p[0];
+            energies[InteractionType::ANGLES] += 0.5*p[1]*dt*dt + 0.5*p[3]*(rik - p[2])*(rik - p[2]);
+        }
+        else if (6 == func)
+        {
+            const auto   p  = params(a, 3, 6);
+            const double dt = theta - deg2rad*p[0];
+            for (int n = 0; n < 5; n++)
+            {
+                energies[InteractionType::ANGLES] += p[1+n]*std::pow(dt, n);
+            }
+        }
+        else if (9 == func)
+        {
+            const auto p = params(a, 3, 2);
+            DVec       dr;
+            for (int m = 0; m < 3; m++)
+            {
+                dr[m] = xx[1][m] - p[0]*xx[0][m] - (1 - p[0])*xx[2][m];
+            }
+            energies[InteractionType::LINEAR_ANGLES] += 0.5*p[1]*inner(dr, dr);
+        }
+        else
+        {
+            ADD_FAILURE() << "No function for angles " << func;
+        }
+    }
+    for (const auto &d : section(top, "dihedrals"))
+    {
+        const auto   xx   = positions(d, 4);
+        const double phi  = dihedralAngle(xx[0], xx[1], xx[2], xx[3]);
+        const int    func = std::stoi(d.fields[4]);
+        functions->insert("dihedrals " + d.fields[4]);
+        if (1 == func)
+        {
+            const auto p = params(d, 4, 3);
+            energies[InteractionType::PROPER_DIHEDRALS] += p[1]*(1 + std::cos(p[2]*phi - deg2rad*p[0]));
+        }
+        else if (2 == func)
+        {
+            const auto p  = params(d, 4, 2);
+            double     dp = phi - deg2rad*p[0];
+            // Between -180 and 180 degrees
+            dp -= 2*M_PI*std::round(dp/(2*M_PI));
+            energies[InteractionType::IMPROPER_DIHEDRALS] += 0.5*p[1]*dp*dp;
+        }
+        else if (3 == func)
+        {
+            const auto   p      = params(d, 4, 6);
+            const double cospsi = std::cos(phi - M_PI);
+            for (int n = 0; n < 6; n++)
+            {
+                energies[InteractionType::PROPER_DIHEDRALS] += p[n]*std::pow(cospsi, n);
+            }
+        }
+        else
+        {
+            ADD_FAILURE() << "No function for dihedrals " << func;
+        }
+    }
+    // The pairs that are not excluded
+    const auto atoms = section(top, "atoms");
+    EXPECT_EQ(x.size(), atoms.size());
+    auto       excluded  = exclusionPairs(top);
+    const auto generated = expectedExclusionPairs(top);
+    excluded.insert(generated.begin(), generated.end());
+    std::map<std::pair<std::string, std::string>, std::pair<double, double>> lj;
+    for (const auto &np : section(top, "nonbond_params"))
+    {
+        const std::pair<double, double> sigmaEpsilon = { std::stod(np.fields[3]), std::stod(np.fields[4]) };
+        lj[{ np.fields[0], np.fields[1] }] = sigmaEpsilon;
+        lj[{ np.fields[1], np.fields[0] }] = sigmaEpsilon;
+    }
+    // The charge is the last but one field: the residue name can be empty
+    const auto charge = [](const TopLine &atom)
+    {
+        return std::stod(atom.fields.at(atom.fields.size() - 2));
+    };
+    // The electric conversion factor of GROMACS (kJ nm/mol e^2)
+    const double one4PiEps0 = 138.935458;
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        for (size_t j = i + 1; j < atoms.size(); j++)
+        {
+            if (excluded.count({ static_cast<int>(i + 1), static_cast<int>(j + 1) }) > 0)
+            {
+                continue;
+            }
+            const double r = length(x[i] - x[j]);
+            energies[InteractionType::ELECTROSTATICS] += one4PiEps0*charge(atoms[i])*charge(atoms[j])/r;
+            const auto pair = lj.find({ atoms[i].fields[1], atoms[j].fields[1] });
+            if (pair != lj.end())
+            {
+                const double sr6 = std::pow(pair->second.first/r, 6);
+                energies[InteractionType::VDW] += 4*pair->second.second*(sr6*sr6 - sr6);
+                // A relative change of 5e-6 of sigma and of epsilon at most
+                *vdwRounding += 5e-6*4*pair->second.second*(13*sr6*sr6 + 7*sr6);
+            }
+        }
+    }
+    return energies;
+}
+
+//! A molecule and a force field for the energies of GROMACS
+struct GromacsEnergyCase
+{
+    //! The force field
+    std::string           forceField;
+    //! The structure
+    std::string           molecule;
+    //! The functions of GROMACS that the topology has to have, as "bonds 1"
+    std::set<std::string> functions;
+    //! Whether GROMACS has the charges and the van der Waals potential of the force field
+    bool                  nonbonded;
+};
+
+// Test: The energy functions of GROMACS with the parameters of the topology
+// give the energies of ACT for each interaction type, for a structure off
+// the minimum of all interactions. That is, the function numbers, the order
+// and the units of the parameters, the atoms and the exclusions in the
+// topology are those of the force field. All functions for bonds, angles and
+// dihedrals that ACT writes are covered, but for the quartic angle, of
+// which QuarticTest has the energy and the forces from GROMACS itself. The
+// constant energy of the bonds, which GROMACS does not have, is in a comment
+// in the topology. With point charges and a Lennard-Jones potential the
+// Coulomb and van der Waals energies are the same as well, within and
+// between molecules, also with a virtual site.
+TEST_F(GentopTest, GromacsFormulasGiveTheEnergiesOfACT)
+{
+    const std::vector<GromacsEnergyCase> cases = {
+        { "ACS-g1.xml", "acetone.sdf", { "bonds 1", "angles 1", "dihedrals 1", "dihedrals 2" }, false },
+        { "ACS-g1.xml", "acetonitrile.sdf", { "bonds 1", "angles 1", "angles 9" }, false },
+        { "ACS-g1.xml", "cyanoacetylene.sdf", { "bonds 1", "angles 9" }, false },
+        { "ACS-g-dih.xml", "acetone.sdf", { "bonds 3", "angles 5", "dihedrals 3", "dihedrals 2" }, false },
+        { "TIP4P-Flex.xml", "water.sdf", { "bonds 3", "angles 3", "angles 4", "angles 5" }, true },
+        { "TIP4P-Flex.xml", "water_dimer.sdf", { "bonds 3", "angles 3", "angles 4", "angles 5" }, true },
+        { "lj-pc-trained.xml", "methanol-water.sdf", { "bonds 1", "angles 1", "dihedrals 3" }, true },
+        { "lj-pc-trained.xml", "1-butanol.pdb", { "bonds 1", "angles 1", "dihedrals 3" }, true }
+    };
+    for (const auto &c : cases)
+    {
+        SCOPED_TRACE(c.forceField + " " + c.molecule);
+        ForceField pd;
+        readForceField(fileManager().getInputFilePath("forcefields/" + c.forceField), &pd);
+        MsgHandler msghandler;
+        msghandler.setPrintLevel(ACTStatus::Warning);
+        std::vector<MolProp> molprops;
+        double               qtot = 0;
+        importFile(&msghandler, &pd, fileManager().getInputFilePath("molecules/" + c.molecule),
+                   &molprops, "minimum", JobType::OPT, false, &qtot, true);
+        ASSERT_TRUE(msghandler.ok());
+        ASSERT_EQ(1u, molprops.size());
+        ACTMol mol;
+        mol.Merge(&molprops[0]);
+        mol.GenerateTopology(&msghandler, &pd, missingParameters::Ignore);
+        ASSERT_TRUE(msghandler.ok());
+        auto                   x = mol.xOriginal();
+        std::vector<gmx::RVec> forces(x.size());
+        const ForceComputer    forceComp;
+        mol.generateCharges(&msghandler, &pd, &forceComp, pd.chargeGenerationAlgorithm(), &x, &forces);
+        ASSERT_TRUE(msghandler.ok());
+        // Off the minimum of all interactions
+        for (size_t i = 0; i < x.size(); i++)
+        {
+            for (int m = 0; m < DIM; m++)
+            {
+                x[i][m] += 0.004*std::sin(1.3*i + 2.1*m + 0.4);
+            }
+        }
+        std::map<InteractionType, double> act;
+        forces.assign(x.size(), { 0, 0, 0 });
+        forceComp.compute(&msghandler, &pd, mol.topology(), &x, &forces, &act);
+        ASSERT_TRUE(msghandler.ok());
+        // The positions, with the virtual sites where ACT has put them
+        std::vector<DVec> xd;
+        for (const auto &xi : x)
+        {
+            xd.push_back({ xi[XX], xi[YY], xi[ZZ] });
+        }
+        const auto topName = fileManager().getTemporaryFilePath(c.molecule + ".top");
+        {
+            FILE *fp = fopen(topName.c_str(), "w");
+            ASSERT_NE(nullptr, fp);
+            print_top_header(&msghandler, fp, &pd, mol.topology(), {}, false);
+            write_top(&msghandler, fp, "molecule", mol.topology(), &pd);
+            fclose(fp);
+        }
+        const auto top = readTopology(topName);
+        checkBondeds(top);
+        std::set<std::string> functions;
+        double                vdwRounding = 0;
+        const auto            gromacs     = gromacsEnergies(top, xd, &functions, &vdwRounding);
+        EXPECT_EQ(c.functions, functions);
+        // The constant energy of the bonds is in a comment
+        double            offset = 0;
+        const std::string plus("in GROMACS plus ");
+        std::ifstream     in(topName);
+        for (std::string line; std::getline(in, line); )
+        {
+            const auto pos = line.find(plus);
+            if (pos != std::string::npos)
+            {
+                offset = std::stod(line.substr(pos + plus.size()));
+            }
+        }
+        // The energy of ACT, zero if it has none for an interaction type
+        const auto energy = [&act](InteractionType itype)
+        {
+            const auto e = act.find(itype);
+            return e == act.end() ? 0.0 : e->second;
+        };
+        // Nine digits of the parameters in the topology, of which the
+        // differences with the structure count
+        const double relative = gmx::test::precisionTolerance(3e-6, 5e-5);
+        int          nbonded  = 0;
+        for (auto itype : { InteractionType::BONDS, InteractionType::ANGLES, InteractionType::LINEAR_ANGLES,
+                            InteractionType::PROPER_DIHEDRALS, InteractionType::IMPROPER_DIHEDRALS })
+        {
+            SCOPED_TRACE(interactionTypeToString(itype));
+            const auto g = gromacs.find(itype);
+            if (g == gromacs.end())
+            {
+                // No such interactions in GROMACS, then there are none in ACT
+                EXPECT_EQ(0.0, energy(itype));
+                EXPECT_TRUE(!mol.topology()->hasEntry(itype) || mol.topology()->entry(itype).empty());
+                continue;
+            }
+            nbonded += 1;
+            EXPECT_NE(0.0, g->second);
+            double expected = g->second;
+            if (InteractionType::BONDS == itype)
+            {
+                // The offset has nine digits as well
+                expected += offset;
+                EXPECT_NEAR(energy(itype), expected, relative*std::abs(g->second) + 1e-8*std::abs(offset));
+            }
+            else
+            {
+                EXPECT_NEAR(energy(itype), expected, relative*std::abs(g->second));
+            }
+        }
+        EXPECT_GE(nbonded, 2);
+        if (c.nonbonded)
+        {
+            ASSERT_EQ(ChargeDistributionType::Point, pd.chargeDistribution());
+            ASSERT_EQ(Potential::LJ12_6, pd.findForcesConst(InteractionType::VDW).potential());
+            const auto coulomb = gromacs.find(InteractionType::ELECTROSTATICS);
+            const auto vdw     = gromacs.find(InteractionType::VDW);
+            // All pairs are excluded in a small molecule
+            const bool pairs   = coulomb != gromacs.end();
+            EXPECT_EQ(c.molecule != "water.sdf", pairs);
+            if (pairs)
+            {
+                ASSERT_TRUE(vdw != gromacs.end());
+                EXPECT_NE(0.0, coulomb->second);
+                EXPECT_NE(0.0, vdw->second);
+                EXPECT_NEAR(energy(InteractionType::ELECTROSTATICS), coulomb->second,
+                            gmx::test::precisionTolerance(1e-6, 1e-4)*std::abs(coulomb->second));
+                // Six digits for sigma and epsilon
+                const double actVdw = energy(InteractionType::DISPERSION) + energy(InteractionType::EXCHANGE);
+                EXPECT_NEAR(actVdw, vdw->second,
+                            vdwRounding + gmx::test::precisionTolerance(0, 5e-5)*std::abs(vdw->second));
+            }
+            else
+            {
+                EXPECT_EQ(0.0, energy(InteractionType::ELECTROSTATICS));
+            }
+        }
+    }
 }
 
 // Test: An include topology has only the molecule

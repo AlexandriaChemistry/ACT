@@ -1,0 +1,26 @@
+OPT/hydrogen-cyanide/hydrogen-cyanide3-opt.log.gz
+ OpenBabel07261715153D
+Psi4 MP2/aug-cc-pvtz optimization, energy -93.29192480 Hartree
+  3  2  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000   -1.6216 H   0  0  0  0  0  0  0  0  0  0  0  0
+    0.0000    0.0000   -0.5632 C   0  0  0  0  0  0  0  0  0  0  0  0
+    0.0000    0.0000    0.5993 N   0  0  0  0  0  0  0  0  0  0  0  0
+  1  2  1  0  0  0  0
+  2  3  3  0  0  0  0
+M  END
+>  <program>
+Psi4
+
+>  <basis>
+aug-cc-pvtz
+
+>  <method>
+MP2
+
+>  <energy>
+-93.29192480
+
+>  <energy_unit>
+Hartree
+
+$$$$

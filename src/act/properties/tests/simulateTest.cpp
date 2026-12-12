@@ -2197,7 +2197,10 @@ TEST_F(SimulateBeadsTest, ThermochemistryHydrogenFluoride)
     EXPECT_NEAR(tc["Enthalpy of formation"]["Harmonic"].get<double>() + extra,
                 average(tc, "Enthalpy of formation"), 1e-6);
     EXPECT_NEAR(error(tc, "Internal energy"), error(tc, "Enthalpy of formation"), 1e-9);
-    EXPECT_NEAR(20.82, average(tc, "Heat capacity cV"), 8.0);
+    // The heat capacity comes from the fluctuations of the energy, with
+    // a standard error of 1.2 J/mol K here
+    EXPECT_NEAR(20.82, average(tc, "Heat capacity cV"), 7.0);
+    EXPECT_LT(error(tc, "Heat capacity cV"), 2.0);
     EXPECT_NEAR(average(tc, "Heat capacity cV") + RGAS, average(tc, "Heat capacity cP"), 1e-6);
     EXPECT_NEAR(173.83, average(tc, "Standard entropy"), 2.0);
     EXPECT_NEAR(average(tc, "Enthalpy") - 298.15*average(tc, "Standard entropy")/KILO,
@@ -2278,7 +2281,9 @@ TEST_F(SimulateBeadsTest, ThermochemistryClassicalAndWithoutEntropy)
         EXPECT_TRUE(tc["Zero point energy"].contains("Harmonic"));
         EXPECT_FALSE(tc["Zero point energy"].contains("Average"));
         EXPECT_NEAR(6*BOLTZ*T, average(tc, "Internal energy"), 0.5);
-        EXPECT_NEAR(6*RGAS, average(tc, "Heat capacity cV"), 8.0);
+        // Six times the standard error of 0.5 J/mol K
+        EXPECT_NEAR(6*RGAS, average(tc, "Heat capacity cV"), 3.0);
+        EXPECT_LT(error(tc, "Heat capacity cV"), 1.0);
         // The quantum oscillators have a zero point energy and hardly a heat capacity
         EXPECT_GT(tc["Internal energy"]["Harmonic"].get<double>(), 40.0);
         EXPECT_GT(tc["Heat capacity cV"]["Harmonic"].get<double>(), 3*RGAS);

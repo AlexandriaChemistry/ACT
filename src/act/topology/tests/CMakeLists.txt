@@ -42,6 +42,7 @@ gmx_add_unit_test(
     # files with code for tests
     actmolLowTest.cpp
     symmetrizeChargesTest.cpp
+    topologyCountsTest.cpp
     topologyTest.cpp
     )
 target_link_libraries(${exename} actLib ${GMX_EXE_LINKER_FLAGS})

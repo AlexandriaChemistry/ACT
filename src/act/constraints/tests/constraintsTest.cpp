@@ -54,6 +54,7 @@
 #include "gromacs/math/vectypes.h"
 #include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/real.h"
+#include "gromacs/utility/stringutil.h"
 #include "testutils/cmdlinetest.h"
 #include "testutils/refdata.h"
 #include "testutils/testasserts.h"
@@ -329,6 +330,226 @@ TEST(ConstrainerTest, Frozen)
         rvec  dx;
         rvec_sub(coords[p[0]], coords[p[1]], dx);
         EXPECT_NEAR(ccc.length(c), norm(dx), toler*ccc.length(c));
+    }
+}
+
+/*! \brief The sums of mass times a change, and of its moment around the origin
+ * \param[in]  mass   The masses
+ * \param[in]  x      The positions for the moment
+ * \param[in]  before The values before
+ * \param[in]  after  The values after
+ * \param[out] sum    sum_i m_i (after_i - before_i)
+ * \param[out] moment sum_i m_i x_i cross (after_i - before_i)
+ * \param[out] scale  sum_i m_i |after_i - before_i|
+ */
+template <typename X, typename V>
+static void changeSums(const std::vector<double> &mass,
+                       const std::vector<X>      &x,
+                       const std::vector<V>      &before,
+                       const std::vector<V>      &after,
+                       gmx::DVec                 *sum,
+                       gmx::DVec                 *moment,
+                       double                    *scale)
+{
+    *sum    = { 0, 0, 0 };
+    *moment = { 0, 0, 0 };
+    *scale  = 0;
+    for (size_t i = 0; i < mass.size(); i++)
+    {
+        double d[DIM], xi[DIM], d2 = 0;
+        for (int m = 0; m < DIM; m++)
+        {
+            d[m]       = static_cast<double>(after[i][m]) - before[i][m];
+            xi[m]      = x[i][m];
+            (*sum)[m] += mass[i]*d[m];
+            d2        += d[m]*d[m];
+        }
+        (*moment)[XX] += mass[i]*(xi[YY]*d[ZZ] - xi[ZZ]*d[YY]);
+        (*moment)[YY] += mass[i]*(xi[ZZ]*d[XX] - xi[XX]*d[ZZ]);
+        (*moment)[ZZ] += mass[i]*(xi[XX]*d[YY] - xi[YY]*d[XX]);
+        *scale        += mass[i]*std::sqrt(d2);
+    }
+}
+
+/* Test: SHAKE and RATTLE as molecular dynamics uses them. The reference
+ * coordinates satisfy the constraints, the coordinates after a step
+ * without constraints do not. The forces of the constraints act along the
+ * constrained pairs in the reference coordinates, in opposite directions
+ * on the two atoms, so they change neither the momentum, sum m dx = 0,
+ * nor the angular momentum, sum m x_ref cross dx = 0. The velocities
+ * change by the displacements divided by the time step. RATTLE then
+ * removes the velocities along the constraints with sum m dv = 0 and
+ * sum m x cross dv = 0. For bonds and angles, also in rings, with real
+ * coordinates and with coordinates in double precision, which are
+ * constrained to a tolerance below the precision of single.
+ */
+TEST(ConstrainerTest, ShakeAndRattleAsInDynamics)
+{
+    struct Case
+    {
+        const char    *file;
+        ConstraintType ctype;
+    };
+    auto *pd = getForceField("ACS-g1");
+    for (const auto &c : { Case{ "water-3-oep.log.pdb", ConstraintType::Bonds },
+                           Case{ "water-3-oep.log.pdb", ConstraintType::Angles },
+                           Case{ "acetone.sdf", ConstraintType::Bonds },
+                           Case{ "acetone.sdf", ConstraintType::Angles },
+                           Case{ "uracil.sdf", ConstraintType::Bonds },
+                           Case{ "uracil.sdf", ConstraintType::Angles },
+                           Case{ "pyridine.sdf", ConstraintType::Angles } })
+    {
+        std::vector<ACTMol> mps;
+        loadMolecule(pd, c.file, &mps);
+        ASSERT_EQ(1u, mps.size());
+        const auto &mol   = mps[0];
+        const auto &atoms = mol.topology()->atoms();
+        std::vector<double> mass;
+        for (const auto &a : atoms)
+        {
+            ASSERT_EQ(ActParticle::Atom, a.pType());
+            mass.push_back(a.mass());
+        }
+        const double invdt = 1000;
+        for (bool doublePrecision : { false, true })
+        {
+            SCOPED_TRACE(gmx::formatString("%s %s%s", c.file, constraintTypeToString(c.ctype).c_str(),
+                                           doublePrecision ? " double precision coordinates" : ""));
+            const double toler = doublePrecision ? 1e-12 : gmx::test::precisionTolerance(1e-10, 1e-5);
+            Constrainer  ccc(200, toler, invdt);
+            MsgHandler   msghandler;
+            msghandler.setPrintLevel(ACTStatus::Warning);
+            auto         reference = mol.xOriginal();
+            ccc.makeConstraints(&msghandler, c.ctype, pd, mol.topology(), reference);
+            ASSERT_GT(ccc.numConstraints(), 0u);
+            std::vector<gmx::DVec> dreference;
+            if (doublePrecision)
+            {
+                for (const auto &r : reference)
+                {
+                    dreference.emplace_back(r[XX], r[YY], r[ZZ]);
+                }
+                ASSERT_EQ(0, ccc.shakeDouble(&msghandler, dreference, &dreference));
+            }
+            else
+            {
+                ASSERT_EQ(0, ccc.shake(&msghandler, &reference));
+            }
+            // A step without constraints
+            std::vector<gmx::RVec> velocities(atoms.size());
+            auto                   positions  = reference;
+            auto                   dpositions = dreference;
+            for (size_t i = 0; i < atoms.size(); i++)
+            {
+                for (int m = 0; m < DIM; m++)
+                {
+                    velocities[i][m] = 0.6*std::sin(1.0 + 3*i + m);
+                    if (doublePrecision)
+                    {
+                        dpositions[i][m] += velocities[i][m]/invdt;
+                    }
+                    else
+                    {
+                        positions[i][m] += velocities[i][m]/invdt;
+                    }
+                }
+            }
+            const auto unconstrained  = positions;
+            const auto dunconstrained = dpositions;
+            const auto vbefore        = velocities;
+            gmx::DVec  sum, moment;
+            double     scale;
+            if (doublePrecision)
+            {
+                ASSERT_EQ(0, ccc.shakeDouble(&msghandler, dreference, &dpositions));
+                changeSums(mass, dreference, dunconstrained, dpositions, &sum, &moment, &scale);
+            }
+            else
+            {
+                ASSERT_EQ(0, ccc.shake(&msghandler, reference, &positions, &velocities));
+                changeSums(mass, reference, unconstrained, positions, &sum, &moment, &scale);
+                // The velocities change by the displacements over the time step
+                for (size_t i = 0; i < atoms.size(); i++)
+                {
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        const double dx = static_cast<double>(positions[i][m]) - unconstrained[i][m];
+                        EXPECT_NEAR(vbefore[i][m] + dx*invdt, velocities[i][m],
+                                    gmx::test::precisionTolerance(1e-9, 2e-4)) << "atom " << i;
+                    }
+                }
+            }
+            // The constraints did something
+            EXPECT_GT(scale, 1e-4);
+            const double sumToler = (doublePrecision ? 1e-9 : gmx::test::precisionTolerance(1e-9, 1e-3))*scale;
+            for (int m = 0; m < DIM; m++)
+            {
+                EXPECT_NEAR(0, sum[m], sumToler) << "momentum";
+                // The atoms are within 0.3 nm from the origin
+                EXPECT_NEAR(0, moment[m], 0.3*sumToler) << "angular momentum";
+            }
+            const auto &pairs = ccc.pairs();
+            for (size_t ll = 0; ll < pairs.size(); ll++)
+            {
+                double r2 = 0;
+                for (int m = 0; m < DIM; m++)
+                {
+                    const double d = doublePrecision ?
+                        dpositions[pairs[ll][0]][m] - dpositions[pairs[ll][1]][m] :
+                        static_cast<double>(positions[pairs[ll][0]][m]) - positions[pairs[ll][1]][m];
+                    r2 += d*d;
+                }
+                EXPECT_NEAR(ccc.length(ll), std::sqrt(r2), 2*toler*ccc.length(ll)) << "constraint " << ll;
+            }
+            // The second part: no velocity along the constraints
+            if (doublePrecision)
+            {
+                // The velocities as the dynamics makes them
+                for (size_t i = 0; i < atoms.size(); i++)
+                {
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        velocities[i][m] += (dpositions[i][m] - dunconstrained[i][m])*invdt;
+                    }
+                }
+            }
+            const auto vshake = velocities;
+            if (doublePrecision)
+            {
+                ASSERT_EQ(0, ccc.rattleDouble(&msghandler, dpositions, &velocities));
+                changeSums(mass, dpositions, vshake, velocities, &sum, &moment, &scale);
+            }
+            else
+            {
+                ASSERT_EQ(0, ccc.rattle(&msghandler, positions, &velocities));
+                changeSums(mass, positions, vshake, velocities, &sum, &moment, &scale);
+            }
+            double vscale = 0;
+            for (size_t i = 0; i < atoms.size(); i++)
+            {
+                vscale += mass[i]*0.6;
+            }
+            const double vToler = gmx::test::precisionTolerance(1e-10, 1e-5)*vscale;
+            for (int m = 0; m < DIM; m++)
+            {
+                EXPECT_NEAR(0, sum[m], vToler) << "momentum of rattle";
+                EXPECT_NEAR(0, moment[m], 0.3*vToler) << "angular momentum of rattle";
+            }
+            for (size_t ll = 0; ll < pairs.size(); ll++)
+            {
+                double dxdv = 0, r2 = 0;
+                for (int m = 0; m < DIM; m++)
+                {
+                    const double dx = doublePrecision ?
+                        dpositions[pairs[ll][0]][m] - dpositions[pairs[ll][1]][m] :
+                        static_cast<double>(positions[pairs[ll][0]][m]) - positions[pairs[ll][1]][m];
+                    dxdv += dx*(static_cast<double>(velocities[pairs[ll][0]][m]) - velocities[pairs[ll][1]][m]);
+                    r2   += dx*dx;
+                }
+                // Relative to the velocities, which are of the order of 0.6 nm/ps
+                EXPECT_NEAR(0, dxdv/std::sqrt(r2), gmx::test::precisionTolerance(1e-8, 1e-5)) << "constraint " << ll;
+            }
+        }
     }
 }
 

@@ -31,7 +31,9 @@
 
 #include "actpre.h"
 
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <gtest/gtest.h>
 #include <map>
 #include <string>
@@ -53,6 +55,7 @@
 #include "act/forcefield/potential.h"
 #include "gromacs/commandline/pargs.h"
 #include "gromacs/utility/exceptions.h"
+#include "gromacs/utility/stringutil.h"
 #include "testutils/cmdlinetest.h"
 #include "testutils/refdata.h"
 #include "testutils/testasserts.h"
@@ -578,6 +581,218 @@ TEST(CombinationRuleFormulaTest, HalgrenEpsilon)
         EXPECT_GE(h, combineTwo(CombRule::HogervorstEpsilon, x1, x2)*(1 - 1e-14));
     }
     EXPECT_NEAR(5, combineTwo(CombRule::HalgrenEpsilon, 5.0, 5.0), 1e-14);
+}
+
+//! Pairs of values with ratios from one to a million
+const std::vector<std::pair<double, double>> c_valuePairs = {
+    { 1, 1 }, { 1, 2 }, { 0.3, 0.31 }, { 0.25, 0.4 }, { 3, 7 }, { 0.012, 2.5 },
+    { 1e-3, 10 }, { 1e-3, 1e3 }, { 5, 5.000001 }, { 123.4, 0.5678 }
+};
+
+/* Test: The rules that combine two values against their formulas in the
+ * manual, written out here, and what any mean has to do: two equal values
+ * give that value, the order of the values does not matter, the result
+ * lies between the values, and values that are both scaled give the
+ * scaled result. The power means, all but Yang and QiSigma, grow with
+ * each of the values.
+ */
+TEST(CombinationRuleFormulaTest, TwoValueRules)
+{
+    struct Rule
+    {
+        CombRule                              rule;
+        bool                                  powerMean;
+        std::function<double(double, double)> formula;
+    };
+    const std::vector<Rule> rules = {
+        { CombRule::Geometric, true, [](double a, double b) { return std::sqrt(a*b); } },
+        { CombRule::Arithmetic, true, [](double a, double b) { return (a + b)/2; } },
+        { CombRule::Volumetric, true, [](double a, double b) { return std::cbrt((a*a*a + b*b*b)/2); } },
+        { CombRule::InverseSquare, true, [](double a, double b) { return 1/std::sqrt((1/(a*a) + 1/(b*b))/2); } },
+        { CombRule::HogervorstEpsilon, true, [](double a, double b) { return 2/(1/a + 1/b); } },
+        { CombRule::HalgrenEpsilon, true, [](double a, double b) { return std::pow((1/std::sqrt(a) + 1/std::sqrt(b))/2, -2); } },
+        { CombRule::WaldmanSigma, true, [](double a, double b) { return std::pow((std::pow(a, 6) + std::pow(b, 6))/2, 1.0/6); } },
+        { CombRule::Yang, false, [](double a, double b) { return (1/a + 1/b)/(1/(a*a) + 1/(b*b)); } },
+        { CombRule::QiSigma, false, [](double a, double b) { return (a*a*a + b*b*b)/(a*a + b*b); } }
+    };
+    for (const auto &r : rules)
+    {
+        for (const auto &x : c_valuePairs)
+        {
+            SCOPED_TRACE(gmx::formatString("%s %g %g", combinationRuleName(r.rule).c_str(), x.first, x.second));
+            const double x1 = x.first, x2 = x.second;
+            const double value = combineTwo(r.rule, x1, x2);
+            const double toler = 1e-13*value;
+            EXPECT_NEAR(r.formula(x1, x2), value, toler);
+            EXPECT_DOUBLE_EQ(value, combineTwo(r.rule, x2, x1));
+            EXPECT_GE(value, std::min(x1, x2) - toler);
+            EXPECT_LE(value, std::max(x1, x2) + toler);
+            EXPECT_NEAR(x1, combineTwo(r.rule, x1, x1), 1e-13*x1);
+            EXPECT_NEAR(x2, combineTwo(r.rule, x2, x2), 1e-13*x2);
+            for (double scale : { 1e-3, 2.5, 4e4 })
+            {
+                EXPECT_NEAR(scale*value, combineTwo(r.rule, scale*x1, scale*x2), scale*toler);
+            }
+            if (r.powerMean)
+            {
+                // The smaller of two very different values does not change
+                // the means with a large exponent within the precision
+                EXPECT_GE(combineTwo(r.rule, 1.01*x1, x2), value);
+                EXPECT_GE(combineTwo(r.rule, x1, 1.01*x2), value);
+                if (std::max(x1, x2) < 100*std::min(x1, x2))
+                {
+                    EXPECT_GT(combineTwo(r.rule, 1.01*x1, x2), value);
+                    EXPECT_GT(combineTwo(r.rule, x1, 1.01*x2), value);
+                }
+            }
+        }
+    }
+    // These rules need other parameters and cannot combine two values
+    for (auto rule : { CombRule::HogervorstSigma, CombRule::WaldmanEpsilon, CombRule::QiEpsilon,
+                       CombRule::MasonGamma, CombRule::Kronecker, CombRule::GeneralizedMean })
+    {
+        EXPECT_THROW(combineTwo(rule, 1.0, 2.0), gmx::InternalError) << combinationRuleName(rule);
+    }
+}
+
+/* Test: The order of the rules. The power means grow with their exponent,
+ * -2 for InverseSquare, -1 for HogervorstEpsilon, -1/2 for HalgrenEpsilon,
+ * 0 for Geometric, 1 for Arithmetic, 3 for Volumetric and 6 for
+ * WaldmanSigma. Yang is below all of them and QiSigma is above the
+ * arithmetic mean. They are all the same for equal values only.
+ */
+TEST(CombinationRuleFormulaTest, OrderOfTheRules)
+{
+    const std::vector<CombRule> order = {
+        CombRule::Yang, CombRule::InverseSquare, CombRule::HogervorstEpsilon, CombRule::HalgrenEpsilon,
+        CombRule::Geometric, CombRule::Arithmetic, CombRule::Volumetric, CombRule::WaldmanSigma
+    };
+    for (const auto &x : c_valuePairs)
+    {
+        SCOPED_TRACE(gmx::formatString("%g %g", x.first, x.second));
+        // A difference of the values of a relative size d changes the means by d^2
+        const double d       = (x.second - x.first)/(x.second + x.first);
+        bool         differ  = d*d > 1e-10;
+        double       previous = std::min(x.first, x.second);
+        for (auto rule : order)
+        {
+            const double value = combineTwo(rule, x.first, x.second);
+            if (differ)
+            {
+                EXPECT_GT(value, previous) << combinationRuleName(rule);
+            }
+            else
+            {
+                const double mean = 0.5*(x.first + x.second);
+                EXPECT_NEAR(mean, value, 1e-9*mean) << combinationRuleName(rule);
+            }
+            previous = value;
+        }
+        const double qi = combineTwo(CombRule::QiSigma, x.first, x.second);
+        if (differ)
+        {
+            EXPECT_LT(previous, std::max(x.first, x.second));
+            EXPECT_GT(qi, combineTwo(CombRule::Arithmetic, x.first, x.second));
+            EXPECT_LT(qi, std::max(x.first, x.second));
+        }
+    }
+}
+
+//! Sigma, epsilon and gamma of two particle types
+struct VdwPair
+{
+    //! The sigmas
+    double s1, s2;
+    //! The epsilons
+    double e1, e2;
+    //! The gammas
+    double g1, g2;
+};
+
+//! Like and unlike particle types
+const std::vector<VdwPair> c_vdwPairs = {
+    { 0.3, 0.3, 0.5, 0.5, 14, 14 },
+    { 0.3, 0.4, 0.5, 0.5, 14, 14 },
+    { 0.3, 0.3, 0.2, 0.9, 14, 14 },
+    { 0.3, 0.3, 0.5, 0.5, 12, 17 },
+    { 0.25, 0.41, 0.1, 1.3, 11.5, 16 },
+    { 0.1, 0.5, 0.01, 2, 7, 20 }
+};
+
+/* Test: The rules of Waldman and Hagler, sigma from the sixth powers and
+ * epsilon = sqrt(e1 e2) 2 s1^3 s2^3/(s1^6 + s2^6), are those for which
+ * the dispersion coefficient epsilon sigma^6 of the pair is the geometric
+ * mean of those of the particles. The epsilon is the geometric mean for
+ * equal sigmas and smaller otherwise. QiEpsilon is the same function.
+ */
+TEST(CombinationRuleFormulaTest, WaldmanHagler)
+{
+    for (const auto &p : c_vdwPairs)
+    {
+        SCOPED_TRACE(gmx::formatString("sigma %g %g epsilon %g %g", p.s1, p.s2, p.e1, p.e2));
+        const double sigma   = combineTwo(CombRule::WaldmanSigma, p.s1, p.s2);
+        const double epsilon = combineWaldmanEpsilon(p.e1, p.e2, p.s1, p.s2);
+        const double c6      = std::sqrt(p.e1*std::pow(p.s1, 6)*p.e2*std::pow(p.s2, 6));
+        EXPECT_NEAR(c6, epsilon*std::pow(sigma, 6), 1e-13*c6);
+        EXPECT_DOUBLE_EQ(epsilon, combineWaldmanEpsilon(p.e2, p.e1, p.s2, p.s1));
+        const double geometric = std::sqrt(p.e1*p.e2);
+        if (p.s1 == p.s2)
+        {
+            EXPECT_NEAR(geometric, epsilon, 1e-14*geometric);
+        }
+        else
+        {
+            EXPECT_LT(epsilon, geometric);
+        }
+        // The same particle twice
+        EXPECT_NEAR(p.e1, combineWaldmanEpsilon(p.e1, p.e1, p.s1, p.s1), 1e-14*p.e1);
+        // Scaling both sigmas does not change epsilon
+        EXPECT_NEAR(epsilon, combineWaldmanEpsilon(p.e1, p.e2, 10*p.s1, 10*p.s2), 1e-13*epsilon);
+    }
+}
+
+/* Test: The rules of Hogervorst for the Buckingham potential, with the
+ * harmonic mean for epsilon and the arithmetic mean for gamma. The
+ * dispersion coefficient of that potential is
+ * epsilon gamma sigma^6/(gamma - 6), and the sigma of the pair is the one
+ * for which this is the geometric mean of those of the particles.
+ */
+TEST(CombinationRuleFormulaTest, Hogervorst)
+{
+    const auto c6 = [](double e, double g, double s) { return e*g*std::pow(s, 6)/(g - 6); };
+    for (const auto &p : c_vdwPairs)
+    {
+        SCOPED_TRACE(gmx::formatString("sigma %g %g epsilon %g %g gamma %g %g", p.s1, p.s2, p.e1, p.e2, p.g1, p.g2));
+        const double epsilon = combineTwo(CombRule::HogervorstEpsilon, p.e1, p.e2);
+        const double gamma   = combineTwo(CombRule::Arithmetic, p.g1, p.g2);
+        const double sigma   = combineHogervorstSigma(p.e1, p.e2, p.g1, p.g2, p.s1, p.s2);
+        const double expect  = std::sqrt(c6(p.e1, p.g1, p.s1)*c6(p.e2, p.g2, p.s2));
+        EXPECT_NEAR(expect, c6(epsilon, gamma, sigma), 1e-13*expect);
+        EXPECT_NEAR(sigma, combineHogervorstSigma(p.e2, p.e1, p.g2, p.g1, p.s2, p.s1), 1e-14*sigma);
+        // The same particle twice
+        EXPECT_NEAR(p.s1, combineHogervorstSigma(p.e1, p.e1, p.g1, p.g1, p.s1, p.s1), 1e-14*p.s1);
+        // Sigma is a length
+        EXPECT_NEAR(10*sigma, combineHogervorstSigma(p.e1, p.e2, p.g1, p.g2, 10*p.s1, 10*p.s2), 1e-13*sigma);
+        // The scale of the energy does not matter
+        EXPECT_NEAR(sigma, combineHogervorstSigma(7*p.e1, 7*p.e2, p.g1, p.g2, p.s1, p.s2), 1e-13*sigma);
+    }
+}
+
+/* Test: The gamma of Mason, sqrt(s1 s2) (g1/s1 + g2/s2)/2: with the
+ * geometric mean for sigma, the exponent gamma/sigma of the repulsion of
+ * the pair is the average of those of the particles.
+ */
+TEST(CombinationRuleFormulaTest, MasonGamma)
+{
+    for (const auto &p : c_vdwPairs)
+    {
+        SCOPED_TRACE(gmx::formatString("sigma %g %g gamma %g %g", p.s1, p.s2, p.g1, p.g2));
+        const double gamma = combination::masonGamma<combination::StdMath, double>(p.g1, p.g2, p.s1, p.s2);
+        const double sigma = combineTwo(CombRule::Geometric, p.s1, p.s2);
+        EXPECT_NEAR(0.5*(p.g1/p.s1 + p.g2/p.s2), gamma/sigma, 1e-13*gamma/sigma);
+        EXPECT_DOUBLE_EQ(gamma, (combination::masonGamma<combination::StdMath, double>(p.g2, p.g1, p.s2, p.s1)));
+        EXPECT_NEAR(p.g1, (combination::masonGamma<combination::StdMath, double>(p.g1, p.g1, p.s1, p.s1)), 1e-14*p.g1);
+    }
 }
 
 /*! \brief Combine the van der Waals parameters of the hydrogen fluoride force field with a rule for epsilon

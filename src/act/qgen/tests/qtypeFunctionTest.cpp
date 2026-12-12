@@ -32,7 +32,9 @@
  * \author David van der Spoel <david.vanderspoel@icm.uu.se>
  */
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <gtest/gtest.h>
 #include <vector>
 
@@ -44,6 +46,8 @@
 #include "act/topology/actatom.h"
 #include "gromacs/math/vectypes.h"
 #include "gromacs/utility/exceptions.h"
+#include "gromacs/utility/real.h"
+#include "testutils/testasserts.h"
 
 
 namespace alexandria
@@ -308,6 +312,156 @@ TEST(QtypePropsTest, QuadrupoleIsBuckingham)
         }
         // Traceless
         EXPECT_NEAR(0, theta[multipoleIndex({ XX, XX })] + theta[multipoleIndex({ YY, YY })] + theta[multipoleIndex({ ZZ, ZZ })], 1e-7);
+    }
+}
+
+/*! \brief The moments of point charges
+ * \param[in] atomicNumber The atomic numbers, for the center of the nuclear charge
+ * \param[in] q            The charges
+ * \param[in] x            The coordinates
+ * \param[in] mpo          The moment
+ * \return its components
+ */
+static std::vector<double> momentsOf(const std::vector<int>       &atomicNumber,
+                                     const std::vector<double>    &q,
+                                     const std::vector<gmx::RVec> &x,
+                                     MolPropObservable             mpo)
+{
+    MsgHandler           msghandler;
+    std::vector<ActAtom> atoms;
+    for (size_t i = 0; i < q.size(); i++)
+    {
+        atoms.emplace_back("X", "X", "x", ActParticle::Atom, atomicNumber[i], 1.0, q[i], 2);
+    }
+    QtypeProps qp(qPropertyType::ACM, atoms, x);
+    qp.initializeMoments();
+    qp.setQandX(&msghandler, q, x);
+    qp.calcMoments();
+    return qp.getMultipole(&msghandler, mpo);
+}
+
+// Test: the dipole of two opposite charges is the charge times their
+// distance, pointing from the negative to the positive one, wherever the
+// charges are. The moments of the linear -q, +2q, -q, which has no dipole
+// and no octupole: the fourth moment is sum q z^4 = -2 q d^4.
+TEST(QtypePropsTest, MomentsOfKnownCharges)
+{
+    const double qq = 0.4, d = 0.13;
+    // A unit vector
+    const double u[DIM] = { 2.0/7.0, -3.0/7.0, 6.0/7.0 };
+    for (const auto &shift : { gmx::RVec(0, 0, 0), gmx::RVec(0.3, -1.2, 2.5) })
+    {
+        const std::vector<gmx::RVec> x = {
+            { shift[XX], shift[YY], shift[ZZ] },
+            { static_cast<real>(shift[XX] + d*u[XX]), static_cast<real>(shift[YY] + d*u[YY]),
+              static_cast<real>(shift[ZZ] + d*u[ZZ]) }
+        };
+        const auto mu = momentsOf({ 17, 1 }, { -qq, qq }, x, MolPropObservable::DIPOLE);
+        ASSERT_EQ(3u, mu.size());
+        for (int m = 0; m < DIM; m++)
+        {
+            EXPECT_NEAR(qq*d*u[m], mu[m], gmx::test::precisionTolerance(1e-12, 1e-6)*qq*d);
+        }
+    }
+    const std::vector<gmx::RVec> line = { gmx::RVec(0, 0, -d), gmx::RVec(0, 0, 0), gmx::RVec(0, 0, d) };
+    const std::vector<int>       co2  = { 8, 6, 8 };
+    const std::vector<double>    q    = { -qq, 2*qq, -qq };
+    for (const double c : momentsOf(co2, q, line, MolPropObservable::DIPOLE))
+    {
+        EXPECT_NEAR(0, c, 1e-12);
+    }
+    for (const double c : momentsOf(co2, q, line, MolPropObservable::OCTUPOLE))
+    {
+        EXPECT_NEAR(0, c, 1e-12);
+    }
+    const auto fourth = momentsOf(co2, q, line, MolPropObservable::HEXADECAPOLE);
+    ASSERT_EQ(15u, fourth.size());
+    for (size_t k = 0; k < fourth.size(); k++)
+    {
+        // The last component is zzzz
+        EXPECT_NEAR(k + 1 == fourth.size() ? -2*qq*d*d*d*d : 0, fourth[k],
+                    gmx::test::precisionTolerance(1e-12, 1e-6)*qq*d*d*d*d);
+    }
+}
+
+// Test: the moments are relative to the center of the nuclear charge, so
+// they do not change when the molecule is moved, also when it has a net
+// charge. When it is turned by 90 degrees around z, x becomes y and y
+// becomes -x in every component.
+TEST(QtypePropsTest, MomentsTranslationAndRotation)
+{
+    const std::vector<int>       atomicNumber = { 8, 1, 6, 17 };
+    const std::vector<double>    q = { -0.4, 0.3, 0.45, -0.15 };
+    const std::vector<gmx::RVec> x = {
+        { 0.01, 0.02, -0.03 }, { 0.09, -0.04, 0.02 }, { -0.07, 0.11, 0.05 }, { 0.03, -0.12, 0.14 }
+    };
+    std::vector<gmx::RVec> moved, turned;
+    for (const auto &xi : x)
+    {
+        moved.emplace_back(xi[XX] + 0.5, xi[YY] - 0.25, xi[ZZ] + 1.0);
+        turned.emplace_back(-xi[YY], xi[XX], xi[ZZ]);
+    }
+    // The components are in the order of loops with m <= n <= o <= p
+    std::vector<std::vector<int>> index[4];
+    for (int m = 0; m < DIM; m++)
+    {
+        index[0].push_back({ m });
+        for (int n = m; n < DIM; n++)
+        {
+            index[1].push_back({ m, n });
+            for (int o = n; o < DIM; o++)
+            {
+                index[2].push_back({ m, n, o });
+                for (int p = o; p < DIM; p++)
+                {
+                    index[3].push_back({ m, n, o, p });
+                }
+            }
+        }
+    }
+    const MolPropObservable mpos[4] = { MolPropObservable::DIPOLE, MolPropObservable::QUADRUPOLE,
+                                        MolPropObservable::OCTUPOLE, MolPropObservable::HEXADECAPOLE };
+    const double            length  = 0.1;
+    double                  scale   = 1;
+    for (int order = 0; order < 4; order++)
+    {
+        SCOPED_TRACE(mpo_name(mpos[order]));
+        scale *= length;
+        const double toler = gmx::test::precisionTolerance(1e-12, 2e-5)*scale;
+        const auto   here  = momentsOf(atomicNumber, q, x, mpos[order]);
+        const auto   there = momentsOf(atomicNumber, q, moved, mpos[order]);
+        const auto   rot   = momentsOf(atomicNumber, q, turned, mpos[order]);
+        ASSERT_EQ(index[order].size(), here.size());
+        ASSERT_EQ(here.size(), there.size());
+        ASSERT_EQ(here.size(), rot.size());
+        double largest = 0;
+        for (size_t k = 0; k < here.size(); k++)
+        {
+            EXPECT_NEAR(here[k], there[k], toler) << "component " << k;
+            largest = std::max(largest, std::abs(here[k]));
+            // The component of the turned molecule with x for y and -y for x
+            auto   from = index[order][k];
+            double sign = 1;
+            for (auto &m : from)
+            {
+                if (XX == m)
+                {
+                    m    = YY;
+                    sign = -sign;
+                }
+                else if (YY == m)
+                {
+                    m = XX;
+                }
+            }
+            // The turned x is minus the original y, the turned y is the original x
+            std::sort(from.begin(), from.end());
+            const auto found = std::find(index[order].begin(), index[order].end(), from);
+            ASSERT_TRUE(found != index[order].end());
+            EXPECT_NEAR(sign*here[found - index[order].begin()], rot[k], toler) << "component " << k;
+        }
+        // The moments are not zero
+        EXPECT_GT(largest, 0.01*scale);
     }
 }
 

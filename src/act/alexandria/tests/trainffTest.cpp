@@ -1077,6 +1077,166 @@ TEST_F(TrainFFTest, Reproducible)
     EXPECT_NE(params[0], params[2]);
 }
 
+// Test: With -tweight the temperature of each parameter depends on the
+// number of its copies in the training set, see TemperatureWeightsTest.
+// The parameters of the oxygen of water have one copy and those of the
+// alcohols three, which gives the weight sqrt(1/3). Steps to a higher chi
+// squared of the parameters of water are then accepted with a lower
+// probability, which gives another chain with the same random numbers.
+// Without the option, and with -notweight, all parameters have the
+// temperature of -temp. The chi squared of each step is in the convergence
+// file. The parameters of water change chi squared, which is of the order
+// of 1e6, by 0.1 to 100 only, therefore the temperature is 1, without
+// annealing: at a much higher temperature all their steps are accepted
+// and at a much lower one none of those to a higher chi squared.
+TEST_F(TrainFFTest, TemperatureWeightOption)
+{
+    std::vector<std::string> chains;
+    int                      run = 0;
+    for (const std::string tweight : { "", "-notweight", "-tweight" })
+    {
+        auto options = combine(mcmcOptions(40), interOptions());
+        for (const auto &o : Options{ { "-temp", "1" }, { "-anneal_begin", "1" }, { "-anneal_end", "1" }, { "-v", "4" } })
+        {
+            options = setOption(options, o.first, o.second);
+        }
+        if (!tweight.empty())
+        {
+            options.emplace_back(tweight, "");
+        }
+        const auto label  = "tweight" + std::to_string(run++);
+        const auto output = trainfftest::runTrainFF(&fileManager(), label, "lj-pc.xml", "booze-inter", options);
+        ASSERT_EQ(0, output.status);
+        EXPECT_GT(output.finalChi2, 0);
+        // The table of the parameters in the log file ends with the weight
+        int nweights = 0;
+        for (const auto &line : output.log)
+        {
+            for (const std::string param : { "c3 epsilon", "c3 sigma", "o3 epsilon", "o3 sigma", "ow epsilon", "ow sigma" })
+            {
+                if (line.rfind(param, 0) == 0 && line.find('%') != std::string::npos)
+                {
+                    const double weight   = std::stod(line.substr(line.find_last_of(' ')));
+                    const double expected = ("-tweight" == tweight && param.rfind("ow", 0) == 0) ? std::sqrt(1.0/3) : 1.0;
+                    EXPECT_NEAR(expected, weight, 1e-5) << line;
+                    nweights += 1;
+                }
+            }
+        }
+        EXPECT_EQ(6, nweights);
+        const auto dir      = std::filesystem::path(fileManager().getTemporaryFilePath(label + ".log")).parent_path() / "inds";
+        const auto chi2Name = std::filesystem::path(fileManager().getTemporaryFilePath(label + "-chi2.xvg")).filename().string();
+        std::ifstream in(dir / ("ind0-" + chi2Name));
+        ASSERT_TRUE(in.good()) << chi2Name;
+        std::string chain;
+        int         nsteps = 0;
+        for (std::string line; std::getline(in, line); )
+        {
+            if (!line.empty() && line[0] != '#' && line[0] != '@')
+            {
+                chain += line + "\n";
+                nsteps++;
+            }
+        }
+        // Six parameters in each of 40 iterations
+        EXPECT_EQ(240, nsteps);
+        chains.push_back(chain);
+        std::filesystem::remove_all(dir);
+    }
+    EXPECT_EQ(chains[0], chains[1]);
+    EXPECT_NE(chains[0], chains[2]);
+}
+
+//! \return the lines of the log file with the components of chi squared of the initial parameters
+std::vector<std::string> initialComponents(const std::vector<std::string> &log)
+{
+    std::vector<std::string> lines;
+    bool                     reading = false;
+    for (const auto &line : log)
+    {
+        if (line.find("initial parameter vector chi2 components") != std::string::npos)
+        {
+            reading = true;
+        }
+        else if (reading)
+        {
+            if (line.find("weighted:") != std::string::npos)
+            {
+                lines.push_back(line);
+            }
+            else if (!line.empty() && line.find("Components of") == std::string::npos &&
+                     line.find("A change of") == std::string::npos)
+            {
+                // The first line that is no part of the tables
+                break;
+            }
+        }
+    }
+    return lines;
+}
+
+// Test: The order of the compounds in the selection file does not matter.
+// With the lines in reverse order the components of chi squared of the
+// initial parameters, for the training and the test set, are the same in
+// the log file, and so are the Monte Carlo chain with the same random
+// numbers and its result: the sums over the compounds differ in their
+// rounding only.
+TEST_F(TrainFFTest, SelectionOrder)
+{
+    struct Case
+    {
+        //! The force field
+        std::string forceField;
+        //! The molprop and selection file
+        std::string molName;
+        //! The options
+        Options     options;
+    };
+    const std::vector<Case> cases = {
+        { "lj-pc.xml", "booze-inter", combine(mcmcOptions(20), interOptions()) },
+        { "halgren-PG.xml", "booze-mono", combine(mcmcOptions(3), intraOptions()) }
+    };
+    for (const auto &c : cases)
+    {
+        SCOPED_TRACE(c.molName);
+        // The selection in reverse order
+        std::vector<std::string> selection;
+        {
+            std::ifstream in(fileManager().getInputFilePath("molprop/" + c.molName + ".dat"));
+            for (std::string line; std::getline(in, line); )
+            {
+                if (!line.empty())
+                {
+                    selection.push_back(line);
+                }
+            }
+        }
+        ASSERT_GE(selection.size(), 2u);
+        std::reverse(selection.begin(), selection.end());
+        const auto reversed = fileManager().getTemporaryFilePath(c.molName + "-reversed.dat");
+        {
+            std::ofstream out(reversed);
+            for (const auto &line : selection)
+            {
+                out << line << "\n";
+            }
+        }
+        const auto first  = trainfftest::runTrainFF(&fileManager(), c.molName + "-order", c.forceField, c.molName, c.options);
+        const auto second = trainfftest::runTrainFF(&fileManager(), c.molName + "-reversed", c.forceField, c.molName, c.options,
+                                                    "", reversed);
+        ASSERT_EQ(0, first.status);
+        ASSERT_EQ(0, second.status);
+        EXPECT_GT(first.initialChi2, 0);
+        EXPECT_EQ(first.initialChi2, second.initialChi2);
+        const auto components = initialComponents(first.log);
+        // At least a component and the total for the training and the test set
+        EXPECT_GE(components.size(), 4u);
+        EXPECT_EQ(components, initialComponents(second.log));
+        EXPECT_GT(first.finalChi2, 0);
+        EXPECT_NEAR(first.finalChi2, second.finalChi2, 1e-9*first.finalChi2);
+    }
+}
+
 //! \return the number of points and the legends of the sets in an xvg file
 static std::pair<int, std::vector<std::string>> xvgSets(const std::string &fileName)
 {
