@@ -7,7 +7,7 @@
   </Sequence>
   <Sequence Name="Intensities">
     <Int Name="Length">1</Int>
-    <Real>0.014869320723596962</Real>
+    <Real>14.495805044920628</Real>
   </Sequence>
   <Real Name="Epot">0</Real>
   <Thermochemistry Name="T=0">

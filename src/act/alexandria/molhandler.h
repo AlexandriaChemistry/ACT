@@ -209,7 +209,8 @@ public:
      * \param[in]  forceComp    Force Computer utility
      * \param[in]  coords       Coordinates for a minimized structure
      * \param[out] frequencies  The normal mode frequencies of the vibrations (in 1/ps)
-     * \param[out] intensities  The normal mode intensities
+     * \param[out] intensities  The infrared intensities of the vibrations, the integrated
+     *                          absorption coefficients in the double harmonic approximation (in km/mol)
      * \param[out] output       Vector of string to write information such as frequencies to, may be nullptr (default)
      * \param[in]  debugNMA     Will provide excessive printing statements
      * \param[out] modes        The motion of the particles in each mode, in the order

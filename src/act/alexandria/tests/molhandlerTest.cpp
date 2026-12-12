@@ -412,6 +412,148 @@ TEST_F (MolHandlerTest, NormalModesWithoutRigidBody)
     testNormalModes("carbon-dioxide.sdf", 4);
 }
 
+/*! \brief The infrared intensity in km/mol of a squared dipole derivative of one e^2/Da
+ * The integrated absorption coefficient of a mode in the double harmonic
+ * approximation is N_A (dmu/dQ)^2/(12 epsilon_0 c^2), here from the SI
+ * values of the constants: with one Da = 1e-3/N_A kg this is in m/mol
+ * 1e3 N_A^2 e^2/(12 epsilon_0 c^2).
+ */
+static double kmPerMolPerE2PerDa()
+{
+    const double avogadro = 6.02214076e23;   // 1/mol
+    const double echarge  = 1.602176634e-19; // C
+    const double epsilon0 = 8.8541878128e-12;// C^2/(J m)
+    const double clight   = 299792458;       // m/s
+    return avogadro*avogadro*echarge*echarge/(12*epsilon0*clight*clight);
+}
+
+/*! \brief The vibrations of a molecule without shells at its minimum
+ * \param[in]  file        The structure
+ * \param[in]  charges     The charges of the atoms, those of the force
+ *                         field if empty
+ * \param[out] mol         The molecule with charges
+ * \param[out] frequencies The frequencies
+ * \param[out] intensities The intensities in km/mol
+ * \param[out] modes       The modes
+ */
+static void vibrationsAtMinimum(const char                *file,
+                                const std::vector<double> &charges,
+                                ACTMol                    *mol,
+                                std::vector<double>       *frequencies,
+                                std::vector<double>       *intensities,
+                                std::vector<NormalMode>   *modes)
+{
+    auto pd = getForceField("ACS-g1");
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Warning);
+    const ForceComputer    forceComp(1e-12, 100, 1);
+    std::vector<gmx::RVec> x;
+    prepareMolecule(pd, file, forceComp, mol, &x);
+    if (!charges.empty())
+    {
+        auto atoms = mol->atoms();
+        ASSERT_EQ(charges.size(), atoms->size());
+        for (size_t i = 0; i < charges.size(); i++)
+        {
+            (*atoms)[i].setCharge(charges[i]);
+        }
+    }
+    const MolHandler        mh;
+    SimulationConfigHandler simConfig;
+    simConfig.setForceTolerance(1e-10);
+    std::map<InteractionType, double> energies;
+    ASSERT_EQ(eMinimizeStatus::OK, mh.minimizeCoordinates(&msghandler, pd, mol->topology(), &forceComp,
+                                                          simConfig, &x, &energies, {}));
+    std::vector<double> internal;
+    mh.nma(pd, mol, &forceComp, &x, frequencies, &internal, nullptr, false, modes);
+    const char *unit = mpo_unit2(MolPropObservable::INTENSITY);
+    ASSERT_STREQ("km/mol", unit);
+    intensities->clear();
+    for (auto i : internal)
+    {
+        intensities->push_back(convertFromGromacs(i, unit));
+    }
+}
+
+// Test: The factor from the squared dipole derivative to the intensity is
+// the known 42.2561 km/mol for one (D/Angstrom)^2/Da, that is 974.88 km/mol
+// for one e^2/Da
+TEST (InfraredIntensityTest, Factor)
+{
+    const double factor = kmPerMolPerE2PerDa();
+    EXPECT_NEAR(974.88, factor, 0.01);
+    const double debyePerAngstrom = convertToGromacs(1.0, "D")/convertToGromacs(1.0, "Angstrom");
+    EXPECT_NEAR(42.2561, factor*debyePerAngstrom*debyePerAngstrom, 1e-3);
+}
+
+/* Test: The intensity of the vibration of a diatomic molecule with fixed
+ * charges q and -q. The dipole is q times the bond length and the normal
+ * coordinate the bond length times the square root of the reduced mass mu,
+ * so the squared dipole derivative is q^2/mu and the intensity
+ * 974.88 q^2/mu km/mol.
+ */
+TEST_F (MolHandlerTest, InfraredIntensityDiatomic)
+{
+    ACTMol                  mol;
+    std::vector<double>     freq, intens;
+    std::vector<NormalMode> modes;
+    vibrationsAtMinimum("hydrogen-chloride.sdf", {}, &mol, &freq, &intens, &modes);
+    if (HasFatalFailure())
+    {
+        return;
+    }
+    const auto &atoms = mol.topology()->atoms();
+    ASSERT_EQ(2u, atoms.size());
+    ASSERT_EQ(1u, intens.size());
+    const double q = atoms[0].totalCharge();
+    EXPECT_GT(std::abs(q), 0.01);
+    EXPECT_NEAR(-q, atoms[1].totalCharge(), 1e-6);
+    const double mu = atoms[0].mass()*atoms[1].mass()/(atoms[0].mass() + atoms[1].mass());
+    const double expected = kmPerMolPerE2PerDa()*q*q/mu;
+    EXPECT_NEAR(expected, intens[0], gmx::test::precisionTolerance(1e-6, 1e-5)*expected);
+}
+
+/* Test: The intensities of carbon dioxide with fixed charges, which are set
+ * here since the force field has none for this molecule. The symmetric
+ * stretch does not change the dipole and has no intensity. In the two bends
+ * and the asymmetric stretch the carbon moves against the two oxygens along
+ * one axis, with the same masses and charges, so the three have the same
+ * intensity, 974.88 q_C^2 (2 m_O + m_C)/(2 m_O m_C) km/mol.
+ */
+TEST_F (MolHandlerTest, InfraredIntensityCarbonDioxide)
+{
+    ACTMol                  mol;
+    std::vector<double>     freq, intens;
+    std::vector<NormalMode> modes;
+    // The carbon is the second atom
+    vibrationsAtMinimum("carbon-dioxide.sdf", { -0.35, 0.7, -0.35 }, &mol, &freq, &intens, &modes);
+    if (HasFatalFailure())
+    {
+        return;
+    }
+    const auto &atoms = mol.topology()->atoms();
+    ASSERT_EQ(3u, atoms.size());
+    ASSERT_EQ(4u, intens.size());
+    const size_t carbon = 1, oxygen = 0;
+    ASSERT_EQ("C", atoms[carbon].element());
+    ASSERT_EQ("O", atoms[oxygen].element());
+    const double qC = atoms[carbon].totalCharge();
+    const double mC = atoms[carbon].mass();
+    const double mO = atoms[oxygen].mass();
+    EXPECT_NEAR(0.7, qC, 1e-6);
+    // Two bends, the symmetric stretch and the asymmetric stretch
+    const double toler = gmx::test::precisionTolerance(1e-6, 1e-5);
+    EXPECT_NEAR(freq[0], freq[1], toler*freq[1]);
+    EXPECT_LT(freq[1], freq[2]);
+    EXPECT_LT(freq[2], freq[3]);
+    const double expected = kmPerMolPerE2PerDa()*qC*qC*(2*mO + mC)/(2*mO*mC);
+    for (size_t mode : { 0, 1, 3 })
+    {
+        EXPECT_NEAR(expected, intens[mode], toler*expected) << "mode " << mode;
+    }
+    EXPECT_LT(intens[2], toler*expected);
+}
+
 TEST_F (MolHandlerTest, MethaneThiolNoFreq)
 {
     test("methanethiol.sdf", "ACS-g1", false, 1e-13);

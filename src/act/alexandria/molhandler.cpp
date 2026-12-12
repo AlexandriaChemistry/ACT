@@ -581,40 +581,33 @@ static void solveEigen(const MatrixWrapper          &hessian,
                                             nnegative));
     }
 
-    // The intensity of a mode is the square of the derivative of the
-    // dipole moment along the mode, which is the sum of the derivatives
-    // with respect to the coordinates, weighted by the displacements.
+    /* The infrared intensity of a mode is the integrated absorption
+     * coefficient in the double harmonic approximation,
+     * A = N_A (dmu/dQ)^2/(12 epsilon_0 c^2)
+     * where dmu/dQ is the derivative of the dipole moment with respect to
+     * the normal coordinate, that is the sum of the derivatives with respect
+     * to the coordinates weighted by the normalized eigenvector of the mass
+     * weighted Hessian, each divided by the square root of the mass. The
+     * derivatives dpdq have the unit e, which makes (dmu/dQ)^2 e^2/Da, and
+     * with epsilon_0 in e^2 mol/(kJ nm), c in nm/ps and kJ/mol = Da
+     * nm^2/ps^2 the unit of A is nm/mol. One e^2/Da is 974.88 km/mol.
+     */
+    const double nmPerMol    = AVOGADRO/(12*EPSILON0*SPEED_OF_LIGHT*SPEED_OF_LIGHT);
+    const double toIntensity = convertToGromacs(nmPerMol, "nm/mol");
     std::vector<double> In(matrixSide, 0);
     for(Eigen::Index col = 0; col < matrixSide; col++)
     {
-        auto      evec = evecs.col(col);
-        gmx::RVec dmudQ = { 0, 0, 0 };
+        auto      evec  = evecs.col(col);
+        gmx::DVec dmudQ = { 0, 0, 0 };
         for (Eigen::Index row = 0; row < matrixSide; row++)
         {
-            // The eigenvectors should be normalized (length 1).
-            // This is indeed the case.
-            auto myev  = evec[row];
-            auto atomI = row / DIM;
-            size_t ai  = atomIndex[atomI];
-            // The components of the root-mass weighted Hessian
-            // have unit kJ/(Da mol nm^2). Even though the eigenvectors
-            // are normalized, they have the same unit. Since kJ =
-            // 1000 kg m^2/s^2 the unit reduces to
-            // 1000 * 1000 * 1e18/s^2 = 1e24/s^2
-            // dpdq has unit of e
-            // so the output unit of the intensities here is e^2 =
-            // nm^2 g/mol. To convert this to km/mol we have to assume
-            // a line width for the spectrum, a typical width is
-            // 24 cm^-1. By integrating over the width of the peak, we
-            // get the units (almost) correct. nm^2 g / cm mol. This means
-            // (10^-18/10^-2) m g / mol = 10^-16 m g / mol or
-            // 10^-13 g km/mol. Not clear yet how to get rid of the gram.
+            size_t ai = atomIndex[row / DIM];
             for(int d = 0; d < DIM; d++)
             {
-                dmudQ[d] += dpdq[row][d]*myev*gmx::invsqrt(atoms[ai].mass());
+                dmudQ[d] += dpdq[row][d]*evec[row]*gmx::invsqrt(atoms[ai].mass());
             }
         }
-        In[col] = iprod(dmudQ, dmudQ);
+        In[col] = toIntensity*dmudQ.norm2();
     }
     intensities->clear();
     for(int i = 0; i < matrixSide; i++)

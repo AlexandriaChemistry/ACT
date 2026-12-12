@@ -1,3 +1,5 @@
+.. _sec-fitness:
+
 ****************
 Fitness function
 ****************
@@ -77,7 +79,7 @@ Table :ref:`tab-fitness` lists the supported observables and the corresponding c
    +--------------+------------------------------------------------------------+
    | -fc_freq     | Vibrational frequencies from a normal mode analysis (NMA). |
    +--------------+------------------------------------------------------------+
-   | -fc_inten    | Intensities corresponding to the frequencies from NMA.     |
+   | -fc_inten    | Infrared intensities of the vibrations from NMA (km/mol).  |
    +--------------+------------------------------------------------------------+
    | -fc_mu       | Dipole components of a compound.                           |
    +--------------+------------------------------------------------------------+

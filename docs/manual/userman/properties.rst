@@ -246,19 +246,19 @@ In case of the quantum chemical calculations both the eigenfrequencies and the c
 
 For the force field calculations, the intensities :math:`I_{n}` were derived from the transition dipole derivatives:
 
-.. math:: I_{n}=\sum_{k=1}^{3}\left(\frac{\partial p_{k}}{\partial Q_{n}}\right)^2
+.. math:: I_{n}=\frac{N_A}{12\epsilon_0 c^2}\sum_{k=1}^{3}\left(\frac{\partial p_{k}}{\partial Q_{n}}\right)^2
    :label: In
 
-where :math:`k` iterates over cartesian dimensions, :math:`p` is the dipole moment of the molecule, and :math:`Q_n` the normal coordinate :math:`n`. In order to take into account virtual sites :math:`v` we note that 
+where :math:`k` iterates over cartesian dimensions, :math:`p` is the dipole moment of the molecule, :math:`Q_n` the mass-weighted normal coordinate :math:`n`, :math:`N_A` Avogadro's number, :math:`\epsilon_0` the permittivity of vacuum and :math:`c` the speed of light. This is the integrated absorption coefficient of the mode in the double harmonic approximation. It is given in km/mol, the unit that quantum chemistry programs use, such that computed and reference intensities can be compared, in the output of the normal mode analysis as well as in force field training (flag *-fc_inten*, see :ref:`sec-fitness`). A squared dipole derivative of 1 :math:`e^2`/Da corresponds to 974.88 km/mol and one of 1 (D/Å)\ :sup:`2`/Da to 42.256 km/mol. In order to take into account shells and virtual sites :math:`v` we note that
 
 .. math:: p_{k} = p_{k}(q_0,...,q_{N-1},v_0,...,v_{M-1})
 
 and rewrite equation :eq:`In` as:
 
-.. math:: I_{n}=\sum_{k=1}^{3}\left(\frac{\partial p_{k}}{\partial q_s}\frac{\partial q_{s}}{\partial Q_{n}}\right)^2
+.. math:: I_{n}=\frac{N_A}{12\epsilon_0 c^2}\sum_{k=1}^{3}\left(\sum_{s}\frac{\partial p_{k}}{\partial q_s}\frac{\partial q_{s}}{\partial Q_{n}}\right)^2
 
-where :math:`s` iterates over the :math:`N` atomic coordinates. 
-To make the calculation of intensities practical, the numerical derivative of the dipole moment with respect to the atomic coordinates :math:`\displaystyle{\frac{\partial p_{k}}{\partial{q_s}}}` is stored in a text file during the normal mode analysis and finally we note that the term :math:`\displaystyle{\frac{\partial q_{s}}{\partial Q_{n}}}` corresponds to one over component :math:`s` of eigenvector :math:`n`.
+where :math:`s` iterates over the :math:`3N` atomic coordinates.
+The derivative of the dipole moment with respect to the atomic coordinates :math:`\displaystyle{\frac{\partial p_{k}}{\partial{q_s}}}` is computed numerically along with the Hessian, with the shells relaxed and the virtual sites constructed for each displaced structure, and the term :math:`\displaystyle{\frac{\partial q_{s}}{\partial Q_{n}}}` is component :math:`s` of the normalized eigenvector :math:`n` of the mass-weighted Hessian divided by the square root of the mass of the atom that coordinate :math:`s` belongs to. For a diatomic molecule with fixed charges :math:`q` and :math:`-q` and reduced mass :math:`\mu` this gives :math:`I = 974.88\,q^2/\mu` km/mol.
 
 As an example, an infrared spectrum can be generated using the OPLS2020 force field :cite:p:`Jorgensen2023a` and a molprop file using::
 

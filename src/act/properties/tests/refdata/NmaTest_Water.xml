@@ -9,9 +9,9 @@
   </Sequence>
   <Sequence Name="Intensities">
     <Int Name="Length">3</Int>
-    <Real>0.013177630207508052</Real>
-    <Real>0.0079168383784761816</Real>
-    <Real>0.014479164755891793</Real>
+    <Real>12.84660960597566</Real>
+    <Real>7.7179682811209842</Real>
+    <Real>14.115449751622579</Real>
   </Sequence>
   <Real Name="Epot">6.8954071390063677e-15</Real>
   <Thermochemistry Name="T=0">

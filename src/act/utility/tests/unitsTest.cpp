@@ -157,6 +157,16 @@ TEST(UnitsTestSimple, MultipoleUnits)
     }
 }
 
+TEST(UnitsTestSimple, InfraredIntensity)
+{
+    // Intensities are kept in km/mol, a nm is 1e-12 km
+    EXPECT_EQ("km/mol", gromacsUnit("km/mol"));
+    EXPECT_EQ("km/mol", gromacsUnit("nm/mol"));
+    EXPECT_EQ(42.0, convertToGromacs(42.0, "km/mol"));
+    EXPECT_NEAR(42.0, convertToGromacs(42e12, "nm/mol"), 1e-10);
+    EXPECT_NEAR(42e12, convertFromGromacs(42.0, "nm/mol"), 1e2);
+}
+
 TEST(UnitsTestSimple, WrongUnitThrows)
 {
     EXPECT_THROW((void) gromacsUnit("Baz"), gmx::InternalError);
