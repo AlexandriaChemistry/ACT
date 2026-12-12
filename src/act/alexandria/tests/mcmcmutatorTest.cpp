@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstddef>
 #include <gtest/gtest.h>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,6 +54,11 @@
 #include "act/alexandria/staticindividualinfo.h"
 #include "act/basics/chargemodel.h"
 #include "act/basics/dataset.h"
+#include "act/basics/identifier.h"
+#include "act/basics/interactiontype.h"
+#include "act/basics/mutability.h"
+#include "act/forcefield/forcefield.h"
+#include "act/forcefield/forcefield_xml.h"
 #include "act/ga/genome.h"
 #include "act/gpu/gpu.h"
 #include "act/qgen/qgen_resp.h"
@@ -61,6 +67,7 @@
 #include "testutils/cmdlinetest.h"
 #include "testutils/refdata.h"
 #include "testutils/testasserts.h"
+#include "testutils/testfilemanager.h"
 
 namespace alexandria
 {
@@ -294,6 +301,240 @@ TEST_F(MCMCMutatorTest, RandomNumbersIndependentOfFitness)
     EXPECT_NE(fitness[0], fitness[1]);
     EXPECT_EQ(numbers[0], numbers[1]);
     EXPECT_EQ(indices[0], indices[1]);
+}
+
+/*! \brief A Monte Carlo chain of one parameter
+ * The electronegativity of the oxygen of the alcohols, trained on the
+ * dipoles: the other electronegativities are fixed.
+ */
+class MetropolisTest : public gmx::test::CommandLineTestBase
+{
+protected:
+    //! The training
+    std::unique_ptr<GaTestHelper> gth_;
+
+    void SetUp() override
+    {
+        ForceField pd;
+        readForceField(fileManager().getInputFilePath("forcefields/ACS-g3.xml"), &pd);
+        auto *eem = pd.findForces(InteractionType::ELECTRONEGATIVITYEQUALIZATION);
+        for (const char *fixed : { "c3_z", "h_z" })
+        {
+            eem->findParameterType(Identifier(fixed), "chi")->setMutability(Mutability::Fixed);
+        }
+        GaTestFiles files;
+        files.forceField = fileManager().getTemporaryFilePath("one-chi.xml");
+        writeForceField(files.forceField, &pd, false);
+        const std::vector<alexandria::eRMS> eRms = { eRMS::MU };
+        gth_ = std::make_unique<GaTestHelper>(1, std::vector<std::string>{ "chi" }, eRms, files);
+        ASSERT_EQ(1u, gth_->sii->nParam());
+        ASSERT_EQ("o3_z chi", gth_->sii->paramNames()[0]);
+    }
+
+    /*! \brief The objective function
+     * \param[in] value The value of the parameter
+     * \return chi squared of the training set
+     */
+    double chi2(double value)
+    {
+        const std::vector<double> bases = { value };
+        auto fc = gth_->fitnessComputer;
+        fc->distributeTasks(CalcDev::Parameters);
+        fc->distributeParameters(gth_->msghandler, &bases, {});
+        fc->distributeTasks(CalcDev::Compute);
+        return fc->calcDeviation(gth_->msghandler, CalcDev::Compute, iMolSelect::Train);
+    }
+
+    /*! \brief Steps of the chain, one at a time
+     * \param[in]  temperature The temperature
+     * \param[in]  start       The first value of the parameter
+     * \param[in]  nsteps      The number of steps
+     * \param[out] values      The parameter after each step
+     * \param[out] fitness     chi squared after each step
+     */
+    void chain(double temperature, double start, int nsteps,
+               std::vector<double> *values, std::vector<double> *fitness)
+    {
+        BayesConfigHandler bch;
+        bch.setMaxIter(1);
+        bch.setTemperature(temperature);
+        MCMCMutator mutator(1993, &bch, gth_->fitnessComputer, gth_->sii, false,
+                            ChargeGenerationAlgorithm::EEM, 1);
+        ga::Genome genome({ start }, { { iMolSelect::Train, 0.0 } });
+        ga::Genome best = genome;
+        for (int i = 0; i < nsteps; i++)
+        {
+            mutator.mutate(gth_->msghandler, &genome, &best, 0.0);
+            values->push_back(genome.base(0));
+            fitness->push_back(genome.fitness(iMolSelect::Train));
+        }
+    }
+};
+
+/* Test: The chain samples exp(-chi2/T'), with T' the temperature times
+ * the weight of the parameter, between the bounds of the parameter. The
+ * objective function is close to a parabola a (p - p0)^2 with a minimum
+ * between the bounds, for which the distribution is a Gaussian around p0
+ * with the variance T'/(2a). Here the mean and the variance of the
+ * distribution come from the integrals over the objective function on a
+ * grid, and the temperature is the one for which the standard deviation
+ * is two step sizes. The mean and the variance of the samples agree with
+ * these within five times their standard errors from block averages, and
+ * so does the number of samples within one standard deviation.
+ */
+TEST_F(MetropolisTest, SamplesBoltzmannDistribution)
+{
+    auto         sii   = gth_->sii;
+    const double lower = sii->lowerBound()[0], upper = sii->upperBound()[0];
+    const double step  = sii->stepSize()[0];
+    const double wT    = sii->weightedTemperature()[0];
+    ASSERT_GT(step, 0);
+    ASSERT_GT(wT, 0);
+    const int           ngrid = 1000;
+    std::vector<double> grid, chi2Grid;
+    double              chi2Min = 0, pMin = 0;
+    for (int i = 0; i <= ngrid; i++)
+    {
+        grid.push_back(lower + i*(upper - lower)/ngrid);
+        chi2Grid.push_back(chi2(grid.back()));
+        if (i == 0 || chi2Grid.back() < chi2Min)
+        {
+            chi2Min = chi2Grid.back();
+            pMin    = grid.back();
+        }
+    }
+    // The minimum is between the bounds
+    ASSERT_GT(pMin, lower + 5*step);
+    ASSERT_LT(pMin, upper - 5*step);
+    // Mean, standard deviation and the weight within one standard deviation
+    auto moments = [&](double temperature, double *mean, double *sigma, double *within)
+    {
+        double w0 = 0, w1 = 0, w2 = 0;
+        for (int i = 0; i <= ngrid; i++)
+        {
+            double w = std::exp(-(chi2Grid[i] - chi2Min)/(temperature*wT))*((i == 0 || i == ngrid) ? 0.5 : 1.0);
+            w0 += w;
+            w1 += w*grid[i];
+            w2 += w*grid[i]*grid[i];
+        }
+        *mean  = w1/w0;
+        *sigma = std::sqrt(w2/w0 - gmx::square(w1/w0));
+        if (within)
+        {
+            double win = 0;
+            for (int i = 0; i <= ngrid; i++)
+            {
+                if (std::abs(grid[i] - *mean) < *sigma)
+                {
+                    win += std::exp(-(chi2Grid[i] - chi2Min)/(temperature*wT))*((i == 0 || i == ngrid) ? 0.5 : 1.0);
+                }
+            }
+            *within = win/w0;
+        }
+    };
+    // The temperature for a standard deviation of two steps
+    double tlow = 1e-12, thigh = 1e3, mean = 0, sigma = 0, within = 0;
+    for (int i = 0; i < 100; i++)
+    {
+        double tmid = std::sqrt(tlow*thigh);
+        moments(tmid, &mean, &sigma, nullptr);
+        (sigma < 2*step ? tlow : thigh) = tmid;
+    }
+    const double temperature = std::sqrt(tlow*thigh);
+    moments(temperature, &mean, &sigma, &within);
+    ASSERT_NEAR(2*step, sigma, 1e-3*step);
+    // Close to a Gaussian around the minimum, with 68 % within one standard deviation
+    EXPECT_NEAR(pMin, mean, 0.5*sigma);
+    EXPECT_NEAR(0.683, within, 0.03);
+
+    const int           nblock = 40, perBlock = 1500;
+    std::vector<double> values, fitness;
+    chain(temperature, mean, nblock*perBlock, &values, &fitness);
+    ASSERT_EQ(static_cast<size_t>(nblock*perBlock), values.size());
+    std::vector<double> bMean(nblock, 0.0), bVar(nblock, 0.0), bWithin(nblock, 0.0);
+    int                 naccept = 0;
+    for (int b = 0; b < nblock; b++)
+    {
+        for (int i = 0; i < perBlock; i++)
+        {
+            double v    = values[b*perBlock + i];
+            EXPECT_GE(v, lower);
+            EXPECT_LE(v, upper);
+            bMean[b]   += v/perBlock;
+            bVar[b]    += gmx::square(v - mean)/perBlock;
+            bWithin[b] += (std::abs(v - mean) < sigma ? 1.0 : 0.0)/perBlock;
+            if (b + i > 0 && v != values[b*perBlock + i - 1])
+            {
+                naccept += 1;
+            }
+        }
+    }
+    // Average and standard error of the block averages
+    auto blockAverage = [](const std::vector<double> &x, double *error)
+    {
+        double sum = 0, sum2 = 0;
+        for (auto v : x)
+        {
+            sum  += v;
+            sum2 += v*v;
+        }
+        double n    = x.size();
+        double aver = sum/n;
+        *error      = std::sqrt((sum2/n - aver*aver)/(n - 1));
+        return aver;
+    };
+    double eMean, eVar, eWithin;
+    double sMean   = blockAverage(bMean, &eMean);
+    double sVar    = blockAverage(bVar, &eVar);
+    double sWithin = blockAverage(bWithin, &eWithin);
+    // The errors are small enough for the test to mean something
+    EXPECT_LT(eMean, 0.05*sigma);
+    EXPECT_LT(eVar, 0.08*sigma*sigma);
+    EXPECT_LT(eWithin, 0.02);
+    EXPECT_NEAR(mean, sMean, 5*eMean);
+    EXPECT_NEAR(sigma*sigma, sVar, 5*eVar);
+    EXPECT_NEAR(within, sWithin, 5*eWithin);
+    // Steps of up to half a standard deviation are accepted most of the time
+    EXPECT_GT(naccept, 0.7*nblock*perBlock);
+    EXPECT_LT(naccept, 0.98*nblock*perBlock);
+}
+
+/* Test: At a very low temperature the chain only goes downhill: the
+ * objective function never rises, and it ends at the minimum.
+ */
+TEST_F(MetropolisTest, LowTemperatureOnlyDownhill)
+{
+    auto         sii   = gth_->sii;
+    const double lower = sii->lowerBound()[0], upper = sii->upperBound()[0];
+    double       chi2Min = chi2(lower);
+    for (int i = 1; i <= 1000; i++)
+    {
+        chi2Min = std::min(chi2Min, chi2(lower + i*(upper - lower)/1000));
+    }
+    const double        start = lower + 0.2*(upper - lower);
+    const double        chi2Start = chi2(start);
+    ASSERT_GT(chi2Start, 1.5*chi2Min);
+    std::vector<double> values, fitness;
+    // A step uphill by dchi2 is accepted with the probability exp(-dchi2/T'),
+    // the temperature is far below the precision of the objective function
+    chain(1e-20, start, 1000, &values, &fitness);
+    double previous = chi2Start;
+    int    nlower   = 0;
+    for (size_t i = 0; i < fitness.size(); i++)
+    {
+        // The objective function is computed again at the start of each
+        // call, with a difference in the last digits
+        EXPECT_LE(fitness[i], previous*(1 + 1e-12)) << "step " << i << " rise " << fitness[i] - previous;
+        if (fitness[i] < previous*(1 - 1e-12))
+        {
+            nlower += 1;
+        }
+        previous = fitness[i];
+    }
+    EXPECT_GT(nlower, 20);
+    EXPECT_NEAR(chi2Min, fitness.back(), 1e-3*(chi2Start - chi2Min));
+    // The objective function of the genome is that of its parameter
+    EXPECT_NEAR(chi2(values.back()), fitness.back(), 1e-12);
 }
 
 // Test: A step beyond a bound is reflected back into the range, also more
