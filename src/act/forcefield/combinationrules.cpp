@@ -372,6 +372,13 @@ void evalCombinationRule(Potential                     ftype,
     plan.store(out.data(), pmap);
 }
 
+/*! \brief The absolute value of the exponent of GeneralizedMean below which
+ * the expression for OpenMM is a series, see combinationRuleExpression.
+ * The error of the series is below 1e-10 for values that differ by a factor
+ * of 10000, and the power form is good to 1e-5 in single precision here.
+ */
+constexpr double c_generalizedMeanSeries = 0.01;
+
 //! \return an exponent as text for an expression of OpenMM
 static std::string exponentText(double exponent)
 {
@@ -441,14 +448,30 @@ std::string combinationRuleExpression(CombRule                rule,
     case CombRule::HalgrenEpsilon:
         return text("{x}=select({x1}+{x2},4*{x1}*{x2}/(sqrt({x1})+sqrt({x2}))^2,0)", values);
     case CombRule::GeneralizedMean:
-        // The geometric mean for small exponents, and only the values that
-        // are positive, see combination::generalizedMean
-        if (std::abs(exponent) < 0.1)
+        // The same function as combination::generalizedMean, which has the
+        // explanation. The exponent is a constant here.
+        if (exponent == 0)
         {
             return text("{x}=sqrt({x1}*{x2})", values);
         }
-        return text("{x}=select({x}_sum,(0.5*{x}_sum)^{invp},0);"
-                    "{x}_sum=select({x1},{x1}^{p},0)+select({x2},{x2}^{p},0)", values);
+        if (std::abs(exponent) < c_generalizedMeanSeries)
+        {
+            // OpenMM has no log1p, and the formula with the power 1/p loses
+            // precision for a small exponent, in particular in single
+            // precision. Three terms of the series of log(cosh(z))/p, with
+            // z = p u and u = log(x2/x1)/2: z^2/2 - z^4/12 + z^6/45. With a
+            // value of zero the result is zero, or less than 2^(-100) times
+            // the other value.
+            return text("{x}=select({x1}*{x2},sqrt({x1}*{x2})*exp({p}*{x}_u^2*(0.5-{x}_z^2*(1/12-{x}_z^2/45))),0);"
+                        "{x}_z={p}*{x}_u;{x}_u=0.5*log({x2}/{x1})", values);
+        }
+        if (exponent > 0)
+        {
+            // A value of zero does not add to the sum
+            return text("{x}=(0.5*({x1}^{p}+{x2}^{p}))^{invp}", values);
+        }
+        // Zero if a value is zero, the limit for a negative exponent
+        return text("{x}=select({x1}*{x2},(0.5*({x1}^{p}+{x2}^{p}))^{invp},0)", values);
     case CombRule::HogervorstSigma:
         // With the epsilon of Hogervorst and the arithmetic mean of gamma,
         // whatever their own rules, see combination::hogervorstSigma. ACT

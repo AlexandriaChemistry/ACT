@@ -70,6 +70,12 @@ struct SyclMath
     static float exp(float x) { return sycl::exp(x); }
     //! \return the exponential function of x
     static double exp(double x) { return sycl::exp(x); }
+    //! \return the natural logarithm of x
+    static double log(double x) { return sycl::log(x); }
+    //! \return the natural logarithm of 1 + x, precise for a small x
+    static double log1p(double x) { return sycl::log1p(x); }
+    //! \return the hyperbolic sine of x
+    static double sinh(double x) { return sycl::sinh(x); }
 };
 
 /*! \brief Scalar force divided by r of two Gaussian charges, without charges

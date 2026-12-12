@@ -635,6 +635,13 @@ for :math:`p \ne 0`. For :math:`p = 0`, Eqn. :eq:`cr_genmean` turns into the geo
    |   6  | Waldman-Hagler :math:`\sigma` | :eq:`cr_whsigma`            |
    +------+-------------------------------+-----------------------------+
 
+The ACT does not evaluate Eqn. :eq:`cr_genmean` as it stands for two values, since the power :math:`1/p` loses precision for a small exponent, the relative error being the machine precision divided by :math:`p`, and since the powers overflow for a large one. With the geometric mean :math:`g = \sqrt{x_1 x_2}` and :math:`u = \frac{1}{2}\ln(x_2/x_1)` the same function is
+
+.. math:: M_p(x_1,x_2) = g\,\exp\left(\frac{\ln\cosh(p u)}{p}\right)
+   :label: cr_genmean_cosh
+
+which is precise for any exponent. For a small :math:`p` the argument of the exponential function is :math:`p u^2/2`, such that :math:`M_p` passes through the geometric mean at :math:`p = 0` without a step, which matters when the exponent is trained. The values have to be non-negative. If one of them is zero the result is the limit of Eqn. :eq:`cr_genmean`: the other value times :math:`2^{-1/p}` for :math:`p > 0`, and zero for :math:`p \le 0`.
+
 ===================
 Bonded interactions
 ===================
