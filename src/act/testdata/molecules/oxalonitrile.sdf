@@ -1,0 +1,22 @@
+OPT/oxalonitrile/oxalonitrile3-opt.log.gz
+ OpenBabel07261715163D
+Gaussian lap/gaussian/09.d.01/g09/g09 #P m062x/gen maxdisk=60GB SCF(Tight,Save,M
+  4  3  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    1.8394 N   0  0  0  0  0  0  0  0  0  0  0  0
+    0.0000    0.0000   -1.8394 N   0  0  0  0  0  0  0  0  0  0  0  0
+    0.0000    0.0000    0.6931 C   0  0  0  0  0  0  0  0  0  0  0  0
+    0.0000    0.0000   -0.6931 C   0  0  0  0  0  0  0  0  0  0  0  0
+  2  4  3  0  0  0  0
+  3  1  3  0  0  0  0
+  4  3  1  0  0  0  0
+M  END
+>  <program>
+Gaussian 09, Revision D.01
+
+>  <basis>
+gen
+
+>  <method>
+m062x
+
+$$$$

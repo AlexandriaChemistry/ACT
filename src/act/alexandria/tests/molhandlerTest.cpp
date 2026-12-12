@@ -388,7 +388,7 @@ TEST_F (MolHandlerTest, MinimizersConvergeWithShells)
  * molecule, without the translations and rotations, independent of the
  * orientation and position of the molecule
  */
-static void testNormalModes(const char *file, size_t nvibration)
+static void testNormalModes(const char *file, size_t nvibration, std::vector<double> *frequencies = nullptr)
 {
     SCOPED_TRACE(file);
     auto pd = getForceField("ACS-g1");
@@ -410,6 +410,10 @@ static void testNormalModes(const char *file, size_t nvibration)
     for (auto f : freq)
     {
         EXPECT_GT(f, 1) << "a translation or rotation";
+    }
+    if (frequencies)
+    {
+        *frequencies = freq;
     }
     // Rotated and moved
     double c = std::cos(0.7), sn = std::sin(0.7);
@@ -436,6 +440,36 @@ TEST_F (MolHandlerTest, NormalModesWithoutRigidBody)
 {
     testNormalModes("acetone.sdf", 24);
     testNormalModes("carbon-dioxide.sdf", 4);
+}
+
+// Test: Linear molecules of three to five atoms have 3N - 5 vibrations:
+// N - 1 stretching vibrations and N - 2 bending vibrations that each come
+// twice, in the two directions perpendicular to the molecule
+TEST_F (MolHandlerTest, NormalModesOfLinearMolecules)
+{
+    const std::vector<std::pair<const char *, size_t>> linear = {
+        { "hydrogen-cyanide.sdf", 3 }, { "acetylene.sdf", 4 },
+        { "oxalonitrile.sdf", 4 }, { "cyanoacetylene.sdf", 5 }
+    };
+    for (const auto &lin : linear)
+    {
+        SCOPED_TRACE(lin.first);
+        size_t              natom = lin.second;
+        std::vector<double> freq;
+        testNormalModes(lin.first, 3*natom - 5, &freq);
+        ASSERT_EQ(3*natom - 5, freq.size());
+        std::sort(freq.begin(), freq.end());
+        size_t npair = 0;
+        for (size_t k = 0; k + 1 < freq.size(); k++)
+        {
+            if (freq[k+1] - freq[k] < 1e-3*freq[k])
+            {
+                npair += 1;
+                k     += 1;
+            }
+        }
+        EXPECT_EQ(natom - 2, npair);
+    }
 }
 
 /*! \brief The infrared intensity in km/mol of a squared dipole derivative of one e^2/Da
