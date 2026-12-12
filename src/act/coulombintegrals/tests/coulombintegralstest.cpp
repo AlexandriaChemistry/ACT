@@ -665,6 +665,78 @@ TEST (SlaterIntegrals, StableAsFormulas)
     }
 }
 
+/*! \brief The potential of a Slater charge at a distance, from its density
+ * The density of a charge of row n with width xi is proportional to
+ * s^(2n-2) exp(-2 xi s). The potential at distance r of a spherical
+ * density is that of the charge within r in the centre, plus that of the
+ * shells beyond r, which is the same everywhere inside them:
+ * V(r) = Q(r)/r + int_r^infinity 4 pi s rho(s) ds. With x = 2 xi r
+ * both parts are sums: Q(r) = 1 - exp(-x) sum_k=0^2n x^k/k! and the
+ * integral is xi/n exp(-x) sum_k=0^(2n-1) x^k/k!.
+ * \param[in] r   The distance in nm
+ * \param[in] row The row of the charge
+ * \param[in] xi  The width in 1/nm
+ * \return the potential in 1/nm
+ */
+static double slaterPotential(double r, int row, double xi)
+{
+    const long double x = 2.0L*xi*r;
+    long double       term = 1, inside = 0, outside = 0;
+    for (int k = 0; k <= 2*row; k++)
+    {
+        inside += term;
+        if (k < 2*row)
+        {
+            outside += term;
+        }
+        term *= x/(k + 1);
+    }
+    const long double ex = std::exp(-x);
+    return static_cast<double>((1 - ex*inside)/r + xi/row*ex*outside);
+}
+
+/*! \brief The integral of a Slater charge with a point charge against the potential of its density
+ * For all rows, from distances well inside the charge to far outside.
+ * The integral of two Slater charges becomes this one if one of the two
+ * is narrow compared to the other.
+ */
+TEST (SlaterIntegrals, NuclearFromDensity)
+{
+#if HAVE_LIBCLN
+    const int maxRow = 3;
+#else
+    const int maxRow = SLATER_MAX;
+#endif
+    for (int row = 1; row <= maxRow; row++)
+    {
+        for (double xi : { 4.0, 11.0, 23.5, 40.0 })
+        {
+            for (double r : { 0.01, 0.03, 0.08, 0.15, 0.3, 0.7, 2.0 })
+            {
+                SCOPED_TRACE(gmx::formatString("row %d xi %g r %g", row, xi, r));
+                const double v = slaterPotential(r, row, xi);
+                EXPECT_NEAR(v, Nuclear_SS(r, row, xi), 1e-10*v);
+                // Less than a point charge and less than in the centre
+                EXPECT_LE(v, 1/r);
+                EXPECT_LT(v, xi/row);
+                // A charge that is 50 times narrower is nearly a point: in
+                // the centre it lowers the potential by 2 <s^2> xi^3/3 for
+                // the first row, with <s^2> its mean square radius, which
+                // is 0.4% of xi for a narrow charge of the third row. The
+                // formulas of the first row are not used where they
+                // overflow, beyond (xi + xj) r of about 345.
+                if (51*xi*r < 300)
+                {
+                    for (int jrow = 1; jrow <= maxRow; jrow++)
+                    {
+                        EXPECT_NEAR(v, Coulomb_SS(r, row, jrow, xi, 50*xi), 1e-2*v) << "narrow charge of row " << jrow;
+                    }
+                }
+            }
+        }
+    }
+}
+
 //! The rows to test, all combinations
 static const std::vector<std::tuple<int, int> > c_allRows = {
     { 1, 1 }, { 1, 2 }, { 2, 2 }, { 1, 3 }, { 2, 3 }, { 3, 3 }, { 2, 1 }, { 3, 1 }, { 3, 2 }
@@ -683,4 +755,3 @@ INSTANTIATE_TEST_CASE_P(Rows, SlaterPhysicsTest, ::testing::Combine(::testing::V
 } // namespace
 
 } // namespace gmx
-
