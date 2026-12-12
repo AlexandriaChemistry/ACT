@@ -118,6 +118,22 @@ FixedCharges nameToFixedCharges(const std::string &name);
  */
 FixedCharges fixedCharges(const ForceField *pd);
 
+/*! \brief The net charges of the atoms of a compound
+ *
+ * The charge of each shell is added to that of its atom, and the charge
+ * of each virtual site to those of the particles it is constructed from,
+ * in parts given by the weights of vsiteWeights. This is how the charge
+ * generation assigns the fixed charges with FixedCharges::Atom, such that
+ * for a force field with that option these are the charges that EEM or
+ * SQE generated. The second charge of an atom is part of its net charge.
+ * \param[in] top The topology of the compound with the charges of all particles
+ * \param[in] x   The positions of all particles, for the virtual sites
+ *                of which the weights depend on the structure
+ * \return the net charge of each particle, zero for shells and virtual sites
+ */
+std::vector<double> netAtomCharges(const Topology               *top,
+                                   const std::vector<gmx::RVec> &x);
+
 /*! \brief Class governing charge generation
  *
  * The QgenACM supports two algorithms:
