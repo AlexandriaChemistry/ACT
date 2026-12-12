@@ -1109,6 +1109,124 @@ TEST(B2DataTest, TorqueCorrection)
     EXPECT_NEAR(0.5*res.torque2, res2.torque2, 1e-12*res.torque2);
 }
 
+/*! \brief Integral over x from zero to infinity of exp(-a x^-12) x^-s
+ * \param[in] a The prefactor in the exponent, positive
+ * \param[in] s The power, larger than one
+ * \return Gamma((s-1)/12) a^((1-s)/12) / 12
+ */
+double repulsionIntegral(double a, double s)
+{
+    return std::tgamma((s-1)/12)*std::pow(a, (1-s)/12)/12;
+}
+
+/* Test: The second virial coefficient of the Lennard-Jones potential
+ * 4 eps ((sigma/r)^12 - (sigma/r)^6) is known as a series in the reduced
+ * temperature T* = kT/eps (Hirschfelder, Curtiss and Bird, Molecular
+ * theory of gases and liquids, 1954, Eqn. 3.6-3),
+ * B2 = -(2 pi sigma^3/3) sum_j 2^(j+1/2)/(4 j!) Gamma((2j-1)/4) T*^(-(2j+1)/4)
+ * and so is the first quantum correction, which is
+ * 2 pi hbar^2 beta^3/(12 m) times the integral of exp(-beta u) u'^2 r^2.
+ * With exp(4 x^-6/T*) as a series, both are sums of integrals of
+ * exp(-4 x^-12/T*) times a power of x = r/sigma. The grid ends at a finite
+ * distance, beyond which the Mayer function is -beta u within 1e-9.
+ */
+TEST(B2DataTest, LennardJonesSeries)
+{
+    // Argon, numbers from Hirschfelder, Curtiss & Bird
+    const double sigma = 0.3405;
+    const double eps   = 119.8*BOLTZ;
+    const double mass  = 39.948;
+    // From below the critical temperature to far above the Boyle
+    // temperature, T* = 3.418, where B2 changes sign.
+    const std::vector<double> Tstar = { 0.7, 1.0, 1.5, 2.5, 3.3, 3.5, 5, 10, 30, 100 };
+    std::vector<double>       Temperature;
+    for (const auto ts : Tstar)
+    {
+        Temperature.push_back(ts*eps/BOLTZ);
+    }
+    // As the dimers of b2: the grid starts at a distance where the Mayer function is -1
+    const double x0    = 0.1;
+    const double bw    = 0.0001;
+    const int    nbins = 100001;
+    const double rmax  = x0 + (nbins-1)*bw;
+    B2Data       b2data(nbins, Temperature);
+    const gmx::RVec zero = { 0, 0, 0 };
+    for (int i = 0; i < nbins; i++)
+    {
+        double r  = x0 + i*bw;
+        double s6 = std::pow(sigma/r, 6);
+        double u  = 4*eps*(s6*s6 - s6);
+        double f  = 4*eps*(12*s6*s6 - 6*s6)/r;
+        for (size_t iTemp = 0; iTemp < Temperature.size(); iTemp++)
+        {
+            double boltzmann = std::exp(-u/(BOLTZ*Temperature[iTemp]));
+            b2data.addData(iTemp, i, r, boltzmann-1, boltzmann*f*f, boltzmann*f*f, zero, zero);
+        }
+    }
+    const double b0       = 2*M_PI*std::pow(sigma, 3)/3;
+    double       previous = 0;
+    for (size_t iTemp = 0; iTemp < Temperature.size(); iTemp++)
+    {
+        SCOPED_TRACE(gmx::formatString("T* = %g", Tstar[iTemp]));
+        const double beta = 1.0/(BOLTZ*Temperature[iTemp]);
+        // The classical series
+        double series = 0, jfac = 1;
+        for (int j = 0; j < 200; j++)
+        {
+            if (j > 0)
+            {
+                jfac *= j;
+            }
+            series -= std::pow(2.0, j+0.5)/(4*jfac)*std::tgamma((2*j-1)/4.0)*std::pow(Tstar[iTemp], -(2*j+1)/4.0);
+        }
+        // The Mayer function beyond the grid is 4 beta eps (sigma/r)^6
+        const double tail = 2*M_PI*4*beta*eps*std::pow(sigma, 6)/(3*std::pow(rmax, 3));
+        // The integral of exp(-beta u) u'^2 r^2
+        const double a = 4/Tstar[iTemp];
+        double       integral = 0, aj = 1;
+        jfac = 1;
+        for (int j = 0; j < 200; j++)
+        {
+            if (j > 0)
+            {
+                jfac *= j;
+                aj   *= a;
+            }
+            integral += (aj/jfac)*(144*repulsionIntegral(a, 24+6*j) - 144*repulsionIntegral(a, 18+6*j) +
+                                   36*repulsionIntegral(a, 12+6*j));
+        }
+        integral *= 16*eps*eps*sigma;
+        const double quantum = 2*M_PI*gmx::square(PLANCK/(2*M_PI))*std::pow(beta, 3)/(12*mass)*integral;
+
+        MsgHandler msghandler;
+        double     Bclass, BqmForce, BqmTorque1, BqmTorque2;
+        b2data.integrate(&msghandler, iTemp, beta, { mass, mass }, { zero, zero },
+                         &Bclass, &BqmForce, &BqmTorque1, &BqmTorque2);
+        EXPECT_TRUE(msghandler.ok());
+        EXPECT_NEAR(b0*series + tail, Bclass, 1e-7*b0);
+        EXPECT_NEAR(quantum, BqmForce, 1e-7*quantum);
+        EXPECT_EQ(0, BqmTorque1);
+        EXPECT_EQ(0, BqmTorque2);
+        // The correction is positive and small for argon, 3.6 % of
+        // 2 pi sigma^3/3 at the lowest temperature
+        EXPECT_GT(BqmForce, 0);
+        EXPECT_LT(BqmForce, 0.05*b0);
+        // B2 rises with the temperature here: the maximum is at T* = 25
+        if (iTemp > 0 && Tstar[iTemp] < 25)
+        {
+            EXPECT_GT(Bclass, previous);
+        }
+        previous = Bclass;
+        // Negative below the Boyle temperature, positive above
+        EXPECT_EQ(Tstar[iTemp] > 3.418, Bclass > 0);
+        if (Tstar[iTemp] == 1.0)
+        {
+            // The tabulated value, B2/b0 = -2.5381
+            EXPECT_NEAR(-2.5381, (Bclass-tail)/b0, 5e-5);
+        }
+    }
+}
+
 // Test: Axes with zero moment of inertia (linear molecules) do not contribute
 TEST(B2DataTest, LinearMolecule)
 {
