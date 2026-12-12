@@ -33,6 +33,7 @@
 
 #include "actpre.h"
 
+#include <cmath>
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <vector>
@@ -40,6 +41,7 @@
 #include "act/basics/act_particle.h"
 #include "act/properties/velocityhandler.h"
 #include "act/topology/actatom.h"
+#include "gromacs/math/units.h"
 #include "gromacs/math/vec.h"
 #include "gromacs/math/vectypes.h"
 #include "gromacs/utility/exceptions.h"
@@ -252,6 +254,97 @@ TEST(COMMRemovalTest, Strings)
         EXPECT_EQ(cr, stringToCOMMRemoval(commRemovalToString(cr)));
     }
     EXPECT_THROW(stringToCOMMRemoval("rotational"), gmx::InvalidInputError);
+}
+
+/* Test: Velocities from the Maxwell distribution for four elements, many
+ * atoms of each. The mean of m v^2/3 is kT for each element on its own:
+ * the velocities are scaled to the temperature of all atoms together,
+ * which would hide a wrong dependence on the mass. The components have no
+ * mean and a normal distribution, for which the fourth moment is three
+ * times the square of the second. Particles without mass get no velocity.
+ */
+TEST(MaxwellSpeedTest, TemperaturePerElement)
+{
+    const std::vector<double> masses      = { 1.008, 12.011, 35.45, 126.90 };
+    const size_t              nper        = 20000;
+    const double              temperature = 300;
+    std::vector<double>       mass;
+    for (size_t i = 0; i < nper; i++)
+    {
+        for (double m : masses)
+        {
+            mass.push_back(m);
+        }
+        // A shell
+        mass.push_back(0);
+    }
+    const auto             atoms = makeAtoms(mass);
+    const gmx::RVec        zero  = { 0, 0, 0 };
+    std::vector<gmx::RVec> v(atoms.size(), zero);
+    maxwell_speed(temperature, 1993, atoms, &v, nullptr);
+    const size_t        nspecies = masses.size() + 1;
+    std::vector<double> mv2(nspecies, 0), v2(nspecies, 0), v4(nspecies, 0);
+    std::vector<gmx::DVec> mean(nspecies, { 0, 0, 0 });
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        const size_t sp = i % nspecies;
+        for (int m = 0; m < DIM; m++)
+        {
+            const double vm = v[i][m];
+            mv2[sp]      += mass[i]*vm*vm;
+            v2[sp]       += vm*vm;
+            v4[sp]       += vm*vm*vm*vm;
+            mean[sp][m]  += vm;
+        }
+    }
+    double total = 0;
+    for (size_t sp = 0; sp < masses.size(); sp++)
+    {
+        SCOPED_TRACE(masses[sp]);
+        const size_t nsample = DIM*nper;
+        // The relative standard deviation of this temperature is sqrt(2/nsample), 0.6 %
+        EXPECT_NEAR(temperature, mv2[sp]/(nsample*BOLTZ), 0.02*temperature);
+        total += mv2[sp];
+        // The standard deviation of a component, and of its mean over the atoms
+        const double sd = std::sqrt(BOLTZ*temperature/masses[sp]);
+        for (int m = 0; m < DIM; m++)
+        {
+            EXPECT_NEAR(0, mean[sp][m]/nper, 4*sd/std::sqrt(nper));
+        }
+        // The standard deviation of this ratio is sqrt(96/nsample), 0.04
+        EXPECT_NEAR(3, nsample*v4[sp]/(v2[sp]*v2[sp]), 0.15);
+    }
+    // All atoms together have the temperature asked for
+    EXPECT_NEAR(temperature, total/(DIM*nper*masses.size()*BOLTZ), 1e-4*temperature);
+    // The shells do not move
+    EXPECT_EQ(0, v2[masses.size()]);
+}
+
+// Test: The same seed gives the same velocities and another seed other
+// ones, a temperature of zero gives none, and the velocities are
+// proportional to the square root of the temperature
+TEST(MaxwellSpeedTest, SeedAndTemperature)
+{
+    const auto             atoms = makeAtoms({ 1.008, 15.999, 0, 12.011, 32.06 });
+    const gmx::RVec        zero  = { 0, 0, 0 };
+    std::vector<gmx::RVec> v1(atoms.size(), zero), v2 = v1, v3 = v1, v4 = v1, v5 = v1;
+    maxwell_speed(300, 17, atoms, &v1, nullptr);
+    maxwell_speed(300, 17, atoms, &v2, nullptr);
+    maxwell_speed(300, 18, atoms, &v3, nullptr);
+    maxwell_speed(1200, 17, atoms, &v4, nullptr);
+    maxwell_speed(0, 17, atoms, &v5, nullptr);
+    double different = 0;
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        for (int m = 0; m < DIM; m++)
+        {
+            EXPECT_EQ(v1[i][m], v2[i][m]);
+            EXPECT_NEAR(2*v1[i][m], v4[i][m], 1e-5*(1 + std::abs(v4[i][m])));
+            EXPECT_EQ(0, v5[i][m]);
+            different += std::abs(v1[i][m] - v3[i][m]);
+        }
+    }
+    EXPECT_GT(different, 0.1);
 }
 
 } // namespace
