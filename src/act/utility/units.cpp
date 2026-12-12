@@ -34,6 +34,7 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "gromacs/math/units.h"
 #include "gromacs/utility/exceptions.h"
@@ -113,6 +114,7 @@ const static std::map<const std::string, std::pair<const std::string, double> > 
         { "N/m",         { "kJ/mol/nm2", AVOGADRO/(KILO*1e18) } },
         { "e",           { "e", 1 } },
         { "cm^-1",       { "THz", SPEED_OF_LIGHT/1e7 } },
+        { "THz",         { "THz", 1 } },
         // Infrared intensities are kept in km/mol, the unit of the
         // quantum chemistry programs, and not in nm/mol, which is 1e12
         // times smaller and would give deviations far from one.
@@ -120,6 +122,16 @@ const static std::map<const std::string, std::pair<const std::string, double> > 
         { "nm/mol",      { "km/mol", 1e-12 } },
         { "",            { "", 1 } }
     };
+
+std::vector<std::string> unitNames()
+{
+    std::vector<std::string> names;
+    for (const auto &uc : unitConversion)
+    {
+        names.push_back(uc.first);
+    }
+    return names;
+}
 
 // An unknown unit is an error, since a wrong conversion would give
 // wrong results.

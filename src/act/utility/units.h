@@ -35,6 +35,7 @@
 #define UNITS_H
 
 #include <string>
+#include <vector>
 
 namespace alexandria
 {
@@ -59,6 +60,12 @@ std::string gromacsUnit(const std::string &unit);
  * \return x/factor
  */
 double convertFromGromacs(double x, const std::string &unit);
+
+/*! The units that the conversion routines know, among which the
+ * internal units themselves
+ * \return the names in alphabetical order
+ */
+std::vector<std::string> unitNames();
 
 } // namespace alexandria
 
