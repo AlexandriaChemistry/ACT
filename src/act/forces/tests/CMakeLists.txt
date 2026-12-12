@@ -47,6 +47,7 @@ act_add_gpu_unit_test(
     forceComputerTest.cpp
     forcesSimdTest.cpp
     physicsTest.cpp
+    potentialFormulaTest.cpp
     quarticTest.cpp
     simdMathTest.cpp
     threadsTest.cpp
