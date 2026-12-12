@@ -61,6 +61,7 @@
 #include "act/molprop/molpropobservable.h"
 #include "act/molprop/multipole_names.h"
 #include "act/properties/thermochemistry.h"
+#include "act/qgen/qgen_acm.h"
 #include "act/qgen/qtype.h"
 #include "act/statistics/statistics.h"
 #include "act/topology/actmol.h"
@@ -401,12 +402,18 @@ static void print_corr(const char                      *outfile,
     }
 }
 
-//! \brief Write charge histograms
+/*! \brief Write a table of charge statistics and charge histograms
+ * \param[in] tw     The log file
+ * \param[in] title  What the charges are, for the header of the table
+ * \param[in] qhisto File name for the histograms, or nullptr for no file
+ * \param[in] lsqt   The charges per atom type
+ * \param[in] oenv   For the histogram file
+ */
 static void write_q_histo(gmx::TextWriter                  *tw,
+                          const char                       *title,
                           const char                       *qhisto,
                           std::map<std::string, gmx_stats> *lsqt,
-                          const gmx_output_env_t           *oenv,
-                          gmx_unused bool                   useOffset)
+                          const gmx_output_env_t           *oenv)
 {
     std::vector<std::string> types;
     for (const auto &i: *lsqt)
@@ -423,9 +430,8 @@ static void write_q_histo(gmx::TextWriter                  *tw,
         hh = xvgropen(qhisto, "Histogram for charges", "q (e)", "a.u.", oenv);
         xvgrLegend(hh, types, oenv);
     }
-    const auto model  = qPropertyTypeName(qPropertyType::ACM);
     tw->writeLine();
-    tw->writeLine("*** Charge statistics per atomtype ***");
+    tw->writeStringFormatted("*** %s per atomtype ***\n", title);
     tw->writeLine("Atomtype       N     Min Average     Max  StdDev");
     tw->writeLine("------------------------------------------------");
     for (auto &q : *lsqt)
@@ -1569,6 +1575,12 @@ void TrainForceFieldPrinter::print(MsgHandler                  *msghandler,
     int        n  = 0;
     std::map<iMolSelect, qtStats>                               lsq_charge, lsq_esp;
     std::map<iMolSelect, std::map<std::string, gmx_stats> >     lsqt;
+    // The net charges of the atoms, with the charges of all their shells
+    // and their parts of those of the virtual sites. Only if the force
+    // field assigns the fixed charges to the atoms, see FixedCharges.
+    std::map<iMolSelect, std::map<std::string, gmx_stats> >     lsqtNet;
+    const bool netCharges     = FixedCharges::Atom == fixedCharges(pd);
+    bool       haveNetCharges = false;
     for (auto &mpo : mpoMultiPoles)
     {
         std::map<iMolSelect, qtStats> mq_multi;
@@ -1620,6 +1632,8 @@ void TrainForceFieldPrinter::print(MsgHandler                  *msghandler,
                 }
                 gmx_stats newz;
                 lll->second.insert({ai.second.id().id(), std::move(newz)});
+                gmx_stats newnet;
+                lsqtNet[ims.first].insert({ai.second.id().id(), std::move(newnet)});
             }
         }
     }
@@ -1738,6 +1752,20 @@ void TrainForceFieldPrinter::print(MsgHandler                  *msghandler,
                     }
                 }
             }
+            if (netCharges && (topology->hasShells() || topology->hasVsites()))
+            {
+                const auto qnet = netAtomCharges(topology, mol->xOriginal());
+                auto      &lnet = lsqtNet[ims];
+                for(size_t ai = 0; ai < atoms.size(); ai++)
+                {
+                    const auto lnF = lnet.find(atoms[ai].ffType());
+                    if (atoms[ai].pType() == ActParticle::Atom && lnet.end() != lnF)
+                    {
+                        lnF->second.add_point(1, qnet[ai], 0, 0);
+                        haveNetCharges = haveNetCharges || iMolSelect::Train == ims;
+                    }
+                }
+            }
             // Multipoles
             analyse_multipoles(msghandler, &(*mol), multi_toler, pd, forceComp,
                                &lsq_multi_);
@@ -1840,8 +1868,15 @@ void TrainForceFieldPrinter::print(MsgHandler                  *msghandler,
         jallstats.addObject(jstats);
     }
     jtree->addObject(jallstats);
-    write_q_histo(tw, opt2fn_null("-qhisto", filenm.size(), filenm.data()),
-                  &lsqt[iMolSelect::Train], oenv, useOffset_);
+    write_q_histo(tw, "Charge statistics", opt2fn_null("-qhisto", filenm.size(), filenm.data()),
+                  &lsqt[iMolSelect::Train], oenv);
+    if (haveNetCharges)
+    {
+        // The table only, the histograms are those of the charges above
+        write_q_histo(tw, "Net charge statistics", nullptr, &lsqtNet[iMolSelect::Train], oenv);
+        tw->writeLine("The net charge of an atom is its charge plus those of its shells and its part");
+        tw->writeLine("of those of the virtual sites, as in the charge generation (fixedcharges = atom).");
+    }
 
     const char *alex  = "Alexandria";
     for(auto &mpo : mpoMultiPoles)

@@ -60,6 +60,7 @@
 #include "act/forcefield/generate_dependent.h"
 #include "act/forcefield/particletype.h"
 #include "act/gpu/gpu.h"
+#include "act/qgen/qgen_acm.h"
 #include "gromacs/math/units.h"
 #include "gromacs/utility/exceptions.h"
 #include "testutils/cmdlinetest.h"
@@ -1181,6 +1182,141 @@ TEST_F(TrainFFTest, MinimumDataTooLarge)
                                          combine(combine(mcmcOptions(1), interOptions()),
                                                  { { "-mindata", "3" } })),
                  gmx::InvalidInputError);
+}
+
+//! A table of charge statistics in the log: for each atom type the number of atoms and their average charge
+using ChargeTable = std::map<std::string, std::pair<int, double>>;
+
+/*! \brief Read a table of charge statistics from the log
+ * \param[in] log   The log file
+ * \param[in] title The title of the table
+ * \return the table, empty if it is not in the log
+ */
+static ChargeTable chargeTable(const std::vector<std::string> &log, const std::string &title)
+{
+    ChargeTable table;
+    const auto  header = "*** " + title + " per atomtype ***";
+    for (size_t i = 0; i < log.size(); i++)
+    {
+        if (log[i] != header)
+        {
+            continue;
+        }
+        // Two lines of header, then one line for each atom type
+        for (size_t j = i + 3; j < log.size(); j++)
+        {
+            std::istringstream iss(log[j]);
+            std::string        atype;
+            int                n;
+            double             qmin, qaver;
+            if (!(iss >> atype >> n >> qmin >> qaver))
+            {
+                break;
+            }
+            table[atype] = { n, qaver };
+        }
+    }
+    return table;
+}
+
+/*! \brief The sum of the charges in a table of charge statistics
+ * \param[in]  table The table
+ * \param[out] natom The number of atoms
+ * \return the sum of the charges of these atoms
+ */
+static double chargeSum(const ChargeTable &table, int *natom)
+{
+    double sum = 0;
+    *natom     = 0;
+    for (const auto &t : table)
+    {
+        sum    += t.second.first*t.second.second;
+        *natom += t.second.first;
+    }
+    return sum;
+}
+
+/*! \brief Write a force field with another treatment of the fixed charges
+ * \param[in] fileManager To find the input and to make the output file
+ * \param[in] ffName      The force field
+ * \param[in] fc          The treatment
+ * \return the name of the file
+ */
+static std::string forceFieldWithFixedCharges(gmx::test::TestFileManager *fileManager,
+                                              const std::string          &ffName,
+                                              FixedCharges                fc)
+{
+    ForceField pd;
+    readForceField(fileManager->getInputFilePath("forcefields/" + ffName), &pd);
+    pd.findForces(InteractionType::ELECTRONEGATIVITYEQUALIZATION)->addOption(fixedChargesOption, fixedChargesName(fc));
+    const auto ffFile = fileManager->getTemporaryFilePath(fixedChargesName(fc) + "-" + ffName);
+    writeForceField(ffFile, &pd, false);
+    return ffFile;
+}
+
+// Test: When the fixed charges are assigned to the atoms (issue #1768) and
+// there are virtual sites, the log has a second table of charge statistics
+// with the net charges of the atoms. Those add up to the charge of the
+// compounds, which are neutral, where the charges of the atoms alone do
+// not, since the virtual site of this hydrogen fluoride has a charge.
+// Without the option there is no second table.
+TEST_F(TrainFFTest, NetChargeStatisticsVirtualSites)
+{
+    const Options options = { { "-nooptimize", "" }, { "-fit", "sigma epsilon" }, { "-fc_allelec", "1" } };
+    for (const auto fc : { FixedCharges::Atom, FixedCharges::Uniform })
+    {
+        SCOPED_TRACE(fixedChargesName(fc));
+        const auto ffFile = forceFieldWithFixedCharges(&fileManager(), "HF-LJ14-7.xml", fc);
+        const auto output = trainfftest::runTrainFF(&fileManager(), "net-" + fixedChargesName(fc), "", "hf-hf",
+                                                    options, "", "", ffFile);
+        ASSERT_EQ(0, output.status);
+        const auto plain = chargeTable(output.log, "Charge statistics");
+        const auto net   = chargeTable(output.log, "Net charge statistics");
+        ASSERT_EQ(2u, plain.size());
+        if (FixedCharges::Uniform == fc)
+        {
+            EXPECT_TRUE(net.empty());
+            continue;
+        }
+        ASSERT_EQ(plain.size(), net.size());
+        int          nplain, nnet;
+        const double qplain = chargeSum(plain, &nplain);
+        const double qnet   = chargeSum(net, &nnet);
+        EXPECT_EQ(nplain, nnet);
+        ASSERT_GT(nnet, 0);
+        // Three decimals in the log
+        EXPECT_NEAR(0, qnet/nnet, 0.001);
+        EXPECT_GT(std::abs(qplain/nplain), 0.01);
+        EXPECT_TRUE(logContains(output.log, "as in the charge generation (fixedcharges = atom)"));
+    }
+}
+
+// Test: As NetChargeStatisticsVirtualSites for a force field with shells
+// and without virtual sites. The first table has the charge of each atom
+// with that of its shell, as the second one, so here the two are the same.
+TEST_F(TrainFFTest, NetChargeStatisticsShells)
+{
+    const Options options = { { "-nooptimize", "" }, { "-fit", "sigma epsilon" }, { "-fc_allelec", "1" } };
+    const auto ffFile = forceFieldWithFixedCharges(&fileManager(), "ACS-pol.xml", FixedCharges::Atom);
+    const auto output = trainfftest::runTrainFF(&fileManager(), "net-shells", "", "booze-inter",
+                                                options, "", "", ffFile);
+    ASSERT_EQ(0, output.status);
+    const auto plain = chargeTable(output.log, "Charge statistics");
+    const auto net   = chargeTable(output.log, "Net charge statistics");
+    ASSERT_FALSE(net.empty());
+    ASSERT_EQ(plain.size(), net.size());
+    for (const auto &t : net)
+    {
+        SCOPED_TRACE(t.first);
+        const auto p = plain.find(t.first);
+        ASSERT_TRUE(plain.end() != p);
+        EXPECT_EQ(p->second.first, t.second.first);
+        EXPECT_NEAR(p->second.second, t.second.second, 0.0011);
+    }
+    int          nnet;
+    const double qnet = chargeSum(net, &nnet);
+    ASSERT_GT(nnet, 0);
+    EXPECT_NEAR(0, qnet/nnet, 0.001);
 }
 
 // Test: For a diatomic compound the reference energy minus the
