@@ -36,7 +36,9 @@
  */
 #include "actpre.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <functional>
 #include <gtest/gtest.h>
 #include <string>
@@ -53,6 +55,7 @@
 #include "act/topology/actatom.h"
 #include "gromacs/math/functions.h"
 #include "gromacs/math/vectypes.h"
+#include "gromacs/utility/real.h"
 #include "gromacs/utility/stringutil.h"
 #include "testutils/testasserts.h"
 
@@ -84,6 +87,55 @@ const char *routineName(int routine)
     return names[routine];
 }
 
+//! Energy and forces of one conformation
+struct Computed
+{
+    //! The potential energy in kJ/mol
+    double                 energy;
+    //! The forces on the atoms in kJ/mol nm
+    std::vector<gmx::RVec> force;
+};
+
+/*! \brief Energy and forces of one interaction between all atoms
+ * \param[in] mypot   The potential
+ * \param[in] params  Its parameters
+ * \param[in] x       The coordinates of the atoms for each conformation
+ * \param[in] routine The routine, explicit SIMD is only used if it is available
+ * \return for each conformation the energy and the forces
+ */
+std::vector<Computed> computeConformations(Potential                                  mypot,
+                                           const std::vector<double>                 &params,
+                                           const std::vector<std::vector<gmx::RVec>> &x,
+                                           int                                        routine)
+{
+    std::vector<ActAtom> atoms;
+    TopologyEntry        te;
+    for (size_t i = 0; i < x[0].size(); i++)
+    {
+        atoms.emplace_back("A", "C", "c", ActParticle::Atom, 6, 12.0, 0.0, 1);
+        te.addAtom(i);
+    }
+    te.setParams(params);
+    TopologyEntryVector entries;
+    entries.emplace_back(std::move(te));
+    ConformationData coords;
+    coords.confs.resize(x.size());
+    for (size_t c = 0; c < x.size(); c++)
+    {
+        coords.setX(c, x[c]);
+    }
+    bool explicitSimd = setUseExplicitSimd(2 == routine);
+    computePotential(nullptr, mypot, entries, atoms, &coords, 1, routine > 0);
+    setUseExplicitSimd(explicitSimd);
+    std::vector<Computed> computed(x.size());
+    for (size_t c = 0; c < x.size(); c++)
+    {
+        computed[c].energy = coords.energies.energies(c).at(InteractionType::EPOT);
+        computed[c].force  = coords.f(c).toRVec();
+    }
+    return computed;
+}
+
 /*! \brief Energy and force of a potential between two atoms
  * \param[in] mypot     The potential
  * \param[in] params    Its parameters
@@ -96,43 +148,29 @@ std::vector<PairValue> pairValues(Potential                  mypot,
                                   const std::vector<double> &distances,
                                   int                        routine)
 {
-    std::vector<ActAtom> atoms;
-    for (int i = 0; i < 2; i++)
-    {
-        atoms.emplace_back("A", "C", "c", ActParticle::Atom, 6, 12.0, 0.0, 1);
-    }
-    TopologyEntryVector entries;
-    TopologyEntry       te;
-    te.addAtom(0);
-    te.addAtom(1);
-    te.setParams(params);
-    entries.emplace_back(std::move(te));
     // The first atom in the origin, the second in a direction that is not an axis
-    const double           unit[DIM] = { 0.6, 0.0, 0.8 };
-    ConformationData       coords;
-    std::vector<PairValue> values(distances.size());
-    coords.confs.resize(distances.size());
+    const double                        unit[DIM] = { 0.6, 0.0, 0.8 };
+    std::vector<PairValue>              values(distances.size());
+    std::vector<std::vector<gmx::RVec>> x;
     for (size_t c = 0; c < distances.size(); c++)
     {
-        std::vector<gmx::RVec> x(2, { 0, 0, 0 });
+        std::vector<gmx::RVec> xc(2, { 0, 0, 0 });
         double                 r2 = 0;
         for (int m = 0; m < DIM; m++)
         {
-            x[1][m] = unit[m]*distances[c];
+            xc[1][m] = unit[m]*distances[c];
             // In single precision the distance is not exactly the one asked for
-            r2     += gmx::square(static_cast<double>(x[1][m]));
+            r2      += gmx::square(static_cast<double>(xc[1][m]));
         }
         values[c].r = std::sqrt(r2);
-        coords.setX(c, x);
+        x.push_back(xc);
     }
-    bool explicitSimd = setUseExplicitSimd(2 == routine);
-    computePotential(nullptr, mypot, entries, atoms, &coords, 1, routine > 0);
-    setUseExplicitSimd(explicitSimd);
+    const auto computed = computeConformations(mypot, params, x, routine);
     for (size_t c = 0; c < distances.size(); c++)
     {
-        values[c].energy = coords.energies.energies(c).at(InteractionType::EPOT);
+        values[c].energy = computed[c].energy;
         values[c].force  = 0;
-        const auto f     = coords.f(c).toRVec();
+        const auto &f    = computed[c].force;
         for (int m = 0; m < DIM; m++)
         {
             values[c].force += unit[m]*f[1][m];
@@ -459,6 +497,250 @@ TEST(PotentialFormulaTest, Bonds)
         const auto harm  = pairValues(Potential::HARMONIC_BONDS, { kb, r0, e0 }, { r0, r0 + 0.01 }, routine);
         EXPECT_NEAR(e0, harm[0].energy, toler*std::abs(e0));
         EXPECT_NEAR(-kb*(harm[1].r - r0), harm[1].force, gmx::test::precisionTolerance(1e-10, 1e-5)*kb*0.01);
+    }
+}
+
+/*! \brief Four atoms with a given dihedral angle
+ * Both bond angles are 110 degrees. With the first three atoms in place,
+ * a positive angle turns the fourth atom clockwise when looking from the
+ * second to the third atom, the convention of IUPAC: zero is cis and pi
+ * is trans.
+ * \param[in] phi The dihedral angle in radians
+ * \return the coordinates
+ */
+std::vector<gmx::RVec> dihedralCoordinates(double phi)
+{
+    const double a = 0.11, b = 0.15, theta = 110*M_PI/180;
+    return { { static_cast<real>(a*std::sin(theta)), 0, static_cast<real>(a*std::cos(theta)) },
+             { 0, 0, 0 },
+             { 0, 0, static_cast<real>(b) },
+             { static_cast<real>(a*std::sin(theta)*std::cos(phi)),
+               static_cast<real>(a*std::sin(theta)*std::sin(phi)),
+               static_cast<real>(b - a*std::cos(theta)) } };
+}
+
+/*! \brief Compare the energy of a dihedral potential with a formula for all routines
+ * \param[in] mypot   The potential
+ * \param[in] params  Its parameters
+ * \param[in] angles  The dihedral angles in radians
+ * \param[in] formula The energy in kJ/mol as a function of the angle
+ * \param[in] scale   The size of the terms of the energy in kJ/mol
+ */
+void checkDihedral(Potential                            mypot,
+                   const std::vector<double>           &params,
+                   const std::vector<double>           &angles,
+                   const std::function<double(double)> &formula,
+                   double                               scale)
+{
+    // In single precision the angle of the coordinates is not exactly the one asked for
+    const double                        toler = gmx::test::precisionTolerance(1e-10, 2e-5);
+    std::vector<std::vector<gmx::RVec>> x;
+    for (double phi : angles)
+    {
+        x.push_back(dihedralCoordinates(phi));
+    }
+    for (int routine = 0; routine < numberOfRoutines; routine++)
+    {
+        const auto computed = computeConformations(mypot, params, x, routine);
+        for (size_t c = 0; c < angles.size(); c++)
+        {
+            EXPECT_NEAR(formula(angles[c]), computed[c].energy, toler*scale)
+                << potentialToString(mypot) << " at " << angles[c]*180/M_PI << " degrees, "
+                << routineName(routine);
+            for (const auto &f : computed[c].force)
+            {
+                for (int m = 0; m < DIM; m++)
+                {
+                    EXPECT_TRUE(std::isfinite(f[m]));
+                }
+            }
+        }
+    }
+}
+
+//! Dihedral angles in radians: cis, trans, in between, and close to zero and to plus and minus pi
+const std::vector<double> manyAngles = {
+    0, M_PI, -M_PI, 0.5*M_PI, -0.5*M_PI, M_PI/3, -M_PI/3, 2*M_PI/3, -2*M_PI/3, 1.0, -2.2,
+    1e-3, -1e-3, M_PI - 1e-3, 1e-3 - M_PI, 1e-6, M_PI - 1e-6
+};
+
+/* Test: The proper dihedral k (1 + cos(n phi - phi0)) with the angle of
+ * IUPAC. Without phase the energy is 2k in cis for all multiplicities,
+ * in trans it is zero for odd ones. With a phase of 90 degrees and
+ * multiplicity one it is k (1 + sin(phi)), which shows the sign of the angle.
+ */
+TEST(PotentialFormulaTest, ProperDihedral)
+{
+    const double k = 7.5;
+    for (int mult = 1; mult <= 6; mult++)
+    {
+        for (double phi0 : { 0.0, M_PI, 0.5*M_PI, -0.7 })
+        {
+            checkDihedral(Potential::PROPER_DIHEDRALS, { phi0, k, static_cast<double>(mult) }, manyAngles,
+                          [&](double phi) { return k*(1 + std::cos(mult*phi - phi0)); }, k);
+        }
+    }
+    // Cis, trans and both sides, with numbers
+    const std::vector<double> angles = { 0, M_PI, 0.5*M_PI, -0.5*M_PI };
+    const std::vector<double> one    = { 2*k, 0, k, k };
+    const std::vector<double> two    = { 2*k, 2*k, 0, 0 };
+    const std::vector<double> three  = { 2*k, 0, k, k };
+    const std::vector<double> phase  = { k, k, 2*k, 0 };
+    size_t                    index  = 0;
+    auto numbers = [&](const std::vector<double> &expected)
+    {
+        return [&expected, &index](double) { return expected[(index++) % expected.size()]; };
+    };
+    checkDihedral(Potential::PROPER_DIHEDRALS, { 0, k, 1 }, angles, numbers(one), k);
+    checkDihedral(Potential::PROPER_DIHEDRALS, { 0, k, 2 }, angles, numbers(two), k);
+    checkDihedral(Potential::PROPER_DIHEDRALS, { 0, k, 3 }, angles, numbers(three), k);
+    checkDihedral(Potential::PROPER_DIHEDRALS, { 0.5*M_PI, k, 1 }, angles, numbers(phase), k);
+}
+
+/* Test: The Fourier dihedral sum_j c_j cos^j(psi) with psi = phi + pi,
+ * the convention of Ryckaert and Bellemans in which trans is zero. Then
+ * the energy is the sum of the c_j in trans, the alternating sum in cis
+ * and c_0 at 90 degrees. With fewer than six parameters the others are zero.
+ */
+TEST(PotentialFormulaTest, FourierDihedral)
+{
+    const std::vector<double> c = { 3, -2, 1, 4, -1, 0.5 };
+    for (size_t nparam = 1; nparam <= c.size(); nparam++)
+    {
+        const std::vector<double> params(c.begin(), c.begin() + nparam);
+        double                    sum = 0, alternating = 0;
+        for (size_t j = 0; j < nparam; j++)
+        {
+            sum         += c[j];
+            alternating += (j % 2 == 0) ? c[j] : -c[j];
+        }
+        checkDihedral(Potential::FOURIER_DIHEDRALS, params, manyAngles,
+                      [&](double phi)
+                      {
+                          double v = 0;
+                          for (size_t j = 0; j < nparam; j++)
+                          {
+                              v += params[j]*std::pow(-std::cos(phi), static_cast<int>(j));
+                          }
+                          return v;
+                      }, 12);
+        size_t                    index    = 0;
+        const std::vector<double> expected = { alternating, sum, c[0], c[0] };
+        checkDihedral(Potential::FOURIER_DIHEDRALS, params, { 0, M_PI, 0.5*M_PI, -0.5*M_PI },
+                      [&](double) { return expected[(index++) % expected.size()]; }, 12);
+    }
+}
+
+/* Test: A proper dihedral with multiplicity three and without phase,
+ * k (1 + cos(3 phi)) = k (1 - 3 cos(phi) + 4 cos^3(phi)), is the Fourier
+ * dihedral with the coefficients k, 3k, 0 and -4k, since cos(psi) is
+ * -cos(phi). Energies and forces are the same.
+ */
+TEST(PotentialFormulaTest, ProperDihedralAsFourier)
+{
+    const double                        k = 7.5;
+    std::vector<std::vector<gmx::RVec>> x;
+    for (double phi : manyAngles)
+    {
+        x.push_back(dihedralCoordinates(phi));
+    }
+    const double toler = gmx::test::precisionTolerance(1e-10, 2e-5);
+    for (int routine = 0; routine < numberOfRoutines; routine++)
+    {
+        SCOPED_TRACE(routineName(routine));
+        const auto proper  = computeConformations(Potential::PROPER_DIHEDRALS, { 0, k, 3 }, x, routine);
+        const auto fourier = computeConformations(Potential::FOURIER_DIHEDRALS, { k, 3*k, 0, -4*k }, x, routine);
+        double     fmax    = 0;
+        for (size_t c = 0; c < x.size(); c++)
+        {
+            EXPECT_NEAR(proper[c].energy, fourier[c].energy, toler*k) << manyAngles[c];
+            for (size_t i = 0; i < proper[c].force.size(); i++)
+            {
+                for (int m = 0; m < DIM; m++)
+                {
+                    // The largest force is of the order of 3k divided by a bond length
+                    EXPECT_NEAR(proper[c].force[i][m], fourier[c].force[i][m], toler*3*k/0.1) << manyAngles[c];
+                    fmax = std::max<double>(fmax, std::abs(proper[c].force[i][m]));
+                }
+            }
+        }
+        EXPECT_GT(fmax, k);
+    }
+}
+
+/* Test: The harmonic improper dihedral k phi^2/2 with the same angle, and
+ * its forces, which turn the fourth atom back to the plane of the others.
+ */
+TEST(PotentialFormulaTest, ImproperDihedral)
+{
+    const double k = 120;
+    checkDihedral(Potential::HARMONIC_DIHEDRALS, { k }, { 0, 0.2, -0.2, 0.05, -1.0, 1e-3 },
+                  [&](double phi) { return 0.5*k*phi*phi; }, k);
+    for (int routine = 0; routine < numberOfRoutines; routine++)
+    {
+        SCOPED_TRACE(routineName(routine));
+        const auto computed = computeConformations(Potential::HARMONIC_DIHEDRALS, { k },
+                                                   { dihedralCoordinates(0.2), dihedralCoordinates(-0.2),
+                                                     dihedralCoordinates(0) }, routine);
+        // The fourth atom moves along y when the angle changes
+        EXPECT_LT(computed[0].force[3][YY], 0);
+        EXPECT_GT(computed[1].force[3][YY], 0);
+        EXPECT_NEAR(-computed[0].force[3][YY], computed[1].force[3][YY],
+                    gmx::test::precisionTolerance(1e-10, 2e-5)*k/0.1);
+        for (const auto &f : computed[2].force)
+        {
+            for (int m = 0; m < DIM; m++)
+            {
+                EXPECT_NEAR(0, f[m], gmx::test::precisionTolerance(1e-10, 2e-5)*k/0.1);
+            }
+        }
+    }
+}
+
+/* Test: With three atoms on a line the dihedral angle is not defined.
+ * Energies and forces are numbers nevertheless, the forces are zero and
+ * the routines agree.
+ */
+TEST(PotentialFormulaTest, DihedralOfCollinearAtoms)
+{
+    auto line  = dihedralCoordinates(1.0);
+    line[0]    = { 0, 0, -0.11 };
+    auto both  = line;
+    both[3]    = { 0, 0, 0.26 };
+    struct Dihedral
+    {
+        Potential           mypot;
+        std::vector<double> params;
+    };
+    for (const auto &d : { Dihedral{ Potential::PROPER_DIHEDRALS, { 0.3, 7.5, 3 } },
+                           Dihedral{ Potential::FOURIER_DIHEDRALS, { 3, -2, 1, 4, -1, 0.5 } },
+                           Dihedral{ Potential::HARMONIC_DIHEDRALS, { 120 } } })
+    {
+        std::vector<Computed> first;
+        for (int routine = 0; routine < numberOfRoutines; routine++)
+        {
+            SCOPED_TRACE(potentialToString(d.mypot) + ", " + routineName(routine));
+            const auto computed = computeConformations(d.mypot, d.params, { line, both }, routine);
+            for (size_t c = 0; c < computed.size(); c++)
+            {
+                EXPECT_TRUE(std::isfinite(computed[c].energy));
+                for (const auto &f : computed[c].force)
+                {
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        EXPECT_EQ(0, f[m]);
+                    }
+                }
+                if (routine > 0)
+                {
+                    EXPECT_NEAR(first[c].energy, computed[c].energy, 1e-5);
+                }
+            }
+            if (0 == routine)
+            {
+                first = computed;
+            }
+        }
     }
 }
 
