@@ -48,12 +48,14 @@
 #include "../forces_simd.h"
 #include "act/basics/act_particle.h"
 #include "act/basics/interactiontype.h"
+#include "act/coulombintegrals/slater_integrals.h"
 #include "act/forcefield/potential.h"
 #include "act/forces/conformationdata.h"
 #include "act/forces/simd_information.h"
 #include "act/molprop/topologyentry.h"
 #include "act/topology/actatom.h"
 #include "gromacs/math/functions.h"
+#include "gromacs/math/units.h"
 #include "gromacs/math/vectypes.h"
 #include "gromacs/utility/real.h"
 #include "gromacs/utility/stringutil.h"
@@ -739,6 +741,194 @@ TEST(PotentialFormulaTest, DihedralOfCollinearAtoms)
             if (0 == routine)
             {
                 first = computed;
+            }
+        }
+    }
+}
+
+//! A charge distribution: charge, width and row of the Slater function
+struct ChargeSite
+{
+    //! The charge in e
+    double q;
+    //! The width in 1/nm, zero for a point charge
+    double zeta;
+    //! The row of the Slater function
+    int    row;
+};
+
+//! An atom with a charge and, if it is not zero, a second charge at the same position
+struct ChargedAtom
+{
+    //! The charge
+    ChargeSite first;
+    //! The second charge
+    ChargeSite second;
+};
+
+/*! \brief The Coulomb interaction of two charge distributions without prefactor
+ * \param[in]  mypot The potential
+ * \param[in]  a     The first distribution
+ * \param[in]  b     The second distribution
+ * \param[in]  r     The distance
+ * \param[out] dvdr  The derivative
+ * \return the integral, 1/r for point charges
+ */
+double coulombIntegral(Potential mypot, const ChargeSite &a, const ChargeSite &b, double r, double *dvdr)
+{
+    switch (mypot)
+    {
+    case Potential::COULOMB_POINT:
+        *dvdr = -1/(r*r);
+        return 1/r;
+    case Potential::COULOMB_GAUSSIAN:
+    {
+        // Two Gaussian distributions are one with beta = zeta_a zeta_b/sqrt(zeta_a^2 + zeta_b^2)
+        double beta = 0;
+        if (a.zeta > 0 && b.zeta > 0)
+        {
+            beta = a.zeta*b.zeta/std::sqrt(a.zeta*a.zeta + b.zeta*b.zeta);
+        }
+        else
+        {
+            beta = std::max(a.zeta, b.zeta);
+        }
+        if (beta == 0)
+        {
+            *dvdr = -1/(r*r);
+            return 1/r;
+        }
+        *dvdr = 2*beta/std::sqrt(M_PI)*std::exp(-beta*beta*r*r)/r - std::erf(beta*r)/(r*r);
+        return std::erf(beta*r)/r;
+    }
+    case Potential::COULOMB_SLATER:
+        *dvdr = DCoulomb_SS(r, a.row, b.row, a.zeta, b.zeta);
+        return Coulomb_SS(r, a.row, b.row, a.zeta, b.zeta);
+    default:
+        ADD_FAILURE() << "Not a Coulomb potential";
+        return 0;
+    }
+}
+
+/* Test: The Coulomb interaction of two atoms with the relative dielectric
+ * constant, for point charges and Gaussian and Slater distributions: the
+ * energy is 1/(4 pi eps0 eps_r) times the sum over the charges of both
+ * atoms of q_a q_b times the integral of the distributions, and the force
+ * minus its derivative. Energy and force are 1/eps_r times those in
+ * vacuum, with all routines, also for atoms with a second charge.
+ */
+TEST(PotentialFormulaTest, CoulombEpsilonR)
+{
+    struct Case
+    {
+        const char *name;
+        Potential   mypot;
+        ChargedAtom atom[2];
+    };
+    const std::vector<Case> cases = {
+        { "point", Potential::COULOMB_POINT,
+          { { { 0.7, 0, 1 }, { 0, 0, 1 } }, { { -0.4, 0, 1 }, { 0, 0, 1 } } } },
+        { "Gaussian", Potential::COULOMB_GAUSSIAN,
+          { { { 0.7, 10, 1 }, { 0, 0, 1 } }, { { -0.4, 14, 1 }, { 0, 0, 1 } } } },
+        { "Gaussian and point", Potential::COULOMB_GAUSSIAN,
+          { { { 0.7, 10, 1 }, { 0, 0, 1 } }, { { -0.4, 0, 1 }, { 0, 0, 1 } } } },
+        { "Gaussian with second charges", Potential::COULOMB_GAUSSIAN,
+          { { { 1.9, 0, 1 }, { -1.2, 11, 1 } }, { { 4.5, 0, 1 }, { -4.9, 16, 1 } } } },
+        { "Slater", Potential::COULOMB_SLATER,
+          { { { 0.7, 12, 1 }, { 0, 0, 1 } }, { { -0.4, 21, 2 }, { 0, 0, 1 } } } },
+        { "Slater third row", Potential::COULOMB_SLATER,
+          { { { 0.7, 18, 2 }, { 0, 0, 1 } }, { { -0.4, 25, 3 }, { 0, 0, 1 } } } },
+        { "Slater with second charges", Potential::COULOMB_SLATER,
+          { { { 1.9, 0, 1 }, { -1.2, 13, 1 } }, { { 4.5, 0, 1 }, { -4.9, 19, 2 } } } }
+    };
+    const std::vector<double> distances = { 0.08, 0.15, 0.25, 0.4, 1.0, 3.0 };
+    const double              unit[DIM] = { 0.6, 0.0, 0.8 };
+    for (const auto &c : cases)
+    {
+        std::vector<ActAtom> atoms;
+        TopologyEntry        te;
+        for (int i = 0; i < 2; i++)
+        {
+            const auto &a = c.atom[i];
+            atoms.emplace_back("A", "C", "c", ActParticle::Atom, 6, 12.0, a.first.q, a.first.row);
+            atoms.back().setZeta(a.first.zeta);
+            if (a.second.q != 0)
+            {
+                atoms.back().setChargeVS(a.second.q, a.second.zeta, a.second.row);
+            }
+            te.addAtom(i);
+        }
+        TopologyEntryVector entries;
+        entries.emplace_back(std::move(te));
+        for (int routine = 0; routine < numberOfRoutines; routine++)
+        {
+            std::vector<double> vacuum;
+            for (double epsilonr : { 1.0, 2.0, 78.4 })
+            {
+                SCOPED_TRACE(gmx::formatString("%s, %s, epsilon_r %g", c.name, routineName(routine), epsilonr));
+                ConformationData coords;
+                coords.confs.resize(distances.size());
+                // The distances as the coordinates have them
+                std::vector<double> rr;
+                for (size_t d = 0; d < distances.size(); d++)
+                {
+                    std::vector<gmx::RVec> xc(2, { 0, 0, 0 });
+                    double                 r2 = 0;
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        xc[1][m] = unit[m]*distances[d];
+                        r2      += gmx::square(static_cast<double>(xc[1][m]));
+                    }
+                    rr.push_back(std::sqrt(r2));
+                    coords.setX(d, xc);
+                }
+                bool explicitSimd = setUseExplicitSimd(2 == routine);
+                computePotential(nullptr, c.mypot, entries, atoms, &coords, epsilonr, routine > 0);
+                setUseExplicitSimd(explicitSimd);
+                for (size_t d = 0; d < distances.size(); d++)
+                {
+                    const double energy = coords.energies.energies(d).at(InteractionType::EPOT);
+                    const auto   force  = coords.f(d).toRVec();
+                    // The force on the second atom along the line from the first
+                    double fpair = 0;
+                    for (int m = 0; m < DIM; m++)
+                    {
+                        fpair += unit[m]*force[1][m];
+                        EXPECT_NEAR(-force[0][m], force[1][m], 1e-12*std::abs(force[1][m]));
+                    }
+                    double eref = 0, fref = 0, escale = 0, fscale = 0;
+                    for (const auto &qa : { c.atom[0].first, c.atom[0].second })
+                    {
+                        for (const auto &qb : { c.atom[1].first, c.atom[1].second })
+                        {
+                            if (qa.q*qb.q != 0)
+                            {
+                                double dvdr = 0;
+                                double v    = coulombIntegral(c.mypot, qa, qb, rr[d], &dvdr);
+                                double qq   = ONE_4PI_EPS0*qa.q*qb.q/epsilonr;
+                                eref       += qq*v;
+                                fref       -= qq*dvdr;
+                                escale     += std::abs(qq*v);
+                                fscale     += std::abs(qq*dvdr);
+                            }
+                        }
+                    }
+                    // The terms of atoms with a second charge cancel in part
+                    const double toler = gmx::test::precisionTolerance(1e-12, 3e-5);
+                    EXPECT_NEAR(eref, energy, toler*escale) << "r " << distances[d];
+                    EXPECT_NEAR(fref, fpair, toler*fscale) << "r " << distances[d];
+                    if (epsilonr == 1.0)
+                    {
+                        vacuum.push_back(energy);
+                        vacuum.push_back(fpair);
+                    }
+                    else
+                    {
+                        const double stoler = gmx::test::precisionTolerance(1e-13, 1e-6);
+                        EXPECT_NEAR(vacuum[2*d]/epsilonr, energy, stoler*escale) << "r " << distances[d];
+                        EXPECT_NEAR(vacuum[2*d+1]/epsilonr, fpair, stoler*fscale) << "r " << distances[d];
+                    }
+                }
             }
         }
     }
