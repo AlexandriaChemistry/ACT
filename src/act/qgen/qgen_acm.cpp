@@ -578,6 +578,81 @@ void QgenAcm::updatePositions(MsgHandler                   *msg_handler,
     }
 }
 
+/*! \brief Move the charge on shells and virtual sites to the particles that hold them
+ *
+ * The charge of a shell goes to its atom and that of a virtual site to
+ * the particles it is constructed from, in parts given by the weights.
+ * \param[in]     atoms   The particles
+ * \param[in]     weights The weights of the virtual sites, see vsiteWeights
+ * \param[in,out] load    The charge on each particle. It may be longer
+ *                        than atoms, what is beyond is left alone.
+ */
+static void moveChargeToHolders(const std::vector<ActAtom>     &atoms,
+                                const std::vector<VsiteWeight> &weights,
+                                std::vector<double>            *load)
+{
+    // A shell may be on a virtual site, and a virtual site could be
+    // constructed from other sites, hence more than one round.
+    const int maxRound = 4;
+    for (int round = 0; round < maxRound; round++)
+    {
+        bool moved = false;
+        for (size_t i = 0; i < atoms.size(); i++)
+        {
+            for (auto shell : atoms[i].shells())
+            {
+                if ((*load)[shell] != 0)
+                {
+                    (*load)[i]    += (*load)[shell];
+                    (*load)[shell] = 0;
+                    moved          = true;
+                }
+            }
+        }
+        std::vector<double> spread(atoms.size(), 0.0);
+        for (const auto &w : weights)
+        {
+            spread[w.particle] += w.weight*(*load)[w.vsite];
+        }
+        for (const auto &w : weights)
+        {
+            if ((*load)[w.vsite] != 0)
+            {
+                (*load)[w.vsite] = 0;
+                moved            = true;
+            }
+        }
+        for (size_t i = 0; i < atoms.size(); i++)
+        {
+            (*load)[i] += spread[i];
+        }
+        if (!moved)
+        {
+            break;
+        }
+    }
+}
+
+std::vector<double> netAtomCharges(const Topology               *top,
+                                   const std::vector<gmx::RVec> &x)
+{
+    const auto          &atoms = top->atoms();
+    std::vector<double>  net;
+    net.reserve(atoms.size());
+    for (const auto &atom : atoms)
+    {
+        // With the second charge, which is on the atom
+        net.push_back(atom.totalCharge());
+    }
+    std::vector<VsiteWeight> weights;
+    if (top->hasVsites())
+    {
+        weights = vsiteWeights(top, x);
+    }
+    moveChargeToHolders(atoms, weights, &net);
+    return net;
+}
+
 void QgenAcm::assignFixedCharges(const std::vector<ActAtom>   &atoms,
                                  const std::vector<gmx::RVec> &x,
                                  const Topology               *top)
@@ -599,46 +674,7 @@ void QgenAcm::assignFixedCharges(const std::vector<ActAtom>   &atoms,
     {
         weights = vsiteWeights(top, x);
     }
-    // A shell may be on a virtual site, and a virtual site could be
-    // constructed from other sites, hence more than one round.
-    const int maxRound = 4;
-    for (int round = 0; round < maxRound; round++)
-    {
-        bool moved = false;
-        for (size_t i = 0; i < natom_; i++)
-        {
-            for (auto shell : atoms[i].shells())
-            {
-                if (load[shell] != 0)
-                {
-                    load[i]    += load[shell];
-                    load[shell] = 0;
-                    moved       = true;
-                }
-            }
-        }
-        std::vector<double> spread(natom_, 0.0);
-        for (const auto &w : weights)
-        {
-            spread[w.particle] += w.weight*load[w.vsite];
-        }
-        for (const auto &w : weights)
-        {
-            if (load[w.vsite] != 0)
-            {
-                load[w.vsite] = 0;
-                moved         = true;
-            }
-        }
-        for (size_t i = 0; i < natom_; i++)
-        {
-            load[i] += spread[i];
-        }
-        if (!moved)
-        {
-            break;
-        }
-    }
+    moveChargeToHolders(atoms, weights, &load);
     std::vector<int> acmIndex(q_.size(), -1);
     for (size_t i = 0; i < nonFixed_.size(); i++)
     {

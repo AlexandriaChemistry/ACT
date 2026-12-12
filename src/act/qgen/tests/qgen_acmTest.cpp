@@ -535,6 +535,8 @@ struct FixedChargesResult
     std::vector<double> q;
     //! The net charges of the atoms, see netCharges
     std::vector<double> net;
+    //! The net charges of the atoms according to netAtomCharges
+    std::vector<double> netAtom;
     //! The dipole in e nm of the charges where the particles are, with the shells on their atoms
     gmx::RVec           dipole = { 0, 0, 0 };
     //! The types of the particles
@@ -650,6 +652,7 @@ FixedChargesResult generateWithFixedCharges(const std::string         &model,
         }
     }
     result.net      = netCharges(mol, coords);
+    result.netAtom  = netAtomCharges(mol.topology(), coords);
     const auto *fh  = mol.fragmentHandler();
     result.sqeOnGpu = fh->sqeOnGpu(&pd);
     result.gpuShift.assign(atoms.size(), 0.0);
@@ -800,6 +803,48 @@ TEST(FixedChargesTest, NetChargesIndependentOfFixedCharges)
         EXPECT_NEAR(qtot, uni1.total, toler);
         EXPECT_GT(largestDifference(uni1.net, uni2.net), 0.001);
     }
+}
+
+/* Test: The net charges of the atoms that the statistics of a training run
+ * are made of, netAtomCharges, are those computed here: the charges of
+ * shells and virtual sites are on the atoms, their sum is the charge of
+ * the compound, and with the fixed charges assigned to the atoms they do
+ * not change when the charges of shells and virtual sites or the positions
+ * of the sites do.
+ */
+TEST(FixedChargesTest, NetAtomCharges)
+{
+    const double toler = GMX_DOUBLE ? 1e-9 : 2e-4;
+    for (const auto &c : fixedChargesCases())
+    {
+        SCOPED_TRACE(c.name);
+        const double qtot = std::accumulate(c.qtotal.begin(), c.qtotal.end(), 0.0);
+        for (const auto fc : { FixedCharges::Atom, FixedCharges::Uniform })
+        {
+            SCOPED_TRACE(fixedChargesName(fc));
+            const auto result = generateWithFixedCharges(c.model, c.fileName, c.qtotal, fc, 1.0);
+            ASSERT_FALSE(result.q.empty());
+            ASSERT_EQ(result.q.size(), result.netAtom.size());
+            EXPECT_LT(largestDifference(result.net, result.netAtom), 1e-12);
+            EXPECT_NEAR(qtot, std::accumulate(result.netAtom.begin(), result.netAtom.end(), 0.0), toler);
+            for (size_t i = 0; i < result.q.size(); i++)
+            {
+                if (ActParticle::Atom != result.ptype[i])
+                {
+                    EXPECT_EQ(0, result.netAtom[i]) << "particle " << i;
+                }
+            }
+        }
+        const auto atom1 = generateWithFixedCharges(c.model, c.fileName, c.qtotal, FixedCharges::Atom, 1.0);
+        const auto atom2 = generateWithFixedCharges(c.model, c.fileName, c.qtotal, FixedCharges::Atom, 0.8);
+        EXPECT_GT(largestDifference(atom1.q, atom2.q), 0.1);
+        EXPECT_LT(largestDifference(atom1.netAtom, atom2.netAtom), toler);
+    }
+    const std::vector<double> qtotal = { 0, 0 };
+    const auto site1 = generateWithFixedCharges("water_hyperpol1", "water_dimer.pdb", qtotal, FixedCharges::Atom, 1.0);
+    const auto site2 = generateWithFixedCharges("water_hyperpol1", "water_dimer.pdb", qtotal, FixedCharges::Atom, 1.0, -0.1);
+    EXPECT_GT(largestDifference(site1.q, site2.q), 0.01);
+    EXPECT_LT(largestDifference(site1.netAtom, site2.netAtom), toler);
 }
 
 /* Test: An atom with a fixed charge keeps it when the fixed charges are
