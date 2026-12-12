@@ -224,6 +224,35 @@ TEST(SensitivityTest, IdenticalPointsLeaveConstantsZero)
     EXPECT_FALSE(s.checkConvergence(0, 10, 0.5));
 }
 
+// Test: Three points with two different parameter values do not determine
+// a parabola: there is no fit, instead of one of the many parabolas
+// through the points
+TEST(SensitivityTest, TwoParameterValuesCannotBeFitted)
+{
+    Sensitivity s;
+    s.add(1, 3.0);
+    s.add(1, 3.5);
+    s.add(2, 7.0);
+    s.computeForceConstants(nullptr);
+    EXPECT_FALSE(s.fitted());
+    EXPECT_EQ(0, s.a());
+    EXPECT_EQ(0, s.b());
+    EXPECT_EQ(0, s.c());
+    EXPECT_EQ(0, s.pMin());
+    EXPECT_FALSE(s.checkConvergence(0, 10, 0.5));
+    EXPECT_FALSE(s.toJson(0, "h chi")["fit_ok"].get<bool>());
+    // A third value makes the fit possible: chi2 = (p - 1)^2 + 3 p
+    Sensitivity t;
+    t.add(1, 3.0);
+    t.add(2, 7.0);
+    t.add(3, 13.0);
+    t.computeForceConstants(nullptr);
+    EXPECT_TRUE(t.fitted());
+    EXPECT_NEAR(1.0, t.a(), 1e-12);
+    EXPECT_NEAR(1.0, t.b(), 1e-12);
+    EXPECT_NEAR(1.0, t.c(), 1e-12);
+}
+
 // Test: The minimum of the parabola is in the output, also without a text writer
 TEST(SensitivityTest, PrintsMinimumWithoutTextWriter)
 {

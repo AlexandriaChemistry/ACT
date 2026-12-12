@@ -36,6 +36,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <gtest/gtest.h>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <string>
@@ -624,10 +625,12 @@ void withoutBondCorrections(const std::string   &model,
 /* Test: Split charge equilibration moves charge over the bonds. Without
  * bond hardness and without difference in electronegativity of the bonds
  * it minimizes the same energy as the electronegativity equalization, and
- * in a molecule without rings the charges over the bonds can give any
- * distribution of the charges, so the two give the same charges. For a
- * neutral molecule and for an ion, where the charge is first divided
- * equally over the atoms.
+ * the charges over the bonds can give any distribution of the charges, so
+ * the two give the same charges. For a neutral molecule and for an ion,
+ * where the charge is first divided equally over the atoms. In a ring the
+ * charge that goes round does not change the charges of the atoms, such
+ * that the matrix of the bonds is singular without bond hardness: the
+ * charges of the atoms are determined all the same, and this is no error.
  */
 TEST(EemEquationsTest, SqeWithoutBondCorrectionsIsEem)
 {
@@ -637,7 +640,10 @@ TEST(EemEquationsTest, SqeWithoutBondCorrectionsIsEem)
         int         qtotal;
     };
     for (const auto &c : { Compound{ "1-butanol.pdb", 0 }, Compound{ "guanidinium.sdf", 1 },
-                           Compound{ "acetate.sdf", -1 } })
+                           Compound{ "acetate.sdf", -1 }, Compound{ "furan.sdf", 0 },
+                           Compound{ "pyridine.sdf", 0 }, Compound{ "uracil.sdf", 0 },
+                           Compound{ "123-trimethyl-imidazolium.sdf", 1 },
+                           Compound{ "fluoranthene.sdf", 0 } })
     {
         SCOPED_TRACE(c.fileName);
         std::vector<double> qfile, qsqe, qeem;
@@ -656,6 +662,55 @@ TEST(EemEquationsTest, SqeWithoutBondCorrectionsIsEem)
         EXPECT_GT(change, 0.01);
         EXPECT_NEAR(c.qtotal, std::accumulate(qsqe.begin(), qsqe.end(), 0.0), 1e-10);
         EXPECT_NEAR(c.qtotal, std::accumulate(qeem.begin(), qeem.end(), 0.0), 1e-10);
+    }
+}
+
+/* Test: A coordinate that is not a number gives a matrix that cannot be
+ * solved, which is an error of the charge generation and no charges that
+ * are not a number, for the electronegativity equalization and for the
+ * split charge equilibration.
+ */
+TEST(EemEquationsTest, NotANumberIsMatrixSolverError)
+{
+    for (const std::string model : { "ACM-g1", "ACS-g1" })
+    {
+        SCOPED_TRACE(model);
+        ForceField *pd = getForceField(model);
+        MsgHandler  msghandler;
+        msghandler.setPrintLevel(ACTStatus::Fatal);
+        std::vector<MolProp> molprops;
+        double               qtot = 0;
+        importFile(&msghandler, pd, gmx::test::TestFileManager::getInputFilePath("molecules/1-butanol.pdb"),
+                   &molprops, "minimum", JobType::OPT, false, &qtot, true);
+        ASSERT_TRUE(msghandler.ok());
+        ASSERT_FALSE(molprops.empty());
+        ACTMol mol;
+        mol.Merge(&molprops[0]);
+        mol.GenerateTopology(&msghandler, pd, missingParameters::Ignore);
+        ASSERT_TRUE(msghandler.ok());
+        {
+            // As it is the compound is fine
+            auto    atoms = mol.atomsConst();
+            QgenAcm qgen(&msghandler, pd, atoms, mol.bondsConst(), 0);
+            EXPECT_EQ(eQgen::OK, qgen.generateCharges(&msghandler, "1-butanol", pd, &atoms,
+                                                      mol.xOriginal(), mol.bondsConst())) << qgen.status();
+        }
+        auto x     = mol.xOriginal();
+        x[2][YY]   = std::numeric_limits<real>::quiet_NaN();
+        auto atoms = mol.atomsConst();
+        std::vector<double> before;
+        for (const auto &a : atoms)
+        {
+            before.push_back(a.charge());
+        }
+        QgenAcm qgen(&msghandler, pd, atoms, mol.bondsConst(), 0);
+        EXPECT_EQ(eQgen::MATRIXSOLVER, qgen.generateCharges(&msghandler, "1-butanol", pd, &atoms,
+                                                            x, mol.bondsConst())) << qgen.status();
+        for (size_t i = 0; i < atoms.size(); i++)
+        {
+            EXPECT_TRUE(std::isfinite(atoms[i].charge())) << "atom " << i;
+            EXPECT_EQ(before[i], atoms[i].charge()) << "atom " << i;
+        }
     }
 }
 

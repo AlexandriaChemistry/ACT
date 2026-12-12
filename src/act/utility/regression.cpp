@@ -61,10 +61,21 @@
  * are zero but for the rounding, which gives elements of the order of
  * 1e15 that are no least squares solution, or not a number at all for a
  * matrix of zeroes.
+ *
+ * A matrix without full column rank is an error for the caller, since
+ * the equations do not determine the solution: there are infinitely many
+ * solutions that are equally good. The solution of smallest norm is
+ * returned in that case as well, such that a caller that knows what it
+ * is doing can use it.
  * \param[in]  rhs  The right hand side of the equation
  * \param[in]  a    The matrix
  * \param[out] x    The solution of the problem
- * \return 0
+ * \return 0 if the equations determine the solution. Otherwise the
+ * number of elements of the solution that are not determined, that is
+ * the number of columns minus the rank of the matrix. This is the number
+ * of columns, hence all of the solution, when the matrix, the right hand
+ * side or the solution contains a number that is not finite; the solution
+ * is zero then.
  */
 static int multi_regression1(const std::vector<double>  *rhs,
                              double                    **a, 
@@ -83,14 +94,27 @@ static int multi_regression1(const std::vector<double>  *rhs,
             Aeigen(i, j) = a[j][i];
         }
     }
+    if (!Aeigen.allFinite() || !Beigen.allFinite())
+    {
+        std::fill(x->begin(), x->end(), 0.0);
+        return ncol;
+    }
     
     const Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> dec(Aeigen);
-    Eigen::VectorXd Xeigen = dec.solve(Beigen);
+    const Eigen::VectorXd Xeigen = dec.solve(Beigen);
+    if (!Xeigen.allFinite())
+    {
+        std::fill(x->begin(), x->end(), 0.0);
+        return ncol;
+    }
     for(int i = 0; i < ncol; i++)
     {
         (*x)[i] = Xeigen(i);
     }
-    return 0;
+    // The rank is the number of pivots that are larger than the largest
+    // one times the number of rows or columns, whichever is smaller,
+    // times the machine precision.
+    return ncol - static_cast<int>(dec.rank());
 }
 
 MatrixWrapper::MatrixWrapper(int ncolumn, int nrow)
