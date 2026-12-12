@@ -296,7 +296,9 @@ The warnings and the information of ACT, such as an atom type that the force fie
 
 .. _pybind11: https://pybind11.readthedocs.io
 
+.. _sec-python-legacy:
+
 ====================================
 The class ACT of earlier versions
 ====================================
-Until ACT 1.9b the module *act.py* of ACT-utilities had a class *ACT* that wrote command lines for *alexandria*. It is now *act.legacy.ACT*, and *from act import ACT* still works, with a warning. New scripts should use the functions above.
+Until ACT 1.9b the module *act.py* of ACT-utilities had a class *ACT* that wrote command lines for *alexandria*. It was available for some time as *act.legacy.ACT* and has been removed, since it wrote options that *alexandria* no longer has. Scripts that used it should use the functions above.

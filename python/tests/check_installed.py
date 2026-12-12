@@ -36,7 +36,7 @@ def main() -> int:
         print("Imported %s, which is not the installed package in %s"
               % (act.__file__, site_dir))
         return 1
-    for name in ("commands", "errors", "legacy", "options", "runner", "_installed"):
+    for name in ("commands", "errors", "options", "runner", "_installed"):
         if not os.path.isfile(os.path.join(package_dir, name + ".py")):
             print("The module %s was not installed" % name)
             return 1
