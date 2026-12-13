@@ -321,6 +321,16 @@ void chainCountBlocks(System *, int, int)
 {
 }
 
+bool shellForcesComplete(const System *)
+{
+    return false;
+}
+
+uint64_t relaxAtomForceSlots(System *)
+{
+    return 0;
+}
+
 void chainBlockCounts(System *, std::vector<uint64_t> *counts)
 {
     counts->clear();

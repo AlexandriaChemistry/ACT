@@ -348,6 +348,8 @@ struct FragmentState
     double reference;
     //! Steps since the mean square force was halved
     int    stall;
+    //! Iterations in which the slot waited for the forces on its atoms, in the state of its first fragment, see relaxBlocks
+    int    waited;
 };
 
 //! The difference of two coordinates with wrap-around, see coordinateDifference
@@ -828,6 +830,18 @@ public:
     uint32_t                       *shellMembers_ = nullptr;
     uint32_t                        nshellGroup_  = 0;
     uint64_t                        nforcePart_ = 0, nmovingPart_ = 0, nresetWork_ = 0;
+    /*! \brief Whether all interactions of the particles of the shell rows are in lists with shells
+     * Then shellEntries_ give the whole force on them and their forces
+     * without shells are zero, see relaxBlocks and RelaxSettings::shellStart.
+     */
+    bool                            shellRowsComplete_ = true;
+    //! For each slot whether its relaxation waits for the forces on its atoms, see relaxBlocks
+    char                           *wantAtomForces_ = nullptr;
+    //! The coordinates of the moving shells of each slot at the start of relaxBlocks, see RelaxSettings::shellStart
+    int64_t                        *startShells_ = nullptr;
+    HostArray<char>                 wantHost_;
+    //! The slots for which the forces on the atoms were computed in relaxBlocks, see relaxAtomForceSlots, and all of them
+    uint64_t                        relaxAtomForceSlots_ = 0, relaxAtomForceSlotsAll_ = 0;
     //! The state of the relaxation of each fragment in each slot, two per slot
     void                           *state_ = nullptr;
     char                           *done_  = nullptr;
@@ -1212,6 +1226,14 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
             shellEntries.insert(shellEntries.end(), perAtomShells[a].begin(), perAtomShells[a].end());
             shellStart.push_back(shellEntries.size());
         }
+        for (uint32_t a : rows)
+        {
+            // See System::shellRowsComplete_
+            if (a < perAtom.size() && perAtom[a].size() != perAtomShells[a].size())
+            {
+                sys->shellRowsComplete_ = false;
+            }
+        }
         if (sb.nvsite > 0)
         {
             DeviceVsiteBlock vb;
@@ -1347,6 +1369,9 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->x_           = sys->allocate<int64_t>(sys->nx_);
     sys->f_           = sys->allocate<float>(sys->nx_);
     sys->fFixed_      = sys->allocate<float>(sys->nx_);
+    // Those of the shells stay zero when the forces on all particles are not computed, see System::shellRowsComplete_
+    queue->memset(sys->fFixed_, 0, std::max<uint64_t>(sys->nx_, 1)*sizeof(float));
+    sys->wantAtomForces_ = sys->allocate<char>(std::max<uint64_t>(sys->nslotAll_, 1));
     sys->pairs_       = sys->allocate<DevicePair>(sys->npair_);
     sys->bonds_       = sys->allocate<DeviceBond>(sys->nbond_);
     sys->params_      = sys->allocate<float>(8*sys->nparam_);
@@ -1498,6 +1523,12 @@ size_t systemBytes(const System *system)
 
 void destroySystem(System *system)
 {
+    if (system && system->relaxAtomForceSlotsAll_ > 0 && std::getenv("ACT_GPU_SYSTEM_INFO"))
+    {
+        // For developers, see RelaxSettings::shellStart
+        fprintf(stderr, "GPU system: forces on the atoms of %lu slots whose relaxation stalled\n",
+                system->relaxAtomForceSlotsAll_);
+    }
     delete system;
 }
 
@@ -2796,7 +2827,7 @@ void computeBlocks(System *sys, const char *use, double *const *energies, bool f
 }
 
 static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, const double **energies, bool forces,
-                             double *keep = nullptr, bool shellsOnly = false);
+                             double *keep = nullptr, bool shellsOnly = false, const char *slots = nullptr);
 
 void computeBlocksInPlace(System *sys, const char *use, const double **energies, bool forces)
 {
@@ -2826,9 +2857,11 @@ void computeBlocksKeep(System *sys, const char *use, bool forces, bool before, b
  * \param[in]  shellsOnly   Whether the sums of the chunks of the lists without
  *                          shells are those of the last computation of the
  *                          energies of these blocks, see computeBlocksKeep
+ * \param[in]  slots        If not nullptr, on the device, for each slot of all
+ *                          blocks whether its forces are computed
  */
 static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, const double **energies, bool forces,
-                             double *keep, bool shellsOnly)
+                             double *keep, bool shellsOnly, const char *slots)
 {
     auto *queue = sys->queue_;
     auto  dU    = sys->deviceMask(use, sys->nblock_);
@@ -3018,7 +3051,7 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
             uint64_t                 c  = local % b.nslot;
             uint64_t                 st = b.stride;
             const int64_t           *x  = dX + b.xOffset + c;
-            if (!dU[bi])
+            if (!dU[bi] || (slots && !slots[b.slotOffset + c]))
             {
                 return;
             }
@@ -3161,7 +3194,17 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     {
         sys->state_ = sys->allocate<FragmentState>(2*nslotAll);
     }
-    int maxIter = std::max(settings.maxIter, 1);
+    // With polling, the GPU is asked whether all slots are done after every
+    // few iterations. Asking waits for the GPU, not asking submits iterations
+    // that do nothing but look at each slot once all are done. For
+    // developers, ACT_GPU_RELAX_POLL sets the number of iterations.
+    static const int checkEvery = []()
+    {
+        const char *env = std::getenv("ACT_GPU_RELAX_POLL");
+        return env ? std::max(1, std::atoi(env)) : 2;
+    }();
+    // The iterations, and those that slots may wait, see below
+    int maxIter = std::max(settings.maxIter, 1) + checkEvery;
     if (maxIter > sys->maxIterAllocated_)
     {
         sys->doneHistory_      = sys->allocate<char>(maxIter*nslotAll);
@@ -3207,11 +3250,38 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     const double maxStep  = settings.maxStep;
     const double atWall   = 0.9999*maxDist2;
     const double wallAngle2 = settings.wallAngleToler*settings.wallAngleToler;
+    // The forces on the shells are those of their interactions with shells.
+    // Without the forces on all particles from before, see
+    // RelaxSettings::shellStart, these are computed first. The forces on the
+    // other particles are then only needed for their largest component at
+    // the start, which sets the noise floor of the mean square force on the
+    // shells for a relaxation that makes no progress. They are computed for
+    // the slots whose relaxation stalls, when the GPU is asked whether the
+    // slots are done, with their shells where they started, which are kept
+    // for that. Until then such a slot waits: nothing of it changes, and it
+    // has the iterations it waited after the others, such that it relaxes
+    // as with the forces on all particles computed first.
+    const bool shellStart = settings.shellStart;
+    if (shellStart && !(settings.poll && sys->shellRowsComplete_))
+    {
+        throw std::logic_error("relaxBlocks: starting from the forces on the shells needs polling and shells "
+                               "whose interactions are all in lists with shells");
+    }
+    auto dWant = sys->wantAtomForces_;
+    if (shellStart && !sys->startShells_)
+    {
+        sys->startShells_ = sys->allocate<int64_t>(3*std::max<uint64_t>(sys->nmovingPart_, 1));
+    }
+    auto dStart = sys->startShells_;
     queue->memset(dDx, 0, sys->nx_*sizeof(float));
     queue->memset(dVal, 0, sizeof(int));
+    queue->memset(dWant, 0, nslotAll);
     // The slots of the blocks not relaxed are done, the state of the others
     // starts with full steps and the largest force on the particles that
-    // are not shells
+    // are not shells, -1 when it is not known yet. That value is made here:
+    // selected by shellStart in the kernel it arrived as +1 on NVIDIA
+    // (AdaptiveCpp 25.10.0 with LLVM 19, CUDA), such that no slot waited.
+    const double fmaxUnknown = shellStart ? -1.0 : 0.0;
     queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
     {
         uint64_t                 s  = id[0];
@@ -3221,8 +3291,8 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
         dDone[s] = dU[bi] ? 0 : 1;
         for (uint32_t fi = 0; fi < 2; fi++)
         {
-            double fmax = 0;
-            if (dU[bi] && fi < b.nfragment)
+            double fmax = fmaxUnknown;
+            if (!shellStart && dU[bi] && fi < b.nfragment)
             {
                 const ShellFragment &fr = dFr[b.firstFragment + fi];
                 const float         *f  = dF + b.xOffset + c;
@@ -3237,24 +3307,134 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                     }
                 }
             }
-            dSt[2*s + fi] = { 1.0, DBL_MAX, 0.0, 0, fmax, DBL_MAX, 0 };
+            dSt[2*s + fi] = { 1.0, DBL_MAX, 0.0, 0, fmax, DBL_MAX, 0, 0 };
         }
     });
+    if (shellStart && sys->nmovingPart_ > 0)
+    {
+        // Where the shells start
+        queue->parallel_for(sycl::range<1>(sys->nmovingPart_), [=](sycl::id<1> id)
+        {
+            uint64_t                 w  = id[0];
+            uint32_t                 bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::movingShellPartOffset, dHMP);
+            const DeviceSystemBlock &b  = dB[bi];
+            if (!dU[bi])
+            {
+                return;
+            }
+            uint64_t       local = w - b.movingShellPartOffset;
+            uint32_t       a     = dMS[b.firstMovingShell + local / b.nslot].shell;
+            const int64_t *x     = dX + b.xOffset + local % b.nslot;
+            for (int m = 0; m < 3; m++)
+            {
+                dStart[3*w + m] = x[(3*a+m)*b.stride];
+            }
+        });
+    }
+    // Exchange the shells of the slots that wait with those they started from
+    const auto exchangeStartShells = [&]()
+    {
+        if (sys->nmovingPart_ == 0)
+        {
+            return;
+        }
+        queue->parallel_for(sycl::range<1>(sys->nmovingPart_), [=](sycl::id<1> id)
+        {
+            uint64_t                 w  = id[0];
+            uint32_t                 bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::movingShellPartOffset, dHMP);
+            const DeviceSystemBlock &b  = dB[bi];
+            uint64_t                 local = w - b.movingShellPartOffset;
+            uint64_t                 c     = local % b.nslot;
+            if (!dU[bi] || !dWant[b.slotOffset + c])
+            {
+                return;
+            }
+            uint32_t a = dMS[b.firstMovingShell + local / b.nslot].shell;
+            int64_t *x = dX + b.xOffset + c;
+            for (int m = 0; m < 3; m++)
+            {
+                int64_t now         = x[(3*a+m)*b.stride];
+                x[(3*a+m)*b.stride] = dStart[3*w + m];
+                dStart[3*w + m]     = now;
+            }
+        });
+    };
+    const auto shellForces = [&]()
+    {
+        // The forces on the shells: those of the interactions without shells
+        // and those of their interactions with shells
+        if (sys->nshellRowWork_ > 0)
+        {
+            // The work items of a shell row are the slots of all blocks of
+            // a group, see DeviceShellGroup, one block after the other. The
+            // work items that execute together, a warp or a wavefront, lie
+            // in a single row, as the rows are padded to those: they have
+            // the same shell and the same interactions, each in its own
+            // block and slot.
+            queue->parallel_for(sycl::range<1>(sys->nshellRowWork_), [=](sycl::id<1> id)
+            {
+                uint64_t                w     = id[0];
+                const DeviceShellGroup &g     = dSG[findRangeFrom(dSG, nsg, w, &DeviceShellGroup::workOffset, dHSR)];
+                uint64_t                local = w - g.workOffset;
+                uint64_t                row   = local / g.lanes;
+                uint32_t                lane  = static_cast<uint32_t>(local % g.lanes);
+                if (lane >= g.nmember*g.nslot)
+                {
+                    return;
+                }
+                const DeviceSystemBlock &b = dB[dSM[g.firstMember + lane/g.nslot]];
+                uint64_t                 c = lane % g.nslot;
+                if (dDone[b.slotOffset + c])
+                {
+                    return;
+                }
+                uint64_t       a    = dSR[b.firstShellRow + row];
+                uint64_t       st   = b.stride;
+                uint64_t       base = b.xOffset + 3*a*st + c;
+                const int64_t *x    = dX + b.xOffset + c;
+                float          fa[3];
+                int64_t        own[3];
+                for (int m = 0; m < 3; m++)
+                {
+                    fa[m]  = dFF[base + m*st];
+                    own[m] = x[(3*a+m)*st];
+                }
+                for (uint64_t e = dSS[b.entryAtomOffset + a]; e < dSS[b.entryAtomOffset + a + 1]; e++)
+                {
+                    float fe[3];
+                    if (dSRec)
+                    {
+                        (void) recordForce(dSRec[e], own, x, st, dEnt, b, fe);
+                    }
+                    else
+                    {
+                        entryForceOn(dSE[e], own, x, st, dEnt, b.listShift, fe);
+                    }
+                    for (int m = 0; m < 3; m++)
+                    {
+                        fa[m] += fe[m];
+                    }
+                }
+                for (int m = 0; m < 3; m++)
+                {
+                    dF[base + m*st] = fa[m];
+                }
+            });
+        }
+    };
+    if (shellStart)
+    {
+        shellForces();
+    }
+    char *hWant = shellStart ? sys->wantHost_.reserve(*queue, nslotAll) : nullptr;
     int  iter       = 1;
     bool allDone    = false;
     int  nsubmitted = 0;
-    // With polling, the GPU is asked whether all slots are done after every
-    // few iterations. Asking waits for the GPU, not asking submits iterations
-    // that do nothing but look at each slot once all are done. For
-    // developers, ACT_GPU_RELAX_POLL sets the number of iterations.
-    static const int checkEvery = []()
-    {
-        const char *env = std::getenv("ACT_GPU_RELAX_POLL");
-        return env ? std::max(1, std::atoi(env)) : 2;
-    }();
+    // Whether slots waited, which then have iterations left after the last
+    bool anyWaited  = false;
     // Without polling, all iterations, those after all slots are done do nothing
     char *hDone = settings.poll ? sys->doneHost_.reserve(*queue, maxIter*nslotAll) : nullptr;
-    while (iter < settings.maxIter && !allDone)
+    while (iter < settings.maxIter + (anyWaited ? checkEvery : 0) && !allDone)
     {
         // The squared forces of the shells and the step products, see relaxation.cpp
         if (sys->nshellWork_ > 0)
@@ -3318,7 +3498,10 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
         // The convergence and the step of each fragment in each slot, and
         // which slots are done after this iteration in the history, which
         // the host reads, without a copy per iteration
-        char *dH = dHist + nsubmitted*nslotAll;
+        char     *dH     = dHist + nsubmitted*nslotAll;
+        // The iterations of a slot, without those it waited
+        const int nsub   = nsubmitted;
+        const int budget = settings.maxIter - 1;
         queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
         {
             uint64_t s = id[0];
@@ -3332,7 +3515,10 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             uint64_t                 c  = s - b.slotOffset;
             uint64_t                 st = b.stride;
             const float             *f  = dF + b.xOffset + c;
-            bool converged = true;
+            // The mean square force on the shells of each fragment, and
+            // whether one stalls without its largest force on the atoms
+            double msAll[2]  = { 0, 0 };
+            bool   needFloor = false;
             for (uint32_t fi = 0; fi < b.nfragment; fi++)
             {
                 FragmentState &state = dSt[2*s + fi];
@@ -3362,6 +3548,39 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 {
                     msForce /= fr.nShell;
                 }
+                msAll[fi] = msForce;
+                needFloor = needFloor || (msForce > toler && msForce >= 0.5*state.msPrev && state.fmaxRest < 0);
+            }
+            if (shellStart)
+            {
+                FragmentState &slot = dSt[2*s];
+                if (nsub - slot.waited >= budget)
+                {
+                    // Its iterations are over, slots that waited have some left
+                    dH[s] = 1;
+                    return;
+                }
+                if (needFloor)
+                {
+                    // It waits for the forces on its atoms: nothing of it
+                    // changes and the iteration does not count
+                    slot.waited += 1;
+                    dWant[s]     = 1;
+                    dH[s]        = 1;
+                    return;
+                }
+            }
+            bool converged = true;
+            for (uint32_t fi = 0; fi < b.nfragment; fi++)
+            {
+                FragmentState &state = dSt[2*s + fi];
+                if (!dRel[2*bi + fi])
+                {
+                    continue;
+                }
+                const ShellFragment &fr      = dFr[b.firstFragment + fi];
+                uint64_t             ms0     = fr.firstMovingShell - b.firstMovingShell;
+                double               msForce = msAll[fi];
                 bool stalled = msForce > toler && msForce >= 0.5*state.msPrev;
                 bool atFloor = false;
                 if (stalled)
@@ -3542,72 +3761,66 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 }
             });
         }
-        // The forces on the shells: those of the interactions without shells
-        // and those of their interactions with shells
-        if (sys->nshellRowWork_ > 0)
-        {
-            // The work items of a shell row are the slots of all blocks of
-            // a group, see DeviceShellGroup, one block after the other. The
-            // work items that execute together, a warp or a wavefront, lie
-            // in a single row, as the rows are padded to those: they have
-            // the same shell and the same interactions, each in its own
-            // block and slot.
-            queue->parallel_for(sycl::range<1>(sys->nshellRowWork_), [=](sycl::id<1> id)
-            {
-                uint64_t                w     = id[0];
-                const DeviceShellGroup &g     = dSG[findRangeFrom(dSG, nsg, w, &DeviceShellGroup::workOffset, dHSR)];
-                uint64_t                local = w - g.workOffset;
-                uint64_t                row   = local / g.lanes;
-                uint32_t                lane  = static_cast<uint32_t>(local % g.lanes);
-                if (lane >= g.nmember*g.nslot)
-                {
-                    return;
-                }
-                const DeviceSystemBlock &b = dB[dSM[g.firstMember + lane/g.nslot]];
-                uint64_t                 c = lane % g.nslot;
-                if (dDone[b.slotOffset + c])
-                {
-                    return;
-                }
-                uint64_t       a    = dSR[b.firstShellRow + row];
-                uint64_t       st   = b.stride;
-                uint64_t       base = b.xOffset + 3*a*st + c;
-                const int64_t *x    = dX + b.xOffset + c;
-                float          fa[3];
-                int64_t        own[3];
-                for (int m = 0; m < 3; m++)
-                {
-                    fa[m]  = dFF[base + m*st];
-                    own[m] = x[(3*a+m)*st];
-                }
-                for (uint64_t e = dSS[b.entryAtomOffset + a]; e < dSS[b.entryAtomOffset + a + 1]; e++)
-                {
-                    float fe[3];
-                    if (dSRec)
-                    {
-                        (void) recordForce(dSRec[e], own, x, st, dEnt, b, fe);
-                    }
-                    else
-                    {
-                        entryForceOn(dSE[e], own, x, st, dEnt, b.listShift, fe);
-                    }
-                    for (int m = 0; m < 3; m++)
-                    {
-                        fa[m] += fe[m];
-                    }
-                }
-                for (int m = 0; m < 3; m++)
-                {
-                    dF[base + m*st] = fa[m];
-                }
-            });
-        }
+        shellForces();
         iter++;
         if (settings.poll && (nsubmitted % checkEvery == 0 || iter >= settings.maxIter))
         {
             queue->memcpy(hDone, dDone, nslotAll);
+            if (shellStart)
+            {
+                queue->memcpy(hWant, dWant, nslotAll);
+            }
             queue->wait_and_throw();
             allDone = std::count(hDone, hDone + nslotAll, 0) == 0;
+            uint64_t nwant = shellStart ? nslotAll - std::count(hWant, hWant + nslotAll, 0) : 0;
+            if (nwant > 0 && !allDone)
+            {
+                // The forces on all particles of the slots that wait for
+                // them, with their shells where they started, and the
+                // largest on the particles that are not shells for their
+                // fragments. Then the forces on their shells where they
+                // are, as before.
+                anyWaited                     = true;
+                sys->relaxAtomForceSlots_    += nwant;
+                sys->relaxAtomForceSlotsAll_ += nwant;
+                exchangeStartShells();
+                computeBlocksLow(sys, use, false, nullptr, true, nullptr, false, dWant);
+                queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
+                {
+                    uint64_t s = id[0];
+                    if (!dWant[s])
+                    {
+                        return;
+                    }
+                    uint32_t                 bi = findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS);
+                    const DeviceSystemBlock &b  = dB[bi];
+                    uint64_t                 c  = s - b.slotOffset;
+                    const float             *f  = dF + b.xOffset + c;
+                    for (uint32_t fi = 0; fi < b.nfragment && fi < 2; fi++)
+                    {
+                        if (dSt[2*s + fi].fmaxRest >= 0)
+                        {
+                            continue;
+                        }
+                        const ShellFragment &fr   = dFr[b.firstFragment + fi];
+                        double               fmax = 0;
+                        for (uint32_t a = fr.firstAtom; a < fr.firstAtom + fr.natom; a++)
+                        {
+                            if (!dIS[b.atomOffset + a])
+                            {
+                                for (int m = 0; m < 3; m++)
+                                {
+                                    fmax = sycl::fmax(fmax, static_cast<double>(sycl::fabs(f[(3*a+m)*b.stride])));
+                                }
+                            }
+                        }
+                        dSt[2*s + fi].fmaxRest = fmax;
+                    }
+                });
+                exchangeStartShells();
+                shellForces();
+                queue->memset(dWant, 0, nslotAll);
+            }
         }
     }
     // The slots whose shells did not converge: those left after the last
@@ -5274,6 +5487,18 @@ const char *chainMask(System *sys, int what)
     return sys->chainMasks_ + k*sys->nblock_;
 }
 
+bool shellForcesComplete(const System *sys)
+{
+    return sys->shellRowsComplete_;
+}
+
+uint64_t relaxAtomForceSlots(System *sys)
+{
+    uint64_t n                = sys->relaxAtomForceSlots_;
+    sys->relaxAtomForceSlots_ = 0;
+    return n;
+}
+
 void chainCountBlocks(System *sys, int what, int kind)
 {
     size_t nblock = sys->nblock_;
@@ -5283,11 +5508,11 @@ void chainCountBlocks(System *sys, int what, int kind)
     }
     if (!sys->chainBlockCount_)
     {
-        sys->chainBlockCount_ = sys->allocate<uint64_t>(3*nblock);
-        sys->queue_->memset(sys->chainBlockCount_, 0, 3*nblock*sizeof(uint64_t));
+        sys->chainBlockCount_ = sys->allocate<uint64_t>(4*nblock);
+        sys->queue_->memset(sys->chainBlockCount_, 0, 4*nblock*sizeof(uint64_t));
     }
     const char *mask  = chainMask(sys, what);
-    uint64_t   *count = sys->chainBlockCount_ + std::clamp(kind, 0, 2)*nblock;
+    uint64_t   *count = sys->chainBlockCount_ + std::clamp(kind, 0, 3)*nblock;
     // Each work item its own block, after the mask in the same queue
     sys->queue_->parallel_for(sycl::range<1>(nblock), [=](sycl::id<1> id)
     {
@@ -5298,13 +5523,13 @@ void chainCountBlocks(System *sys, int what, int kind)
 void chainBlockCounts(System *sys, std::vector<uint64_t> *counts)
 {
     size_t nblock = sys->nblock_;
-    counts->assign(3*nblock, 0);
+    counts->assign(4*nblock, 0);
     if (!sys->chainBlockCount_)
     {
         return;
     }
-    sys->queue_->memcpy(counts->data(), sys->chainBlockCount_, 3*nblock*sizeof(uint64_t));
-    sys->queue_->memset(sys->chainBlockCount_, 0, 3*nblock*sizeof(uint64_t));
+    sys->queue_->memcpy(counts->data(), sys->chainBlockCount_, 4*nblock*sizeof(uint64_t));
+    sys->queue_->memset(sys->chainBlockCount_, 0, 4*nblock*sizeof(uint64_t));
     sys->queue_->wait_and_throw();
 }
 

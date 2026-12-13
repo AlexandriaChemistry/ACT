@@ -2325,7 +2325,19 @@ void ForceComputer::chainEvaluateGpu(const ForceField *pd, const std::vector<ACT
     gs.resetShellFailures();
     gs.constructVsites();
     const bool restoreKept = keepShells && gs.haveKeptShells();
-    gs.compute(-1, !restoreKept, true);
+    // The relaxation only needs the forces on the shells, which follow from
+    // their interactions with shells, apart from the largest force on the
+    // atoms as the measure of the noise floor for conformations that make
+    // no progress. So the forces on all particles are not computed before
+    // the relaxation: it computes those on the shells, and those on the
+    // atoms for the conformations that stall only, with their shells where
+    // they started, such that the result is the same, see
+    // gpu::RelaxSettings::shellStart. ACT_NO_GPU_SHELL_START computes the
+    // forces on all particles first, for developers and tests.
+    const bool shellStart = (settings.poll && gs.shellStart() &&
+                             std::getenv("ACT_NO_GPU_SHELL_START") == nullptr);
+    settings.shellStart   = shellStart;
+    gs.compute(-1, !restoreKept && !shellStart, true);
     // Between the energies before and after the relaxation nothing but
     // shells moves, so the energies of the interactions without shells need
     // not be computed again. The shells of the monomers and of the dimers
@@ -2344,7 +2356,7 @@ void ForceComputer::chainEvaluateGpu(const ForceField *pd, const std::vector<ACT
     checkFailRelaxation("the shells of the monomers in the chain on the GPU");
     if (relaxOnce)
     {
-        if (restoreKept && gs.restoreShells(-1))
+        if (restoreKept && gs.restoreShells(-1) && !shellStart)
         {
             gs.computeForces(-1);
         }
@@ -2354,14 +2366,14 @@ void ForceComputer::chainEvaluateGpu(const ForceField *pd, const std::vector<ACT
     }
     else
     {
-        if (restoreKept && gs.restoreShells(-2))
+        if (restoreKept && gs.restoreShells(-2) && !shellStart)
         {
             gs.computeForces(-2);
         }
         nShellIter_ += gs.relax(-2, all, settings, &nf);
         nShellConvergeFailed_ += nf;
         gs.compute(-2, computeForces, false, shellsOnly);
-        if (restoreKept && gs.restoreShells(2))
+        if (restoreKept && gs.restoreShells(2) && !shellStart)
         {
             gs.computeForces(2);
         }

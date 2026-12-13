@@ -1884,6 +1884,54 @@ TEST_F(TrainFFMpiTest, ParticleOrderGpu)
     compareGpuTrainings(&fileManager(), "order", options, options, "ACT_NO_GPU_ORDER");
 }
 
+// Test: In the steps of the Monte Carlo chains on the GPU the relaxation
+// starts from the forces on the shells, which it computes itself, without
+// the forces on all particles. The result is that of computing those first
+// (ACT_NO_GPU_SHELL_START), with the shells starting at their cores and
+// with those kept from the step before.
+TEST_F(TrainFFMpiTest, ShellStartGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto kept = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    kept.emplace_back("-lockstep", "4");
+    auto fromCores = kept;
+    fromCores.emplace_back("-noshell_keep", "");
+    compareGpuTrainings(&fileManager(), "shell-start", fromCores, fromCores, "ACT_NO_GPU_SHELL_START");
+    compareGpuTrainings(&fileManager(), "shell-start-kept", kept, kept, "ACT_NO_GPU_SHELL_START");
+}
+
+// Test: As ShellStartGpu with a tolerance that the forces on the shells
+// cannot reach in single precision, such that every relaxation stalls at
+// the noise floor of the forces. That floor follows from the largest force
+// on the atoms at the start, which is then computed for the conformations
+// that stall only, with their shells where they started. Each conformation
+// is to converge at the floor or not as with the forces on all particles
+// computed first, with the same result.
+TEST_F(TrainFFMpiTest, ShellStartAtNoiseFloorGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto kept = polarizableOptions(12, 4, "zeta charge alpha eta chi sigma epsilon gamma");
+    kept.emplace_back("-lockstep", "4");
+    kept.emplace_back("-shellTolerance", "1e-14");
+    auto fromCores = kept;
+    fromCores.emplace_back("-noshell_keep", "");
+    compareGpuTrainings(&fileManager(), "shell-start-floor", fromCores, fromCores, "ACT_NO_GPU_SHELL_START");
+    compareGpuTrainings(&fileManager(), "shell-start-floor-kept", kept, kept, "ACT_NO_GPU_SHELL_START");
+    // With few iterations, conformations stall close to the last one: those
+    // that waited for their forces have the iterations they waited after it
+    auto few = fromCores;
+    few.emplace_back("-shell_max_iter", "8");
+    compareGpuTrainings(&fileManager(), "shell-start-floor-few", few, few, "ACT_NO_GPU_SHELL_START");
+}
+
 // Test: With the forces on the atoms as a target, the GPU trains alcohol
 // monomers on their potential energies and forces: it computes the
 // deviations of the forces, and molecules whose parameters did not change

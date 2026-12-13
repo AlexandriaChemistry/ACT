@@ -512,6 +512,15 @@ struct RelaxSettings
      * relaxStatistics returns.
      */
     bool   poll = true;
+    /*! Whether relaxBlocks starts from the forces on the shells only, which
+     * it computes itself, instead of from the forces on all particles that
+     * computeBlocks made. The largest force on the other particles at the
+     * start, the measure for the noise floor of a relaxation that makes no
+     * progress, is then computed for the slots that stall only, with their
+     * shells where they started, and the slots relax as with the forces on
+     * all particles computed first. Needs poll and shellForcesComplete.
+     */
+    bool   shellStart = false;
 };
 
 /*! \brief The interactions of one potential in the conformations of a molecule, see computePairBlocks
@@ -1847,15 +1856,28 @@ const char *chainMask(System *system, int what);
  * \param[in] system The system
  * \param[in] what   As chainMask
  * \param[in] kind   0 with forces, 1 the energies, 2 the energies of the
- *                   interactions with shells only, see computeBlocksKeep
+ *                   interactions with shells only, see computeBlocksKeep,
+ *                   3 the forces on the shells, see RelaxSettings::shellStart
  */
 void chainCountBlocks(System *system, int what, int kind);
+
+/*! \brief Whether the forces on the shells follow from their interactions with shells alone
+ * That is, whether all interactions of the shells of the system are in
+ * lists with shells, see InteractionList::shells, as RelaxSettings::shellStart needs.
+ * \param[in] system The system
+ */
+bool shellForcesComplete(const System *system);
+
+/*! \brief The slots for which relaxBlocks computed the forces on all particles, see RelaxSettings::shellStart
+ * Since the last call, for the floating point operations.
+ * \param[in] system The system
+ */
+uint64_t relaxAtomForceSlots(System *system);
 
 /*! \brief How often each block was computed in the chain, waits for the GPU
  * The counts start again from zero.
  * \param[in]  system The system
- * \param[out] counts For each block with forces, then for each block the energies,
- *                    then for each block the energies of the interactions with shells
+ * \param[out] counts For each block each kind of chainCountBlocks, one kind after the other
  */
 void chainBlockCounts(System *system, std::vector<uint64_t> *counts);
 
