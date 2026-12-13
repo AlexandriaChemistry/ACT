@@ -1166,8 +1166,13 @@ void computeBlocksInPlace(System *system, const char *use, const double **energi
  * \param[in] use    Whether to compute each block
  * \param[in] forces Whether to compute the forces too, which relaxBlocks needs
  * \param[in] before Whether these are the energies before relaxing, see keepEnergies
+ * \param[in] shellsOnly Whether only the energies of the interactions with shells
+ *                       are computed: those of the other interactions are taken
+ *                       from the last computation of the energies of these
+ *                       blocks. For when nothing but shells moved since then,
+ *                       as between the energies before and after relaxing.
  */
-void computeBlocksKeep(System *system, const char *use, bool forces, bool before);
+void computeBlocksKeep(System *system, const char *use, bool forces, bool before, bool shellsOnly = false);
 
 /*! \brief Put the shells on their parents, see SystemBlock::shellParents
  * \param[in] system The system
@@ -1838,17 +1843,19 @@ const char *chainMask(System *system, int what);
 
 /*! \brief Count the blocks of a mask of the chain, on the GPU
  * For the floating point operations, see chainBlockCounts: each block
- * of the mask counts once more with or without forces.
+ * of the mask counts once more for a kind of computation.
  * \param[in] system The system
  * \param[in] what   As chainMask
- * \param[in] forces Whether with forces
+ * \param[in] kind   0 with forces, 1 the energies, 2 the energies of the
+ *                   interactions with shells only, see computeBlocksKeep
  */
-void chainCountBlocks(System *system, int what, bool forces);
+void chainCountBlocks(System *system, int what, int kind);
 
 /*! \brief How often each block was computed in the chain, waits for the GPU
  * The counts start again from zero.
  * \param[in]  system The system
- * \param[out] counts For each block with forces, then for each block without
+ * \param[out] counts For each block with forces, then for each block the energies,
+ *                    then for each block the energies of the interactions with shells
  */
 void chainBlockCounts(System *system, std::vector<uint64_t> *counts);
 

@@ -195,7 +195,7 @@ void computeBlocksInPlace(System *, const char *, const double **, bool)
 {
 }
 
-void computeBlocksKeep(System *, const char *, bool, bool)
+void computeBlocksKeep(System *, const char *, bool, bool, bool)
 {
 }
 
@@ -317,7 +317,7 @@ const char *chainMask(System *, int)
     return nullptr;
 }
 
-void chainCountBlocks(System *, int, bool)
+void chainCountBlocks(System *, int, int)
 {
 }
 
