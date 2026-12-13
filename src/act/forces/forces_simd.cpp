@@ -4764,7 +4764,7 @@ const std::string &GpuTrainingSystem::whyNot() const
     return none;
 }
 size_t GpuTrainingSystem::deviationsVersion() const { return 0; }
-void GpuTrainingSystem::compute(int, bool, bool) {}
+void GpuTrainingSystem::compute(int, bool, bool, bool) {}
 void GpuTrainingSystem::computeForces(int) {}
 bool GpuTrainingSystem::haveKeptShells() const { return false; }
 size_t GpuTrainingSystem::relax(int, const bool[2], const gpu::RelaxSettings &, size_t *nFailed) { *nFailed = 0; return 0; }
@@ -4841,6 +4841,8 @@ public:
          * relaxation of the shells, see blockFlops
          */
         double              flopsForces = 0, flopsEnergies = 0, flopsRelax = 0;
+        //! Those of the energies of the interactions with shells only
+        double              flopsEnergiesShells = 0;
     };
     std::vector<Block>    blocks;
     gpu::System          *system = nullptr;
@@ -5367,7 +5369,8 @@ public:
      * blocks, see chainFlops, and the relaxation counts its steps, see
      * relaxFlops.
      * \param[in] what   The blocks, as use
-     * \param[in] kind   0 with forces, 1 without, 2 the average of a step of the relaxation
+     * \param[in] kind   0 with forces, 1 without, 2 the average of a step of the relaxation,
+     *                   3 the energies of the interactions with shells only
      * \param[in] nsteps For kind 2, the slots computed in all steps
      */
     void countFlops(int what, int kind, size_t nsteps = 0) const
@@ -5384,7 +5387,7 @@ public:
             }
             else
             {
-                gpu::chainCountBlocks(system, what, kind == 0);
+                gpu::chainCountBlocks(system, what, kind == 0 ? 0 : (kind == 3 ? 2 : 1));
             }
             return;
         }
@@ -5398,7 +5401,7 @@ public:
             }
             const auto &bl = blocks[b];
             double      n  = bl.confOfSlot.size();
-            flops += n*(kind == 0 ? bl.flopsForces : bl.flopsEnergies);
+            flops += n*(kind == 0 ? bl.flopsForces : (kind == 3 ? bl.flopsEnergiesShells : bl.flopsEnergies));
             relax += n*bl.flopsRelax;
             nslot += n;
         }
@@ -5419,10 +5422,11 @@ public:
         std::vector<uint64_t> counts;
         gpu::chainBlockCounts(system, &counts);
         double flops = 0;
-        for (size_t b = 0; b < blocks.size() && 2*b < counts.size(); b++)
+        for (size_t b = 0; b < blocks.size() && 2*blocks.size() + b < counts.size(); b++)
         {
             double n = blocks[b].confOfSlot.size();
-            flops += n*(counts[b]*blocks[b].flopsForces + counts[blocks.size() + b]*blocks[b].flopsEnergies);
+            flops += n*(counts[b]*blocks[b].flopsForces + counts[blocks.size() + b]*blocks[b].flopsEnergies +
+                        counts[2*blocks.size() + b]*blocks[b].flopsEnergiesShells);
         }
         Timings::instance().addFlops(flops);
     }
@@ -5669,11 +5673,13 @@ GpuTrainingSystem::~GpuTrainingSystem() = default;
  * \param[out] flopsForces   With forces
  * \param[out] flopsEnergies Without forces
  * \param[out] flopsRelax    Of a step of the relaxation
+ * \param[out] flopsEnergiesShells Without forces, of the interactions with shells only
  */
 static void blockFlops(const ForceField *pd, const Topology *top, size_t nshell,
-                       double *flopsForces, double *flopsEnergies, double *flopsRelax)
+                       double *flopsForces, double *flopsEnergies, double *flopsRelax,
+                       double *flopsEnergiesShells)
 {
-    *flopsForces = *flopsEnergies = *flopsRelax = 0;
+    *flopsForces = *flopsEnergies = *flopsRelax = *flopsEnergiesShells = 0;
     const auto &atoms = top->atoms();
     const auto &nb    = top->nonBondedPairs();
     for (auto itype : top->interactionTypes())
@@ -5692,6 +5698,7 @@ static void blockFlops(const ForceField *pd, const Topology *top, size_t nshell,
             *flopsForces   += interactionFlops(mypot, nb.range(itype), atoms, true);
             *flopsEnergies += interactionFlops(mypot, nb.range(itype), atoms, false);
             *flopsRelax    += interactionFlops(mypot, nb.shellEntries(itype, true), atoms, true);
+            *flopsEnergiesShells += interactionFlops(mypot, nb.shellEntries(itype, true), atoms, false);
         }
         else
         {
@@ -5699,6 +5706,7 @@ static void blockFlops(const ForceField *pd, const Topology *top, size_t nshell,
             *flopsForces   += interactionFlops(mypot, TopologyEntryRange(ev), atoms, true);
             *flopsEnergies += interactionFlops(mypot, TopologyEntryRange(ev), atoms, false);
             *flopsRelax    += interactionFlops(mypot, top->shellEntries(itype, ev, true), atoms, true);
+            *flopsEnergiesShells += interactionFlops(mypot, top->shellEntries(itype, ev, true), atoms, false);
         }
     }
     *flopsRelax += 30.0*nshell;
@@ -5809,7 +5817,8 @@ bool GpuTrainingSystem::prepare(const ForceField *pd, const std::vector<ACTMol *
             }
             if (Timings::instance().countFlops())
             {
-                blockFlops(pd, top, bl.shells.movingShells.size(), &bl.flopsForces, &bl.flopsEnergies, &bl.flopsRelax);
+                blockFlops(pd, top, bl.shells.movingShells.size(), &bl.flopsForces, &bl.flopsEnergies, &bl.flopsRelax,
+                           &bl.flopsEnergiesShells);
             }
             bl.confOfSlot.resize(ca.nconf);
             bl.slotOfConf.resize(ca.nconf);
@@ -7223,16 +7232,17 @@ bool GpuTrainingSystem::haveKeptShells() const
     return impl_->shellsKept;
 }
 
-void GpuTrainingSystem::compute(int what, bool forces, bool backup)
+void GpuTrainingSystem::compute(int what, bool forces, bool backup, bool shellsOnly)
 {
     auto &im = *impl_;
-    im.countFlops(what, forces ? 0 : 1);
     if (im.devOnly)
     {
         // The energies stay on the GPU for computeDeviations
-        gpu::computeBlocksKeep(im.system, im.mask(what), forces, backup);
+        im.countFlops(what, forces ? 0 : (shellsOnly ? 3 : 1));
+        gpu::computeBlocksKeep(im.system, im.mask(what), forces, backup, shellsOnly);
         return;
     }
+    im.countFlops(what, forces ? 0 : 1);
     auto  u  = im.use(what);
     std::vector<const double *> eptr(im.blocks.size(), nullptr);
     gpu::computeBlocksInPlace(im.system, u.data(), eptr.data(), forces);
@@ -7286,7 +7296,7 @@ size_t GpuTrainingSystem::relax(int what, const bool relaxMonomer[2], const gpu:
                                 size_t *nFailed)
 {
     auto &im = *impl_;
-    const char *u = im.mask(what == 2 ? 2 : -2);
+    const char *u = im.mask(what);
     std::vector<char> relax(2*im.blocks.size(), 0);
     for (size_t b = 0; b < im.blocks.size(); b++)
     {
@@ -7310,7 +7320,7 @@ size_t GpuTrainingSystem::relax(int what, const bool relaxMonomer[2], const gpu:
     bool   notFinite = false;
     gpu::relaxBlocks(im.system, u, relax.data(), settings, &nComputed, &notFinite, nFailed);
     im.blockFailedValid = false;
-    im.countFlops(what == 2 ? 2 : -2, 2, nComputed);
+    im.countFlops(what, 2, nComputed);
     if (notFinite)
     {
         im.notFinite = true;

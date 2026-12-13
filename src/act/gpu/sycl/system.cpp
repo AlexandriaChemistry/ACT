@@ -904,7 +904,7 @@ public:
     double                         *chainBoundNow_  = nullptr;
     //! The masks of the blocks, for all, the monomers and the dimers, see chainMask
     char                           *chainMasks_     = nullptr;
-    //! How often each block was computed with and without forces in the chain, see chainCountBlocks
+    //! How often each block was computed in the chain, for each kind of chainCountBlocks
     uint64_t                       *chainBlockCount_ = nullptr;
     int32_t                        *chainBlockMol_  = nullptr;
     int32_t                        *chainBlockWhat_ = nullptr;
@@ -2751,14 +2751,14 @@ void computeBlocks(System *sys, const char *use, double *const *energies, bool f
 }
 
 static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, const double **energies, bool forces,
-                             double *keep = nullptr);
+                             double *keep = nullptr, bool shellsOnly = false);
 
 void computeBlocksInPlace(System *sys, const char *use, const double **energies, bool forces)
 {
     computeBlocksLow(sys, use, energies != nullptr, energies, forces);
 }
 
-void computeBlocksKeep(System *sys, const char *use, bool forces, bool before)
+void computeBlocksKeep(System *sys, const char *use, bool forces, bool before, bool shellsOnly)
 {
     if (!sys->fixedStart_)
     {
@@ -2766,7 +2766,8 @@ void computeBlocksKeep(System *sys, const char *use, bool forces, bool before)
         return;
     }
     // The energies go straight to where computeDeviations takes them
-    computeBlocksLow(sys, use, true, nullptr, forces, before ? sys->energiesBefore_ : sys->energiesAfter_);
+    computeBlocksLow(sys, use, true, nullptr, forces, before ? sys->energiesBefore_ : sys->energiesAfter_,
+                     shellsOnly);
 }
 
 /*! \brief Compute the interactions of some blocks, as computeBlocksInPlace
@@ -2777,9 +2778,12 @@ void computeBlocksKeep(System *sys, const char *use, bool forces, bool before)
  * \param[in]  forces       Whether to compute the forces too
  * \param[out] keep         If not nullptr, the energies are written here at fixedStart_
  *                          and stay on the GPU
+ * \param[in]  shellsOnly   Whether the sums of the chunks of the lists without
+ *                          shells are those of the last computation of the
+ *                          energies of these blocks, see computeBlocksKeep
  */
 static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, const double **energies, bool forces,
-                             double *keep)
+                             double *keep, bool shellsOnly)
 {
     auto *queue = sys->queue_;
     auto  dU    = sys->deviceMask(use, sys->nblock_);
@@ -2833,7 +2837,9 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                 uint64_t                 w  = id[0];
                 const DeviceList        &l  = dL[findRangeFrom(dL, nl, w, &DeviceList::workOffset, dHLW)];
                 const DeviceSystemBlock &b  = dB[l.block];
-                if (!dU[l.block])
+                // The sums of the lists without shells are still there if
+                // nothing but shells moved, they are summed again below
+                if (!dU[l.block] || (shellsOnly && !l.shells))
                 {
                     return;
                 }
@@ -5213,7 +5219,7 @@ const char *chainMask(System *sys, int what)
     return sys->chainMasks_ + k*sys->nblock_;
 }
 
-void chainCountBlocks(System *sys, int what, bool forces)
+void chainCountBlocks(System *sys, int what, int kind)
 {
     size_t nblock = sys->nblock_;
     if (nblock == 0 || !sys->chainMasks_)
@@ -5222,11 +5228,11 @@ void chainCountBlocks(System *sys, int what, bool forces)
     }
     if (!sys->chainBlockCount_)
     {
-        sys->chainBlockCount_ = sys->allocate<uint64_t>(2*nblock);
-        sys->queue_->memset(sys->chainBlockCount_, 0, 2*nblock*sizeof(uint64_t));
+        sys->chainBlockCount_ = sys->allocate<uint64_t>(3*nblock);
+        sys->queue_->memset(sys->chainBlockCount_, 0, 3*nblock*sizeof(uint64_t));
     }
     const char *mask  = chainMask(sys, what);
-    uint64_t   *count = sys->chainBlockCount_ + (forces ? 0 : nblock);
+    uint64_t   *count = sys->chainBlockCount_ + std::clamp(kind, 0, 2)*nblock;
     // Each work item its own block, after the mask in the same queue
     sys->queue_->parallel_for(sycl::range<1>(nblock), [=](sycl::id<1> id)
     {
@@ -5237,13 +5243,13 @@ void chainCountBlocks(System *sys, int what, bool forces)
 void chainBlockCounts(System *sys, std::vector<uint64_t> *counts)
 {
     size_t nblock = sys->nblock_;
-    counts->assign(2*nblock, 0);
+    counts->assign(3*nblock, 0);
     if (!sys->chainBlockCount_)
     {
         return;
     }
-    sys->queue_->memcpy(counts->data(), sys->chainBlockCount_, 2*nblock*sizeof(uint64_t));
-    sys->queue_->memset(sys->chainBlockCount_, 0, 2*nblock*sizeof(uint64_t));
+    sys->queue_->memcpy(counts->data(), sys->chainBlockCount_, 3*nblock*sizeof(uint64_t));
+    sys->queue_->memset(sys->chainBlockCount_, 0, 3*nblock*sizeof(uint64_t));
     sys->queue_->wait_and_throw();
 }
 

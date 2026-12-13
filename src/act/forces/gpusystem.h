@@ -366,8 +366,12 @@ public:
      * \param[in] forces Whether to compute the forces too, needed before relax
      * \param[in] backup Whether the energies of all molecules of all replicas
      *                   are backed up as well, as the energies before relaxing
+     * \param[in] shellsOnly With the deviations only, see setDeviationsOnly:
+     *                   whether nothing but shells moved since the last call for
+     *                   these molecules, such that only the energies of the
+     *                   interactions with shells are computed again
      */
-    void compute(int what, bool forces = true, bool backup = false);
+    void compute(int what, bool forces = true, bool backup = false, bool shellsOnly = false);
 
     /*! \brief Compute only the forces, for relax, without the energies
      * Does not wait for the GPU, the energies of the molecules do not change.
@@ -394,7 +398,7 @@ public:
     bool haveKeptShells() const;
 
     /*! \brief Relax the shells
-     * \param[in]  what         -1 for both monomers, 2 for the dimers
+     * \param[in]  what         -2 for both monomers, 2 for the dimers, -1 for all together
      * \param[in]  relaxMonomer For dimers, whether to relax the shells of each monomer
      * \param[in]  settings     The settings
      * \param[out] nFailed      The number of conformations whose shells did not converge

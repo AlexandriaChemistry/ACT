@@ -2177,7 +2177,7 @@ void ForceComputer::computeRelaxedEnergiesGpu(MsgHandler                        
     }
     const bool all[2] = { true, true };
     checkFailRelaxation("the shells of the monomers on the GPU");
-    { const ScopedTimer rt(relaxT); size_t nf = 0; nShellIter_ += gs.relax(-1, all, settings, &nf); nShellConvergeFailed_ += nf; }
+    { const ScopedTimer rt(relaxT); size_t nf = 0; nShellIter_ += gs.relax(-2, all, settings, &nf); nShellConvergeFailed_ += nf; }
     // Both monomers at once, with the forces at the relaxed shells if they
     // are needed: the relaxation only has those on the shells
     { const ScopedTimer et(energyT); gs.compute(-2, computeForces); }
@@ -2326,26 +2326,49 @@ void ForceComputer::chainEvaluateGpu(const ForceField *pd, const std::vector<ACT
     gs.constructVsites();
     const bool restoreKept = keepShells && gs.haveKeptShells();
     gs.compute(-1, !restoreKept, true);
-    if (restoreKept && gs.restoreShells(-2))
-    {
-        gs.computeForces(-2);
-    }
-    const bool all[2] = { true, true };
-    size_t nf = 0;
-    checkFailRelaxation("the shells of the monomers in the chain on the GPU");
-    nShellIter_ += gs.relax(-1, all, settings, &nf);
-    nShellConvergeFailed_ += nf;
+    // Between the energies before and after the relaxation nothing but
+    // shells moves, so the energies of the interactions without shells need
+    // not be computed again. The shells of the monomers and of the dimers
+    // do not depend on each other, each conformation relaxes by itself, so
+    // all relax in one pass, with half the operations on the GPU and half
+    // the waiting for it. For developers and tests, read each time such that
+    // a test can compare: ACT_NO_GPU_ENERGY_REUSE computes all energies again
+    // and ACT_NO_GPU_RELAX_ONCE relaxes the monomers and then the dimers.
+    const bool shellsOnly = std::getenv("ACT_NO_GPU_ENERGY_REUSE") == nullptr;
+    const bool relaxOnce  = std::getenv("ACT_NO_GPU_RELAX_ONCE") == nullptr;
+    const bool all[2]     = { true, true };
+    size_t     nf         = 0;
     // With the forces at the relaxed shells if their deviations are
     // computed, as computeRelaxedEnergiesGpu
     const bool computeForces = gs.deviationForces();
-    gs.compute(-2, computeForces);
-    if (restoreKept && gs.restoreShells(2))
+    checkFailRelaxation("the shells of the monomers in the chain on the GPU");
+    if (relaxOnce)
     {
-        gs.computeForces(2);
+        if (restoreKept && gs.restoreShells(-1))
+        {
+            gs.computeForces(-1);
+        }
+        nShellIter_ += gs.relax(-1, all, settings, &nf);
+        nShellConvergeFailed_ += nf;
+        gs.compute(-1, computeForces, false, shellsOnly);
     }
-    nShellIter_ += gs.relax(2, all, settings, &nf);
-    nShellConvergeFailed_ += nf;
-    gs.compute(2, computeForces);
+    else
+    {
+        if (restoreKept && gs.restoreShells(-2))
+        {
+            gs.computeForces(-2);
+        }
+        nShellIter_ += gs.relax(-2, all, settings, &nf);
+        nShellConvergeFailed_ += nf;
+        gs.compute(-2, computeForces, false, shellsOnly);
+        if (restoreKept && gs.restoreShells(2))
+        {
+            gs.computeForces(2);
+        }
+        nShellIter_ += gs.relax(2, all, settings, &nf);
+        nShellConvergeFailed_ += nf;
+        gs.compute(2, computeForces, false, shellsOnly);
+    }
     if (computeForces)
     {
         gs.spreadVsiteForces(-1);

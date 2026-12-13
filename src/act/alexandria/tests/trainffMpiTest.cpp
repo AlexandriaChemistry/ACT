@@ -1827,6 +1827,46 @@ TEST_F(TrainFFMpiTest, InteractionRecordsGpu)
     compareGpuTrainings(&fileManager(), "records", options, options, "ACT_NO_GPU_RECORDS");
 }
 
+// Test: In the steps of the Monte Carlo chains on the GPU the shells of the
+// monomers and of the dimers relax in one pass, which gives the result of
+// relaxing the monomers and then the dimers (ACT_NO_GPU_RELAX_ONCE), with
+// the shells starting at their cores and with those kept from the step before.
+TEST_F(TrainFFMpiTest, RelaxOnceGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto kept = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    kept.emplace_back("-lockstep", "4");
+    auto fromCores = kept;
+    fromCores.emplace_back("-noshell_keep", "");
+    compareGpuTrainings(&fileManager(), "relax-once", fromCores, fromCores, "ACT_NO_GPU_RELAX_ONCE");
+    compareGpuTrainings(&fileManager(), "relax-once-kept", kept, kept, "ACT_NO_GPU_RELAX_ONCE");
+}
+
+// Test: After the relaxation in the steps of the Monte Carlo chains on the
+// GPU, only the energies of the interactions with shells are computed
+// again, those of the other interactions are the ones from before the
+// relaxation. The result is that of computing all of them again
+// (ACT_NO_GPU_ENERGY_REUSE), with the shells starting at their cores and
+// with those kept from the step before.
+TEST_F(TrainFFMpiTest, EnergyReuseGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto kept = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    kept.emplace_back("-lockstep", "4");
+    auto fromCores = kept;
+    fromCores.emplace_back("-noshell_keep", "");
+    compareGpuTrainings(&fileManager(), "energy-reuse", fromCores, fromCores, "ACT_NO_GPU_ENERGY_REUSE");
+    compareGpuTrainings(&fileManager(), "energy-reuse-kept", kept, kept, "ACT_NO_GPU_ENERGY_REUSE");
+}
+
 // Test: With the forces on the atoms as a target, the GPU trains alcohol
 // monomers on their potential energies and forces: it computes the
 // deviations of the forces, and molecules whose parameters did not change

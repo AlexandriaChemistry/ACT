@@ -558,6 +558,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_DEVIATIONS   | The deviations from the reference data are computed on the     |
    |                         | processor, see above.                                          |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_ENERGY_REUSE | After the relaxation in a step of a Monte Carlo chain on the   |
+   |                         | GPU, the energies of all interactions are computed, instead    |
+   |                         | of those with shells only, the others cannot have changed.     |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_FORCES       | With forces as a target (-fc_force), the processor computes    |
    |                         | the molecules, instead of the GPU computing the forces on the  |
    |                         | atoms and their deviations.                                    |
@@ -575,6 +579,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_RECORDS      | The forces on the GPU take the partner, the potential and the  |
    |                         | parameters of each interaction of a particle from the lists    |
    |                         | of the interactions, instead of from a record of each.         |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_RELAX_ONCE   | In a step of a Monte Carlo chain on the GPU, the shells of     |
+   |                         | the monomers are relaxed and then those of the dimers,         |
+   |                         | instead of all in one pass.                                    |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |
    |                         | parameters did not change, see the chapter on performance.     |
