@@ -568,6 +568,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_MULTIPOLES   | The dipoles and quadrupoles are computed on the processor.     |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_PACK         | The forces on the shells of each set of parameters (replica)   |
+   |                         | of a molecule are computed by itself on the GPU, instead of    |
+   |                         | side by side with those of the other replicas.                 |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |
    |                         | parameters did not change, see the chapter on performance.     |
    +-------------------------+----------------------------------------------------------------+

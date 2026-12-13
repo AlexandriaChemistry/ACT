@@ -1752,6 +1752,24 @@ TEST_F(TrainFFMpiTest, SkippedMoleculesGpu)
     compareGpuTrainings(&fileManager(), "skipped", options, options, "ACT_NO_GPU_SKIP");
 }
 
+// Test: The individuals of a group train with the Monte Carlo chains on the
+// GPU, where the forces on the shells of the replicas of a molecule are
+// computed side by side, while each individual changes its own parameter and
+// so computes its own molecules. The result is that of every replica by
+// itself in the work items (ACT_NO_GPU_PACK).
+TEST_F(TrainFFMpiTest, ReplicasSideBySideGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "side-by-side", options, options, "ACT_NO_GPU_PACK");
+}
+
 // Test: With the forces on the atoms as a target, the GPU trains alcohol
 // monomers on their potential energies and forces: it computes the
 // deviations of the forces, and molecules whose parameters did not change
