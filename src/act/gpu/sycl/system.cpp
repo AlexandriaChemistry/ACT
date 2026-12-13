@@ -38,6 +38,11 @@
  * the interactions, separately for the interactions without shells, which
  * are the fixed forces when relaxing the shells. No atomic operations are
  * used, such that the results are the same in every run.
+ *
+ * What follows from the parameters is made again where something changed
+ * only: the parameters of Coulomb of the blocks whose charges changed, see
+ * System::chargesChanged_, and in the steps of a chain the charges of the
+ * molecules whose parameters changed, see System::acmKeys_.
  * \author David van der Spoel <david.vanderspoel@icm.uu.se>
  */
 #include <algorithm>
@@ -123,6 +128,38 @@ struct DeviceSystemBlock
     uint32_t nslot;
     //! Number of energy arrays
     uint32_t nenergy;
+    //! What to add to AtomRecord::row for the row of this block in the tables and in the own parameters
+    uint64_t tableShift, paramShift;
+};
+
+/*! \brief An interaction of a particle, with what its force on that particle needs
+ *
+ * The force kernels compute the interactions of a particle one after the
+ * other. From the code of an interaction, see atomEntries, that takes its
+ * pair, the list of the pair, the list itself and the row of its
+ * parameters, each loaded after the one before, for every interaction of
+ * every particle in every slot. The record of a pair has the result of
+ * these, the same for all blocks that share the interactions, see
+ * SystemBlock::topologyOf, apart from the shift of the rows of a block.
+ */
+struct AtomRecord
+{
+    //! The other particle of a pair, the interaction for a bonded one
+    uint32_t partner;
+    //! The row of the parameters of a pair in the block whose interactions are shared, the role for a bonded one
+    uint32_t row;
+    //! The potential of a pair
+    uint32_t kernel;
+    //! See the flags below
+    uint32_t flags;
+};
+
+//! The flags of AtomRecord: a bonded interaction, one of a list with shells, a pair with own parameters
+enum : uint32_t
+{
+    recordBonded    = 1,
+    recordShells    = 2,
+    recordOwnParams = 4
 };
 
 /*! \brief Blocks whose forces on the shells are computed side by side in relaxBlocks
@@ -462,6 +499,44 @@ inline void entryForceOn(uint64_t code, const int64_t own[3], const int64_t *x, 
     }
 }
 
+/*! \brief The force of an interaction of a particle on that particle, from its record
+ *
+ * As entryForceOn, with the same result: the difference of the coordinates
+ * is that from the partner and the parameters are those of the list.
+ * \param[in]  r   The record
+ * \param[in]  own The coordinates of the particle
+ * \param[in]  x   The coordinates of the slot
+ * \param[in]  st  The stride
+ * \param[in]  d   The interactions
+ * \param[in]  b   The block
+ * \param[out] fa  The force
+ * \return whether the interaction has shells
+ */
+inline bool recordForce(const AtomRecord &r, const int64_t own[3], const int64_t *x, uint64_t st,
+                        const EntryData &d, const DeviceSystemBlock &b, float *fa)
+{
+    if (r.flags & recordBonded)
+    {
+        uint64_t code = (static_cast<uint64_t>(r.partner) << indexShift) | bondedFlag | r.row;
+        return entryForce(code, x, st, d, b.listShift, fa);
+    }
+    float dx[3], rsq = 0;
+    for (int m = 0; m < 3; m++)
+    {
+        dx[m] = differenceNm(own[m], x[(3*r.partner+m)*st]);
+        rsq  += dx[m]*dx[m];
+    }
+    const float *p = (r.flags & recordOwnParams) ? d.params + 8*(b.paramShift + r.row)
+                                                 : d.tables + 8*(b.tableShift + r.row);
+    float eu[pairEnergyTerms];
+    float fscal = pairInteraction(static_cast<PairKernel>(r.kernel), p, rsq, eu);
+    for (int m = 0; m < 3; m++)
+    {
+        fa[m] = rsq > 0 ? fscal*dx[m] : 0.0f;
+    }
+    return (r.flags & recordShells) != 0;
+}
+
 } // namespace
 
 class System
@@ -602,6 +677,16 @@ public:
     uint64_t                        ncharge_    = 0;
     //! The rows of the charge and the second charge of all particles, or nullptr, see setChargeRows
     unsigned char                  *chargeRows_ = nullptr;
+    /*! \brief Whether the charges of each block changed since its parameters of Coulomb were made
+     * Set where charges are written to a block, see computeChargeRecipes
+     * and generateAcmCharges, and for all blocks where they are uploaded.
+     * updateParameters makes the parameters of these blocks only.
+     */
+    char                           *chargesChanged_    = nullptr;
+    //! The block of the particle of each charge recipe
+    uint32_t                       *chargeRecipeBlock_ = nullptr;
+    //! For developers: all parameters of Coulomb and all charges are made in each update, see createSystem
+    bool                            updateAll_ = false;
     //! The recipes of the rows of the tables, see createRowRecipes
     SetRecipe                      *recipes_       = nullptr;
     RowRecipe                      *rowRecipes_    = nullptr;
@@ -644,6 +729,31 @@ public:
     uint64_t                        nchargeRecipe_ = 0;
     //! Whether the coordinates of the charge generation are to be constructed, see acmVsitesChanged
     bool                            acmVsitesChanged_ = false;
+    /*! \brief The charges are generated for the molecules whose parameters changed only
+     * During a chain the values change through the parameters of the
+     * chain, see chainMarkChanged, and those each molecule depends on are
+     * known, see ChainMolecule. acmKeys_ holds their values at the last
+     * generation of each molecule of the charge generation, starting at
+     * acmKeyStart_, and acmChainMol_ its molecule of the chain, -1 for one
+     * that is generated each time. The steps of the chain change a
+     * parameter and its value on the GPU together, see chainStepBefore, so
+     * a molecule whose parameters are those of its key has the charges of
+     * the values on the GPU. Any other change of what the charges are
+     * generated from makes the keys invalid, see acmInputChanged, and then
+     * all charges are generated.
+     */
+    double                         *acmKeys_     = nullptr;
+    uint64_t                       *acmKeyStart_ = nullptr;
+    int32_t                        *acmChainMol_ = nullptr;
+    //! Whether to generate the charges of each molecule and of each fragment
+    char                           *acmStale_ = nullptr, *acmStaleFragment_ = nullptr;
+    //! Whether the values changed through the chain only, whether the keys are those of the charges, and whether they were set up
+    bool                            acmFromChain_ = false, acmKeysValid_ = false, acmKeysReady_ = false;
+    //! The molecules and fragments of the charge generation and those of the chain, for the keys
+    std::vector<AcmMolecule>        acmMoleculesHost_;
+    std::vector<AcmFragment>        acmFragmentsHost_;
+    std::vector<ChainMolecule>      chainMolsHost_;
+    std::vector<int32_t>            chainBlockMolHost_;
     //! Work space: the charges of each molecule and the matrices of each fragment
     double                         *acmCharges_   = nullptr;
     char                           *acmDone_      = nullptr;
@@ -666,6 +776,9 @@ public:
     uint64_t                        nenergyWork_ = 0;
     uint64_t                       *atomStart_ = nullptr;
     uint64_t                       *atomEntries_ = nullptr;
+    //! The records of atomEntries_ and of shellEntries_, which then are not stored, or nullptr, see AtomRecord
+    AtomRecord                     *atomRecords_  = nullptr;
+    AtomRecord                     *shellRecords_ = nullptr;
     //! The energy sums of each chunk of energyChunk interactions in each slot
     double                         *eChunk_   = nullptr;
     double                         *eList_    = nullptr;
@@ -685,6 +798,8 @@ public:
     uint32_t                       *shellRows_    = nullptr;
     //! The block or list of the first of each wavefrontSize work items of the kernels, see findRangeFrom
     uint32_t                       *hintListWork_ = nullptr, *hintListSlot_ = nullptr, *hintAtomWork_ = nullptr;
+    //! As hintListWork_ for the lists of the own parameters, see updateParameters
+    uint32_t                       *hintParam_ = nullptr;
     uint32_t                       *hintSlot_ = nullptr, *hintShellWork_ = nullptr, *hintMovingPart_ = nullptr;
     uint32_t                       *hintShellRow_ = nullptr;
     //! The shell-parent pairs
@@ -890,6 +1005,9 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     // DeviceShellGroup: those with the same interactions, slots and shell
     // rows. For developers, ACT_NO_GPU_PACK leaves every block by itself.
     const bool                 noPack = std::getenv("ACT_NO_GPU_PACK") != nullptr;
+    // For developers and tests: everything is made again in each update,
+    // see System::chargesChanged_ and System::acmKeys_
+    sys->updateAll_ = std::getenv("ACT_NO_GPU_UPDATE_SKIP") != nullptr;
     std::map<std::tuple<size_t, size_t, std::vector<uint32_t>>, size_t> shellGroupOf;
     std::vector<std::vector<uint32_t>> shellGroupBlocks;
     for (size_t b = 0; b < nblock; b++)
@@ -1111,6 +1229,73 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->nvsite_ = vsites.size();
     sys->npair_  = pairs.size();
     sys->nbond_  = bonds.size();
+    // The records of the interactions of each particle, see AtomRecord. Not
+    // if the rows of the lists of a block are not all shifted by the same
+    // amount against those of the block whose interactions it shares, and
+    // for developers and tests not with ACT_NO_GPU_RECORDS: then the kernels
+    // take all from the codes of the interactions.
+    std::vector<AtomRecord> atomRecords, shellRecords;
+    bool                    records = std::getenv("ACT_NO_GPU_RECORDS") == nullptr;
+    for (size_t b = 0; b < nblock; b++)
+    {
+        size_t base  = blocks[b].topologyOf >= 0 ? static_cast<size_t>(blocks[b].topologyOf) : b;
+        size_t fb    = sys->firstList_[base], fr = sys->firstList_[b];
+        size_t nl    = (base + 1 < nblock ? sys->firstList_[base + 1] : sys->listsHost_.size()) - fb;
+        size_t nlb   = (b + 1 < nblock ? sys->firstList_[b + 1] : sys->listsHost_.size()) - fr;
+        bool   haveT = false, haveP = false;
+        auto  &db    = sys->blocksHost_[b];
+        db.tableShift = 0;
+        db.paramShift = 0;
+        records       = records && nl == nlb;
+        for (size_t li = 0; li < nl && records; li++)
+        {
+            const auto &lb    = sys->listsHost_[fb + li];
+            const auto &lr    = sys->listsHost_[fr + li];
+            uint64_t   &shift = lb.ownParams ? db.paramShift : db.tableShift;
+            bool       &have  = lb.ownParams ? haveP : haveT;
+            uint64_t    mine  = lb.ownParams ? lr.paramOffset - lb.paramOffset : lr.tableOffset - lb.tableOffset;
+            records           = records && lb.ownParams == lr.ownParams && (!have || mine == shift);
+            shift             = mine;
+            have              = true;
+        }
+    }
+    const auto makeRecords = [&](const std::vector<uint64_t> &codes, std::vector<AtomRecord> *recs)
+    {
+        recs->reserve(codes.size());
+        for (uint64_t code : codes)
+        {
+            uint64_t   idx  = code >> indexShift;
+            uint32_t   role = code & roleMask;
+            AtomRecord r    = { static_cast<uint32_t>(idx), role, 0, recordBonded };
+            uint64_t   row  = 0;
+            if (!(code & bondedFlag))
+            {
+                const auto &l = sys->listsHost_[pairList[idx]];
+                r.partner     = role == 0 ? pairs[idx].j : pairs[idx].i;
+                r.kernel      = l.kernel;
+                row           = l.ownParams ? l.paramOffset + idx - l.entryOffset : l.tableOffset + pairIndex[idx];
+                r.row         = static_cast<uint32_t>(row);
+                r.flags       = (l.shells ? recordShells : 0) | (l.ownParams ? recordOwnParams : 0);
+            }
+            records = records && idx <= UINT32_MAX && row <= UINT32_MAX;
+            recs->push_back(r);
+        }
+    };
+    if (records)
+    {
+        makeRecords(atomEntries, &atomRecords);
+        makeRecords(shellEntries, &shellRecords);
+    }
+    if (records)
+    {
+        // The codes are not used
+        atomEntries.clear();
+        shellEntries.clear();
+        sys->atomRecords_  = sys->allocate<AtomRecord>(atomRecords.size());
+        sys->shellRecords_ = sys->allocate<AtomRecord>(shellRecords.size());
+        sys->upload(sys->atomRecords_, atomRecords.data(), atomRecords.size());
+        sys->upload(sys->shellRecords_, shellRecords.data(), shellRecords.size());
+    }
     sys->blocks_      = sys->allocate<DeviceSystemBlock>(nblock);
     sys->lists_       = sys->allocate<DeviceList>(sys->nlist_);
     sys->vsites_      = sys->allocate<DeviceVsite>(sys->nvsite_);
@@ -1219,6 +1404,11 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->hintShellWork_  = makeRangeHints(sys, sys->blocksHost_, sys->nshellWork_, &DeviceSystemBlock::shellWorkOffset);
     sys->hintMovingPart_ = makeRangeHints(sys, sys->blocksHost_, sys->nmovingPart_, &DeviceSystemBlock::movingShellPartOffset);
     sys->hintShellRow_   = makeRangeHints(sys, shellGroups, sys->nshellRowWork_, &DeviceShellGroup::workOffset);
+    sys->hintParam_      = makeRangeHints(sys, sys->listsHost_, sys->nparam_, &DeviceList::paramOffset);
+    // The parameters of Coulomb of all blocks are made in the first update
+    sys->chargesChanged_ = sys->allocate<char>(std::max<size_t>(nblock, 1));
+    queue->memset(sys->chargesChanged_, 1, std::max<size_t>(nblock, 1));
+    queue->wait_and_throw();
     if (std::getenv("ACT_GPU_SYSTEM_INFO"))
     {
         // For developers, the amount of work of the kernels
@@ -1238,8 +1428,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
             }
             rowSlots += static_cast<uint64_t>(b.nshellRow)*g.nmember*g.nslot;
         }
-        fprintf(stderr, "GPU system: %.1f MB, %lu own parameters, %lu table rows\n",
-                sys->allocatedBytes_/1e6, sys->nparam_, sys->ntable_);
+        fprintf(stderr, "GPU system: %.1f MB, %lu own parameters, %lu table rows, %zu + %zu interaction records\n",
+                sys->allocatedBytes_/1e6, sys->nparam_, sys->ntable_, atomRecords.size(), shellRecords.size());
         fprintf(stderr, "GPU system: %u blocks, %u lists, %lu slots, %lu pairs, %lu bonded, "
                 "%lu energy chunk-slots, %lu shell-row-slots (%lu padded, %u groups of blocks), "
                 "%lu shell interaction-slots (%lu padded)\n",
@@ -1397,6 +1587,84 @@ inline double coulombGG(double r, double zi, double zj)
 //! The work-group size of the charge generation of a fragment
 constexpr uint32_t acmGroupSize = 64;
 
+//! The charges of all blocks changed, see System::chargesChanged_
+static void allChargesChanged(System *sys)
+{
+    sys->queue_->memset(sys->chargesChanged_, 1, std::max<size_t>(sys->nblock_, 1));
+}
+
+//! What the charges are generated from changed in another way than through the parameters of the chain, see System::acmKeys_
+static void acmInputChanged(System *sys)
+{
+    sys->acmFromChain_ = false;
+    sys->acmKeysValid_ = false;
+}
+
+/*! \brief Set up the keys of the charge generation, see System::acmKeys_
+ * A molecule of the charge generation has a key if all its blocks are of
+ * one molecule of the chain that may be skipped.
+ * \param[in] sys The system
+ * \return whether there are keys
+ */
+static bool prepareAcmKeys(System *sys)
+{
+    if (sys->acmKeysReady_)
+    {
+        return sys->acmKeys_ != nullptr;
+    }
+    sys->acmKeysReady_ = true;
+    sys->acmKeysValid_ = false;
+    sys->release(sys->acmKeys_);
+    sys->release(sys->acmKeyStart_);
+    sys->release(sys->acmChainMol_);
+    if (sys->updateAll_ || sys->chainMolsHost_.empty() || sys->nchainParam_ == 0 ||
+        sys->acmMoleculesHost_.empty())
+    {
+        return false;
+    }
+    std::vector<int32_t>  chainMol(sys->acmMoleculesHost_.size(), -1);
+    std::vector<uint64_t> start(sys->acmMoleculesHost_.size(), 0);
+    uint64_t              total = 0;
+    for (size_t i = 0; i < sys->acmMoleculesHost_.size(); i++)
+    {
+        const auto &m     = sys->acmMoleculesHost_[i];
+        bool        first = true, same = true;
+        int32_t     cmi   = -1;
+        const auto  take  = [&](uint32_t block)
+        {
+            int32_t c = block < sys->chainBlockMolHost_.size() ? sys->chainBlockMolHost_[block] : -1;
+            same      = same && (first || c == cmi);
+            cmi       = c;
+            first     = false;
+        };
+        for (uint32_t fi = 0; fi < m.nfragment; fi++)
+        {
+            take(sys->acmFragmentsHost_[m.firstFragment + fi].block);
+        }
+        for (uint32_t block : { m.dimerBlock, m.multipoleBlock })
+        {
+            if (block != noBlock)
+            {
+                take(block);
+            }
+        }
+        if (!first && same && cmi >= 0 && static_cast<size_t>(cmi) < sys->chainMolsHost_.size() &&
+            sys->chainMolsHost_[cmi].skippable)
+        {
+            chainMol[i] = cmi;
+            start[i]    = total;
+            total      += sys->chainMolsHost_[cmi].ndep;
+        }
+    }
+    sys->acmKeys_     = sys->allocate<double>(std::max<uint64_t>(total, 1));
+    sys->acmKeyStart_ = sys->allocate<uint64_t>(start.size());
+    sys->acmChainMol_ = sys->allocate<int32_t>(chainMol.size());
+    sys->upload(sys->acmKeyStart_, start.data(), start.size());
+    sys->upload(sys->acmChainMol_, chainMol.data(), chainMol.size());
+    sys->queue_->wait_and_throw();
+    return true;
+}
+
 /*! \brief Generate the charges of the ACM particles with SQE, see QgenAcm::solveSQE
  *
  * First the charges of each molecule are those uploaded, then a work-group
@@ -1405,6 +1673,9 @@ constexpr uint32_t acmGroupSize = 64;
  * them symmetric as FragmentHandler::generateCharges does and stores them
  * in the blocks of the fragments and the molecule. Only if the values
  * changed, see updateAcm, otherwise the uploaded charges are the generated.
+ * If they changed through the parameters of a chain only, the charges are
+ * generated for the molecules that depend on a parameter that changed
+ * since their last generation, see System::acmKeys_.
  */
 void generateAcmCharges(System *sys)
 {
@@ -1413,6 +1684,61 @@ void generateAcmCharges(System *sys)
         return;
     }
     sys->acmChanged_ = false;
+    auto      *queue  = sys->queue_;
+    const bool keys   = sys->acmFromChain_ && prepareAcmKeys(sys);
+    sys->acmFromChain_ = false;
+    if (!sys->acmStale_)
+    {
+        sys->acmStale_         = sys->allocate<char>(std::max<size_t>(sys->nacmMolecule_, 1));
+        sys->acmStaleFragment_ = sys->allocate<char>(std::max<size_t>(sys->nacmFragment_, 1));
+    }
+    auto dStale = sys->acmStale_, dStaleF = sys->acmStaleFragment_;
+    if (keys)
+    {
+        // The molecules whose parameters are not those of their charges
+        const bool valid = sys->acmKeysValid_;
+        auto       dKey  = sys->acmKeys_;
+        auto       dKS   = sys->acmKeyStart_;
+        auto       dCMi  = sys->acmChainMol_;
+        auto       kM    = sys->acmMolecules_;
+        auto       cM    = sys->chainMols_;
+        auto       cD    = sys->chainDeps_;
+        auto       cP    = sys->chainParams_;
+        size_t     np    = sys->nchainParam_;
+        queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+        {
+            const AcmMolecule &m     = kM[id[0]];
+            int32_t            cmi   = dCMi[id[0]];
+            char               stale = 1;
+            if (cmi >= 0)
+            {
+                const ChainMolecule &cm   = cM[cmi];
+                double              *key  = dKey + dKS[id[0]];
+                const double        *p    = cP + cm.replica*np;
+                bool                 same = valid;
+                for (uint32_t i = 0; i < cm.ndep; i++)
+                {
+                    double pv = p[cD[cm.depOffset + i]];
+                    same      = same && key[i] == pv;
+                    key[i]    = pv;
+                }
+                stale = same ? 0 : 1;
+            }
+            dStale[id[0]] = stale;
+            for (uint32_t fi = 0; fi < m.nfragment; fi++)
+            {
+                dStaleF[m.firstFragment + fi] = stale;
+            }
+        });
+        sys->acmKeysValid_ = true;
+    }
+    else
+    {
+        queue->memset(dStale, 1, std::max<size_t>(sys->nacmMolecule_, 1));
+        queue->memset(dStaleF, 1, std::max<size_t>(sys->nacmFragment_, 1));
+        sys->acmKeysValid_ = false;
+    }
+    auto     dCh  = sys->chargesChanged_;
     auto     dM   = sys->acmMolecules_;
     auto     dF   = sys->acmFragments_;
     auto     dA   = sys->acmParticles_;
@@ -1435,11 +1761,14 @@ void generateAcmCharges(System *sys)
     bool     slater = sys->acmSlater_;
     double   coul  = sys->acmCoulomb_;
     double   ev    = sys->acmElectronVolt_;
-    auto    *queue = sys->queue_;
     // The charges as uploaded
     queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
     {
         const AcmMolecule &m  = dM[id[0]];
+        if (!dStale[id[0]])
+        {
+            return;
+        }
         for (uint32_t fi = 0; fi < m.nfragment; fi++)
         {
             const AcmFragment &f   = dF[m.firstFragment + fi];
@@ -1459,7 +1788,7 @@ void generateAcmCharges(System *sys)
         const uint32_t     G   = acmGroupSize;
         const AcmFragment &f   = dF[fg];
         uint32_t           n   = f.nacm, nb = f.nbond;
-        if (n == 0)
+        if (n == 0 || !dStaleF[fg])
         {
             return;
         }
@@ -1712,6 +2041,10 @@ void generateAcmCharges(System *sys)
     {
         const AcmMolecule &m  = dM[id[0]];
         double            *qm = dQm + m.firstAtom;
+        if (!dStale[id[0]])
+        {
+            return;
+        }
         // As apply_symmetrized_charges
         const int32_t *sym  = dS + m.firstAtom;
         char          *done = dDn + m.firstAtom;
@@ -1752,17 +2085,27 @@ void generateAcmCharges(System *sys)
         for (uint32_t fi = 0; fi < m.nfragment; fi++)
         {
             const AcmFragment &f   = dF[m.firstFragment + fi];
-            uint64_t           off = dB[f.block].atomOffset;
+            // The blocks whose charges are not those from before, see System::chargesChanged_
+            const auto store = [dQ, dB, dCh](uint32_t block, uint32_t atom, double q)
+            {
+                double &old = dQ[4*(dB[block].atomOffset + atom)];
+                if (old != q)
+                {
+                    dCh[block] = 1;
+                }
+                old = q;
+            };
             for (uint32_t a = 0; a < f.natom; a++)
             {
-                dQ[4*(off + a)] = qm[f.atomStart + a];
+                double q = qm[f.atomStart + a];
+                store(f.block, a, q);
                 if (m.dimerBlock != noBlock)
                 {
-                    dQ[4*(dB[m.dimerBlock].atomOffset + f.atomStart + a)] = qm[f.atomStart + a];
+                    store(m.dimerBlock, f.atomStart + a, q);
                 }
                 if (m.multipoleBlock != noBlock)
                 {
-                    dQ[4*(dB[m.multipoleBlock].atomOffset + f.atomStart + a)] = qm[f.atomStart + a];
+                    store(m.multipoleBlock, f.atomStart + a, q);
                 }
             }
         }
@@ -1771,6 +2114,12 @@ void generateAcmCharges(System *sys)
 
 void createAcm(System *sys, const AcmSystem &acm)
 {
+    acmInputChanged(sys);
+    sys->acmKeysReady_ = false;
+    sys->release(sys->acmStale_);
+    sys->release(sys->acmStaleFragment_);
+    sys->acmMoleculesHost_.assign(acm.molecules, acm.molecules + acm.nmolecule);
+    sys->acmFragmentsHost_.assign(acm.fragments, acm.fragments + acm.nfragment);
     sys->nacmMolecule_   = acm.nmolecule;
     sys->nacm_           = acm.nacm;
     sys->nacmBond_       = acm.nbond;
@@ -1838,6 +2187,7 @@ void updateAcm(System *sys, const double *values)
 {
     sys->upload(sys->acmValues_, values, sys->nacmValue_);
     sys->acmChanged_ = true;
+    acmInputChanged(sys);
 }
 
 void createChargeRecipes(System *sys, const ChargeRecipe *charges, size_t n)
@@ -1846,7 +2196,18 @@ void createChargeRecipes(System *sys, const ChargeRecipe *charges, size_t n)
     sys->nchargeRecipe_ = n;
     sys->chargeRecipes_ = sys->allocate<ChargeRecipe>(std::max<size_t>(n, 1));
     sys->upload(sys->chargeRecipes_, charges, n);
+    // The block of each, see System::chargesChanged_
+    std::vector<uint32_t> block(std::max<size_t>(n, 1), 0);
+    for (size_t i = 0; i < n; i++)
+    {
+        block[i] = findRange(sys->blocksHost_.data(), static_cast<uint32_t>(sys->blocksHost_.size()),
+                             charges[i].position/4, &DeviceSystemBlock::atomOffset);
+    }
+    sys->release(sys->chargeRecipeBlock_);
+    sys->chargeRecipeBlock_ = sys->allocate<uint32_t>(block.size());
+    sys->upload(sys->chargeRecipeBlock_, block.data(), block.size());
     sys->queue_->wait_and_throw();
+    acmInputChanged(sys);
 }
 
 /*! \brief Write the fixed parts of the charges from the values, see createChargeRecipes
@@ -1859,12 +2220,19 @@ static void computeChargeRecipes(System *sys)
     auto     dF  = sys->recipeFactors_;
     auto     dV  = sys->recipeValues_;
     auto     dQ  = sys->charges_;
+    auto     dCh = sys->chargesChanged_;
+    auto     dCB = sys->chargeRecipeBlock_;
     sys->queue_->parallel_for(sycl::range<1>(sys->nchargeRecipe_), [=](sycl::id<1> id)
     {
         const ChargeRecipe &cr = dC[id[0]];
         double              v  = dV[cr.replica*nv + cr.slot];
         // As ForceFieldParameter::internalValue, see ParameterRecipes::slot
-        dQ[cr.position] = cr.internal ? v*dF[cr.slot] : v;
+        double              q  = cr.internal ? v*dF[cr.slot] : v;
+        if (dQ[cr.position] != q)
+        {
+            dCh[dCB[id[0]]] = 1;
+        }
+        dQ[cr.position] = q;
     });
 }
 
@@ -1883,22 +2251,26 @@ void createAcmVsites(System *sys, const int64_t *x, const uint32_t *vsiteStart,
     sys->upload(sys->acmVsites_, vsites, nvsite);
     sys->queue_->wait_and_throw();
     sys->acmVsitesChanged_ = true;
+    acmInputChanged(sys);
 }
 
 void acmVsitesChanged(System *sys)
 {
     sys->acmVsitesChanged_ = true;
+    acmInputChanged(sys);
 }
 
 void acmChargesChanged(System *sys)
 {
     sys->acmChanged_ = true;
+    acmInputChanged(sys);
 }
 
 void updateAcmCoordinates(System *sys, const double *x)
 {
     sys->upload(sys->acmX_, x, 3*sys->nacm_);
     sys->acmChanged_ = true;
+    acmInputChanged(sys);
 }
 
 void downloadCharges(System *sys, double *charges)
@@ -1953,6 +2325,7 @@ void updateRecipeValues(System *sys, const double *values)
     }
     sys->upload(sys->recipeValues_, values, sys->nrecipeValue_*sys->nrecipeReplica_);
     sys->recipeValuesChanged_ = true;
+    acmInputChanged(sys);
 }
 
 /*! \brief Make the sets of parameters of all replicas from the values, see createRowRecipes
@@ -2124,6 +2497,7 @@ void setChargeRows(System *sys, const unsigned char *rows)
     sys->release(sys->chargeRows_);
     sys->chargeRows_ = sys->allocate<unsigned char>(2*sys->ncharge_);
     sys->upload(sys->chargeRows_, rows, 2*sys->ncharge_);
+    allChargesChanged(sys);
     sys->queue_->wait_and_throw();
 }
 
@@ -2138,6 +2512,8 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     if (charges)
     {
         sys->upload(sys->charges_, charges, 4*sys->ncharge_);
+        allChargesChanged(sys);
+        acmInputChanged(sys);
     }
     // The sets of the recipes, of which the coordinates of the charge
     // generation may follow, and the rows after the charges of the shells
@@ -2167,8 +2543,13 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     {
         return;
     }
-    // The parameters of Coulomb, from the charges of the particles; the
-    // other lists without parameter table keep those they were created with
+    // The parameters of Coulomb, from the charges of the particles, of the
+    // blocks whose charges changed, see System::chargesChanged_; the other
+    // lists without parameter table keep those they were created with
+    if (sys->updateAll_)
+    {
+        allChargesChanged(sys);
+    }
     uint32_t nl  = sys->nlist_;
     auto     dL  = sys->lists_;
     auto     dB  = sys->blocks_;
@@ -2176,13 +2557,15 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     auto     dPa = sys->params_;
     auto     dQ  = sys->charges_;
     auto     dR  = sys->chargeRows_;
+    auto     dCh = sys->chargesChanged_;
+    auto     dHP = sys->hintParam_;
     queue->parallel_for(sycl::range<1>(nparam), [=](sycl::id<1> id)
     {
         uint64_t w = id[0];
         // The last list whose parameters start at or before w is that with
         // them, the lists without own parameters before it start there too
-        const DeviceList &l = dL[findRange(dL, nl, w, &DeviceList::paramOffset)];
-        if (l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)))
+        const DeviceList &l = dL[findRangeFrom(dL, nl, w, &DeviceList::paramOffset, dHP)];
+        if (l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)) || !dCh[l.block])
         {
             return;
         }
@@ -2214,6 +2597,7 @@ void updateParameters(System *sys, const float *tables, const double *charges,
             }
         }
     });
+    queue->memset(dCh, 0, std::max<size_t>(sys->nblock_, 1));
 }
 
 void updateMovingShells(System *sys, const MovingShell *shells, size_t n)
@@ -2407,6 +2791,7 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
     auto  dEnt  = sys->entryData();
     auto  dAS   = sys->atomStart_;
     auto  dAE   = sys->atomEntries_;
+    auto  dAR   = sys->atomRecords_;
     auto  dEC   = sys->eChunk_;
     auto  dELs  = sys->eList_;
     auto  dE    = keep ? keep : sys->energies_;
@@ -2586,11 +2971,13 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
             {
                 return;
             }
-            float fall[3] = { 0, 0, 0 }, ffix[3] = { 0, 0, 0 };
+            float         fall[3] = { 0, 0, 0 }, ffix[3] = { 0, 0, 0 };
+            const int64_t own[3]  = { x[3*a*st], x[(3*a+1)*st], x[(3*a+2)*st] };
             for (uint64_t k = dAS[b.entryAtomOffset + a]; k < dAS[b.entryAtomOffset + a + 1]; k++)
             {
                 float fa[3];
-                bool  shells = entryForce(dAE[k], x, st, dEnt, b.listShift, fa);
+                bool  shells = dAR ? recordForce(dAR[k], own, x, st, dEnt, b, fa)
+                                   : entryForce(dAE[k], x, st, dEnt, b.listShift, fa);
                 for (int m = 0; m < 3; m++)
                 {
                     fall[m] += fa[m];
@@ -2757,6 +3144,7 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     auto dVal = sys->valid_;
     auto dSS  = sys->shellStart_;
     auto dSE  = sys->shellEntries_;
+    auto dSRec = sys->shellRecords_;
     auto dEnt = sys->entryData();
     uint32_t nb = sys->nblock_;
     const double toler    = settings.msForceToler;
@@ -3134,7 +3522,14 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 for (uint64_t e = dSS[b.entryAtomOffset + a]; e < dSS[b.entryAtomOffset + a + 1]; e++)
                 {
                     float fe[3];
-                    entryForceOn(dSE[e], own, x, st, dEnt, b.listShift, fe);
+                    if (dSRec)
+                    {
+                        (void) recordForce(dSRec[e], own, x, st, dEnt, b, fe);
+                    }
+                    else
+                    {
+                        entryForceOn(dSE[e], own, x, st, dEnt, b.listShift, fe);
+                    }
                     for (int m = 0; m < 3; m++)
                     {
                         fa[m] += fe[m];
@@ -4107,6 +4502,10 @@ uint64_t blockAtomOffset(const System *sys, size_t block)
 
 void createChain(System *sys, const ChainSystem &c)
 {
+    acmInputChanged(sys);
+    sys->acmKeysReady_ = false;
+    sys->chainMolsHost_.assign(c.mols, c.mols + c.nmol);
+    sys->chainBlockMolHost_.assign(c.blockMol, c.blockMol + sys->nblock_);
     for (auto p : { &sys->chainDeps_ })
     {
         sys->release(*p);
@@ -4273,6 +4672,8 @@ void chainSetParameters(System *sys, const double *params)
         sys->queue_->memcpy(sys->chainParams_, params, sys->nchainReplica_*sys->nchainParam_*sizeof(double));
         sys->queue_->wait_and_throw();
     }
+    // The parameters are no longer those of the keys of the charges
+    acmInputChanged(sys);
 }
 
 void chainApply(System *sys, int param, bool charges, bool vsites)
@@ -4305,7 +4706,10 @@ void chainApply(System *sys, int param, bool charges, bool vsites)
             dAV[r*nav + dAI[k]] = x;
         }
     });
-    // Everything that follows from the values is made again, see updateParameters
+    // Everything that follows from the values is made again, see
+    // updateParameters, the charges of all molecules, since the values on
+    // the GPU may change here without a change of a parameter of the chain
+    acmInputChanged(sys);
     chainMarkChanged(sys, charges, vsites);
 }
 
@@ -4317,11 +4721,16 @@ void chainMarkChanged(System *sys, bool charges, bool vsites)
     if (vsites && sys->acmVsites_ != nullptr)
     {
         sys->acmVsitesChanged_ = true;
+        sys->acmFromChain_     = true;
     }
     if (charges && sys->nacmMolecule_ > 0)
     {
-        sys->acmChanged_ = true;
+        sys->acmChanged_   = true;
+        sys->acmFromChain_ = true;
     }
+    // The charges are then generated for the molecules whose parameters of
+    // the chain changed. If something else changed as well, the keys are
+    // not valid and all are generated, see System::acmKeys_.
 }
 
 void downloadValues(System *sys, std::vector<double> *recipe, std::vector<double> *acm)
