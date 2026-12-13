@@ -1867,6 +1867,23 @@ TEST_F(TrainFFMpiTest, EnergyReuseGpu)
     compareGpuTrainings(&fileManager(), "energy-reuse-kept", kept, kept, "ACT_NO_GPU_ENERGY_REUSE");
 }
 
+// Test: The forces on the GPU are computed for the particles of a molecule
+// in the order of their lists of interactions, such that work items that
+// execute together compute the same potentials. A training gives the
+// result of the order of the particles (ACT_NO_GPU_ORDER).
+TEST_F(TrainFFMpiTest, ParticleOrderGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "order", options, options, "ACT_NO_GPU_ORDER");
+}
+
 // Test: With the forces on the atoms as a target, the GPU trains alcohol
 // monomers on their potential energies and forces: it computes the
 // deviations of the forces, and molecules whose parameters did not change

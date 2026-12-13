@@ -776,6 +776,14 @@ public:
     uint64_t                        nenergyWork_ = 0;
     uint64_t                       *atomStart_ = nullptr;
     uint64_t                       *atomEntries_ = nullptr;
+    /*! \brief The particle of each work item of the forces, for each particle of atomStart_
+     * The work items that execute together, a warp or a wavefront, take the
+     * same path through the potentials when their particles have the same
+     * lists of interactions. The particles of a block are therefore
+     * computed in the order of their lists, those with most interactions
+     * first, which does not change the force on any of them.
+     */
+    uint32_t                       *atomOrder_ = nullptr;
     //! The records of atomEntries_ and of shellEntries_, which then are not stored, or nullptr, see AtomRecord
     AtomRecord                     *atomRecords_  = nullptr;
     AtomRecord                     *shellRecords_ = nullptr;
@@ -1229,6 +1237,43 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->nvsite_ = vsites.size();
     sys->npair_  = pairs.size();
     sys->nbond_  = bonds.size();
+    // The order of the particles in the forces, see System::atomOrder_, that
+    // of the particles for developers and tests with ACT_NO_GPU_ORDER
+    {
+        const bool            noOrder = std::getenv("ACT_NO_GPU_ORDER") != nullptr;
+        std::vector<uint32_t> order(atomStart.size() - 1, 0);
+        for (size_t b = 0; b < nblock; b++)
+        {
+            if (blocks[b].topologyOf >= 0)
+            {
+                // It has the order of the block whose interactions it shares
+                continue;
+            }
+            const auto &db = sys->blocksHost_[b];
+            // The lists of the interactions of each particle
+            std::vector<std::vector<uint32_t>> lists(db.natom);
+            for (uint32_t a = 0; a < db.natom && !noOrder; a++)
+            {
+                for (uint64_t k = atomStart[db.entryAtomOffset + a]; k < atomStart[db.entryAtomOffset + a + 1]; k++)
+                {
+                    uint64_t idx = atomEntries[k] >> indexShift;
+                    lists[a].push_back((atomEntries[k] & bondedFlag) ? bondList[idx] : pairList[idx]);
+                }
+            }
+            std::vector<uint32_t> perm(db.natom);
+            for (uint32_t a = 0; a < db.natom; a++)
+            {
+                perm[a] = a;
+            }
+            std::stable_sort(perm.begin(), perm.end(), [&lists](uint32_t i, uint32_t j)
+            {
+                return lists[i].size() != lists[j].size() ? lists[i].size() > lists[j].size() : lists[i] < lists[j];
+            });
+            std::copy(perm.begin(), perm.end(), order.begin() + db.entryAtomOffset);
+        }
+        sys->atomOrder_ = sys->allocate<uint32_t>(order.size());
+        sys->upload(sys->atomOrder_, order.data(), order.size());
+    }
     // The records of the interactions of each particle, see AtomRecord. Not
     // if the rows of the lists of a block are not all shifted by the same
     // amount against those of the block whose interactions it shares, and
@@ -2796,6 +2841,7 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
     auto  dAS   = sys->atomStart_;
     auto  dAE   = sys->atomEntries_;
     auto  dAR   = sys->atomRecords_;
+    auto  dAO   = sys->atomOrder_;
     auto  dEC   = sys->eChunk_;
     auto  dELs  = sys->eList_;
     auto  dE    = keep ? keep : sys->energies_;
@@ -2969,7 +3015,6 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
             uint32_t                 bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::atomWorkOffset, dHAW);
             const DeviceSystemBlock &b  = dB[bi];
             uint64_t                 local = w - b.atomWorkOffset;
-            uint64_t                 a  = local / b.nslot;
             uint64_t                 c  = local % b.nslot;
             uint64_t                 st = b.stride;
             const int64_t           *x  = dX + b.xOffset + c;
@@ -2977,6 +3022,8 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
             {
                 return;
             }
+            // The particle of this work item, see System::atomOrder_
+            uint64_t      a       = dAO[b.entryAtomOffset + local / b.nslot];
             float         fall[3] = { 0, 0, 0 }, ffix[3] = { 0, 0, 0 };
             const int64_t own[3]  = { x[3*a*st], x[(3*a+1)*st], x[(3*a+2)*st] };
             for (uint64_t k = dAS[b.entryAtomOffset + a]; k < dAS[b.entryAtomOffset + a + 1]; k++)
@@ -3196,7 +3243,15 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     int  iter       = 1;
     bool allDone    = false;
     int  nsubmitted = 0;
-    const int checkEvery = 4;
+    // With polling, the GPU is asked whether all slots are done after every
+    // few iterations. Asking waits for the GPU, not asking submits iterations
+    // that do nothing but look at each slot once all are done. For
+    // developers, ACT_GPU_RELAX_POLL sets the number of iterations.
+    static const int checkEvery = []()
+    {
+        const char *env = std::getenv("ACT_GPU_RELAX_POLL");
+        return env ? std::max(1, std::atoi(env)) : 2;
+    }();
     // Without polling, all iterations, those after all slots are done do nothing
     char *hDone = settings.poll ? sys->doneHost_.reserve(*queue, maxIter*nslotAll) : nullptr;
     while (iter < settings.maxIter && !allDone)

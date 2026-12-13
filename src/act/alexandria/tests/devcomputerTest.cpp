@@ -3899,6 +3899,31 @@ TEST_F(PropertyDevComputerTest, InteractionRecordsGpu)
     EXPECT_EQ(partial[0], partial[1]);
 }
 
+// Test: The forces of the particles computed on the GPU in the order of
+// their lists of interactions give exactly the energies of computing them
+// in the order of the particles, which the environment variable
+// ACT_NO_GPU_ORDER selects, for the replicas of ManyConformationsOfReplicasGpu.
+TEST_F(PropertyDevComputerTest, ParticleOrderGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    std::vector<std::vector<std::vector<double>>> separate[2], shifted[2], partial[2];
+    replicasOfManyConformations(&fileManager(), &separate[0], &shifted[0], &partial[0]);
+    setenv("ACT_NO_GPU_ORDER", "1", 1);
+    replicasOfManyConformations(&fileManager(), &separate[1], &shifted[1], &partial[1]);
+    unsetenv("ACT_NO_GPU_ORDER");
+    if (HasFatalFailure())
+    {
+        return;
+    }
+    ASSERT_FALSE(separate[0].empty());
+    EXPECT_EQ(separate[0], separate[1]);
+    EXPECT_EQ(shifted[0], shifted[1]);
+    EXPECT_EQ(partial[0], partial[1]);
+}
+
 // Test: The deviations of the energies computed from the energies as the GPU
 // gives them, without the conformation data, on the processor and on the
 // GPU, are those of calcDeviation, exactly, for all energy targets, loss
