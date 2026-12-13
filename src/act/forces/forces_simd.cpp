@@ -4353,9 +4353,15 @@ bool relaxShellsGpu(const ForceField            *pd,
                           m.energies[b].data(), 1, ca.stride);
             if (Timings::instance().countFlops())
             {
-                Timings::instance().addFlops(confs.size()*interactionFlops(m.potentials[b],
-                                                                           m.top->shellEntries(m.itypes[b], m.top->entry(m.itypes[b]), true),
-                                                                           m.top->atoms(), true));
+                // The non-bonded pairs are stored compactly and have no
+                // entries in the topology, see addShellEntries
+                const auto  itype = m.itypes[b];
+                const auto &nb    = m.top->nonBondedPairs();
+                const double flops = nb.hasType(itype)
+                    ? interactionFlops(m.potentials[b], nb.shellEntries(itype, true), m.top->atoms(), true)
+                    : interactionFlops(m.potentials[b], m.top->shellEntries(itype, m.top->entry(itype), true),
+                                       m.top->atoms(), true);
+                Timings::instance().addFlops(confs.size()*flops);
             }
         }
         cener.setAccumulate(false);
