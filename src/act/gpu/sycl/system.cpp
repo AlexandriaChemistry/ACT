@@ -70,7 +70,11 @@ namespace gpu
 namespace
 {
 
-//! The work items of a wavefront on AMD, a multiple of a warp on NVIDIA
+/*! \brief The work items of a wavefront on AMD, a multiple of a warp on NVIDIA
+ * The work items of each range of this size share a hint, see makeRangeHints.
+ * The work-groups of the forces on the shells have the width of the device
+ * instead, see System::shellGroup_.
+ */
 constexpr uint32_t wavefrontSize = 64;
 
 /*! \brief The number of interactions whose energies one work item sums
@@ -118,7 +122,8 @@ struct DeviceSystemBlock
     uint32_t stride;
     //! Number of slots
     uint32_t nslot;
-    //! Number of slots rounded up to a wavefront, for the forces on the shells in relaxBlocks
+    //! Number of slots rounded up to a work-group, see System::shellGroup_, for the forces
+    //! on the shells in relaxBlocks
     uint32_t nslotPad;
     //! Number of energy arrays
     uint32_t nenergy;
@@ -239,14 +244,16 @@ inline uint32_t findRange(const T *a, uint32_t n, uint64_t index, uint64_t T::*s
     return lo;
 }
 
-/*! \brief As findRange, starting from the range of the first work item of the wavefront
- * Most work items of a wavefront are in the same range, so this needs one
+/*! \brief As findRange, starting from the range of the first of each wavefrontSize work items
+ * Most of those work items are in the same range, so this needs one
  * or a few loads instead of a binary search, see makeRangeHints.
+ * The hint is the range of a work item at or before index, so any index
+ * finds its range, whatever the size of the work-groups of the kernel.
  * \param[in] a     The ranges
  * \param[in] n     Their number
  * \param[in] index The work item
  * \param[in] start The start of each range
- * \param[in] hint  The range of the first work item of each wavefront
+ * \param[in] hint  The range of the first of each wavefrontSize work items
  * \return The last range that starts at or before index
  */
 template <typename T>
@@ -661,7 +668,7 @@ public:
     uint32_t                       *movingFrag_   = nullptr;
     //! The shells of each block, of which the forces are computed when relaxing
     uint32_t                       *shellRows_    = nullptr;
-    //! The block or list of the first work item of each wavefront of the kernels, see findRangeFrom
+    //! The block or list of the first of each wavefrontSize work items of the kernels, see findRangeFrom
     uint32_t                       *hintListWork_ = nullptr, *hintListSlot_ = nullptr, *hintAtomWork_ = nullptr;
     uint32_t                       *hintSlot_ = nullptr, *hintShellWork_ = nullptr, *hintMovingPart_ = nullptr;
     uint32_t                       *hintShellRow_ = nullptr;
@@ -671,6 +678,13 @@ public:
     uint64_t                       *shellStart_   = nullptr;
     uint64_t                       *shellEntries_ = nullptr;
     uint64_t                        nslotAll_ = 0, nshellRowWork_ = 0, nshellWork_ = 0;
+    /*! \brief The work items of a work-group of the forces on the shells, see warpWidth
+     * A group holds the slots of one shell row, the rest is padding. With
+     * fewer slots than a warp, a group of a wavefront would be two warps on
+     * an NVIDIA GPU, of which the second only holds padding and still takes
+     * the place of a warp that computes.
+     */
+    uint32_t                        shellGroup_ = wavefrontSize;
     uint64_t                        nforcePart_ = 0, nmovingPart_ = 0, nresetWork_ = 0;
     //! The state of the relaxation of each fragment in each slot, two per slot
     void                           *state_ = nullptr;
@@ -797,7 +811,7 @@ public:
     double                         *chainBest_       = nullptr;
 };
 
-/*! \brief The range of the first work item of each wavefront, for findRangeFrom
+/*! \brief The range of the first of each wavefrontSize work items, for findRangeFrom
  * \param[in] sys   The system, which owns the device memory
  * \param[in] a     The ranges on the host
  * \param[in] total The number of work items
@@ -828,6 +842,11 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     // The system is freed if the GPU has no memory left for it
     std::unique_ptr<System> holder(new System(queue));
     auto *sys = holder.get();
+    {
+        auto device      = queue->get_device();
+        sys->shellGroup_ = warpWidth(device.get_info<sycl::info::device::vendor>(),
+                                     device.get_info<sycl::info::device::name>());
+    }
     std::vector<int64_t>     x;
     std::vector<DevicePair>  pairs;
     std::vector<DeviceBond>  bonds;
@@ -879,8 +898,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
         db.natom          = sb.natom;
         db.stride         = sb.stride;
         db.nslot          = sb.nslot;
-        // Such that the work items of a wavefront have the same shell
-        db.nslotPad       = (sb.nslot + wavefrontSize - 1)/wavefrontSize*wavefrontSize;
+        // Such that the work items of a work-group have the same shell
+        db.nslotPad       = (sb.nslot + sys->shellGroup_ - 1)/sys->shellGroup_*sys->shellGroup_;
         db.nenergy        = sb.nenergy;
         sys->blocksHost_.push_back(db);
         sys->firstList_.push_back(sys->listsHost_.size());
@@ -3019,15 +3038,17 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
         // and those of their interactions with shells
         if (sys->nshellRowWork_ > 0)
         {
-            // A work-group of a wavefront lies in a single shell row, as the
-            // rows are padded to whole wavefronts. The block and the row
-            // follow from the group alone, such that the compiler knows they
-            // are the same for all its work items and can load the data of
-            // the shell and its interactions once for the wavefront.
-            queue->parallel_for(sycl::nd_range<1>(sys->nshellRowWork_, wavefrontSize),
+            // A work-group lies in a single shell row, as the rows are
+            // padded to whole groups of a warp or wavefront of the device.
+            // The block and the row follow from the group alone, such that
+            // the compiler knows they are the same for all its work items
+            // and can load the data of the shell and its interactions once
+            // for the group.
+            const uint32_t group = sys->shellGroup_;
+            queue->parallel_for(sycl::nd_range<1>(sys->nshellRowWork_, group),
                                 [=](sycl::nd_item<1> item)
             {
-                uint64_t                 w0 = item.get_group(0)*static_cast<uint64_t>(wavefrontSize);
+                uint64_t                 w0 = item.get_group(0)*static_cast<uint64_t>(group);
                 uint32_t                 bi = findRangeFrom(dB, nb, w0, &DeviceSystemBlock::shellRowWorkOffset, dHSR);
                 const DeviceSystemBlock &b  = dB[bi];
                 uint64_t local0 = w0 - b.shellRowWorkOffset;
