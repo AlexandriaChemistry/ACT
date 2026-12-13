@@ -527,6 +527,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_GPU_RELAX_NOPOLL    | As ACT_GPU_CHAIN_NOPOLL, for the relaxation of the shells in   |
    |                         | an evaluation.                                                 |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_RELAX_POLL      | The number of iterations of the relaxation of the shells on    |
+   |                         | the GPU after which it is asked whether all conformations      |
+   |                         | are done, 2 by default.                                        |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_REPLICAS_FIT    | At most this many sets of parameters (replicas) on the GPU at  |
    |                         | once, fewer than fit into its memory, for instance to test     |
    |                         | training in parts.                                             |
@@ -571,6 +575,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | memory measured on the GPU of the master.                      |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_MULTIPOLES   | The dipoles and quadrupoles are computed on the processor.     |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_ORDER        | The forces on the particles of a molecule are computed on the  |
+   |                         | GPU in the order of the particles, instead of in the order     |
+   |                         | of their lists of interactions.                                |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_PACK         | The forces on the shells of each set of parameters (replica)   |
    |                         | of a molecule are computed by itself on the GPU, instead of    |
