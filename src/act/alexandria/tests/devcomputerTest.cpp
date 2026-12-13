@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <gtest/gtest-message.h>
 #include <gtest/gtest.h>
@@ -1274,24 +1275,33 @@ static const std::map<MolPropObservable, iqmType> propertyIqm = {
 };
 
 // Test fixture for the DevComputers of molecular properties
+//! \return the energies of all terms and conformations of a molecule
+static std::vector<double> moleculeEnergies(ACTMol *mol)
+{
+    std::vector<double> e;
+    for(size_t what = 0; what < 3; what++)
+    {
+        auto &ener = mol->conformationData(what)->energies;
+        for(auto t : ener.types())
+        {
+            const auto term = ener.find(t);
+            for(size_t c = 0; c < ener.nconf(); c++)
+            {
+                e.push_back(term.has(c) ? term.act[c] : 0.0);
+            }
+        }
+    }
+    return e;
+}
+
 //! \return the energies of all terms and conformations of the molecules
 static std::vector<double> allEnergies(std::vector<ACTMol> *mols)
 {
     std::vector<double> e;
     for(auto &mol : *mols)
     {
-        for(size_t what = 0; what < 3; what++)
-        {
-            auto &ener = mol.conformationData(what)->energies;
-            for(auto t : ener.types())
-            {
-                const auto term = ener.find(t);
-                for(size_t c = 0; c < ener.nconf(); c++)
-                {
-                    e.push_back(term.has(c) ? term.act[c] : 0.0);
-                }
-            }
-        }
+        const auto em = moleculeEnergies(&mol);
+        e.insert(e.end(), em.begin(), em.end());
     }
     return e;
 }
@@ -3677,6 +3687,190 @@ TEST_F(PropertyDevComputerTest, ReplicasAsSeparateEvaluationsGpu)
             EXPECT_NEAR(charges[s][i], q[i], 1e-7) << "charge " << i;
         }
     }
+}
+
+/*! \brief The energies of replicas with their own parameters and their own molecules to compute
+ * Dimers with up to 154 conformations and their polarizable monomers are
+ * put on the GPU in three replicas, each with its own polarizabilities.
+ * Then
+ * - each set of parameters is computed by itself, in the first replica,
+ * - the replicas are computed at once, each with the set after its own,
+ * - the replicas are computed at once, each with its own set and without
+ *   one of the molecules, that of the number of the replica.
+ * \param[in]  fileManager The test files
+ * \param[out] separate    The energies of each molecule with each set by itself
+ * \param[out] shifted     The energies of each molecule in each replica of the first
+ *                         calculation at once
+ * \param[out] partial     As shifted, of the second calculation at once
+ */
+static void replicasOfManyConformations(gmx::test::TestFileManager                    *fileManager,
+                                        std::vector<std::vector<std::vector<double>>> *separate,
+                                        std::vector<std::vector<std::vector<double>>> *shifted,
+                                        std::vector<std::vector<std::vector<double>>> *partial)
+{
+    const std::vector<double> factors = { 1.0, 1.1, 0.95 };
+    ForceComputer forceComputer;
+    forceComputer.setGpuResident(true);
+    forceComputer.setKeepShells(false);
+    forceComputer.setGpuReplicas(factors.size());
+    MsgHandler    msghandler;
+    ForceField    pd;
+    readForceField(fileManager->getInputFilePath("forcefields/ACS-pol.xml"), &pd);
+    ASSERT_TRUE(pd.polarizable());
+    std::vector<alexandria::MolProp> mps;
+    MolPropRead(&msghandler, fileManager->getInputFilePath("molprop/mpdimer.xml").c_str(), &mps);
+    std::vector<ACTMol> mols;
+    size_t              maxConf = 0;
+    for(auto &mp : mps)
+    {
+        ACTMol actmol;
+        actmol.Merge(&mp);
+        actmol.GenerateTopology(&msghandler, &pd, missingParameters::Ignore);
+        ASSERT_TRUE(msghandler.ok());
+        actmol.getExpProps(&msghandler, &pd, propertyIqm, 0, 100);
+        ASSERT_TRUE(msghandler.ok());
+        std::vector<gmx::RVec> forces(actmol.atomsConst().size());
+        std::vector<gmx::RVec> coords = actmol.xOriginal();
+        actmol.generateCharges(&msghandler, &pd, &forceComputer,
+                               pd.chargeGenerationAlgorithm(), &coords, &forces, true);
+        ASSERT_TRUE(msghandler.ok());
+        maxConf = std::max(maxConf, actmol.conformationData(0)->nconf());
+        mols.push_back(std::move(actmol));
+    }
+    ASSERT_EQ(factors.size(), mols.size());
+    // More than the work items that execute together on any GPU, such that
+    // the conformations of a replica need several of those sets
+    ASSERT_GT(maxConf, 64u);
+    ASSERT_TRUE(forceComputer.prepareGpuResident(&pd, pointers(&mols))) << "The GPU cannot compute these molecules";
+    ASSERT_EQ(factors.size(), forceComputer.gpuReplicas());
+    std::vector<std::pair<ForceFieldParameter *, double>> original;
+    for(auto &param : *pd.findForces(InteractionType::POLARIZATION)->parametersNoRemoval())
+    {
+        for(auto &pp : param.second)
+        {
+            if (pp.first == "alpha")
+            {
+                original.emplace_back(&pp.second, pp.second.value());
+            }
+        }
+    }
+    ASSERT_FALSE(original.empty());
+    const auto useSet = [&original, &factors, &pd, &mols](size_t s)
+    {
+        for(auto &o : original)
+        {
+            o.first->forceSetValue(o.second*factors[s]);
+        }
+        fillAll(&pd, &mols);
+    };
+    const auto energiesOfMolecules = [&mols]()
+    {
+        std::vector<std::vector<double>> e;
+        for(auto &mol : mols)
+        {
+            e.push_back(moleculeEnergies(&mol));
+        }
+        return e;
+    };
+    for(size_t s = 0; s < factors.size(); s++)
+    {
+        useSet(s);
+        (void) computeAll(&forceComputer, &pd, &mols, false);
+        separate->push_back(energiesOfMolecules());
+    }
+    // At once, without and with molecules that are not computed
+    for(auto *result : { shifted, partial })
+    {
+        const size_t shift = result == shifted ? 1 : 0;
+        const std::function<void(size_t)> stage = [&useSet, &factors, shift](size_t r)
+        {
+            useSet((r + shift) % factors.size());
+        };
+        if (result == partial)
+        {
+            for(size_t r = 0; r < factors.size(); r++)
+            {
+                std::vector<char> active(mols.size(), 1);
+                active[r] = 0;
+                forceComputer.setGpuActiveMolecules(r, active);
+            }
+        }
+        ASSERT_TRUE(forceComputer.computeRelaxedEnergiesReplicas(&msghandler, &pd, pointers(&mols),
+                                                                 stage, false));
+        EXPECT_TRUE(msghandler.ok());
+        for(size_t r = 0; r < factors.size(); r++)
+        {
+            forceComputer.selectGpuReplica(r);
+            result->push_back(energiesOfMolecules());
+        }
+    }
+}
+
+// Test: Replicas of molecules with more conformations than the work items
+// that execute together on a GPU, a warp of 32 or a wavefront of 64. The
+// forces on the shells of the replicas of a molecule are computed side by
+// side there, such that the conformations of a replica take several warps
+// and a warp has conformations of two replicas. Each replica has its own
+// parameters and computes its own molecules, as the individuals of a group
+// do in their Monte Carlo steps. The energies of the molecules that a
+// replica computes are exactly those of its set of parameters by itself.
+TEST_F(PropertyDevComputerTest, ManyConformationsOfReplicasGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    std::vector<std::vector<std::vector<double>>> separate, shifted, partial;
+    replicasOfManyConformations(&fileManager(), &separate, &shifted, &partial);
+    if (HasFatalFailure())
+    {
+        return;
+    }
+    const size_t nset = separate.size();
+    ASSERT_EQ(nset, shifted.size());
+    ASSERT_EQ(nset, partial.size());
+    for(size_t r = 0; r < nset; r++)
+    {
+        const size_t next = (r + 1) % nset;
+        for(size_t m = 0; m < separate[r].size(); m++)
+        {
+            SCOPED_TRACE(gmx::formatString("replica %zu molecule %zu", r, m));
+            ASSERT_FALSE(separate[r][m].empty());
+            EXPECT_NE(separate[r][m], separate[next][m]);
+            EXPECT_EQ(separate[next][m], shifted[r][m]);
+            // The replica did not compute the molecule of its number
+            if (m != r)
+            {
+                EXPECT_EQ(separate[r][m], partial[r][m]);
+            }
+        }
+    }
+}
+
+// Test: The forces on the shells of the replicas of a molecule computed side
+// by side on the GPU give exactly the energies of each replica by itself in
+// the work items, which the environment variable ACT_NO_GPU_PACK selects,
+// with replicas that have their own parameters and compute their own
+// molecules, see ManyConformationsOfReplicasGpu.
+TEST_F(PropertyDevComputerTest, ReplicasSideBySideGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    std::vector<std::vector<std::vector<double>>> separate[2], shifted[2], partial[2];
+    replicasOfManyConformations(&fileManager(), &separate[0], &shifted[0], &partial[0]);
+    setenv("ACT_NO_GPU_PACK", "1", 1);
+    replicasOfManyConformations(&fileManager(), &separate[1], &shifted[1], &partial[1]);
+    unsetenv("ACT_NO_GPU_PACK");
+    if (HasFatalFailure())
+    {
+        return;
+    }
+    ASSERT_FALSE(separate[0].empty());
+    EXPECT_EQ(separate[0], separate[1]);
+    EXPECT_EQ(shifted[0], shifted[1]);
+    EXPECT_EQ(partial[0], partial[1]);
 }
 
 // Test: The deviations of the energies computed from the energies as the GPU

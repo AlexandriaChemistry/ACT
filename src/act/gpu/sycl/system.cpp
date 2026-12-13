@@ -51,6 +51,7 @@
 #include <stdexcept>
 #include <string>
 #include <sycl/sycl.hpp>
+#include <tuple>
 #include <vector>
 
 #include "act/forcefield/setrecipe.h"
@@ -72,8 +73,8 @@ namespace
 
 /*! \brief The work items of a wavefront on AMD, a multiple of a warp on NVIDIA
  * The work items of each range of this size share a hint, see makeRangeHints.
- * The work-groups of the forces on the shells have the width of the device
- * instead, see System::shellGroup_.
+ * The shell rows of the forces on the shells are padded to the width of the
+ * device instead, see System::shellGroup_.
  */
 constexpr uint32_t wavefrontSize = 64;
 
@@ -101,8 +102,6 @@ struct DeviceSystemBlock
     uint64_t atomWorkOffset;
     //! Start of the slots of all blocks
     uint64_t slotOffset;
-    //! Start of the shell rows times slots
-    uint64_t shellRowWorkOffset;
     //! Start of the force and moving shells times slots
     uint64_t shellWorkOffset;
     //! Start of the force shells times slots
@@ -122,11 +121,27 @@ struct DeviceSystemBlock
     uint32_t stride;
     //! Number of slots
     uint32_t nslot;
-    //! Number of slots rounded up to a work-group, see System::shellGroup_, for the forces
-    //! on the shells in relaxBlocks
-    uint32_t nslotPad;
     //! Number of energy arrays
     uint32_t nenergy;
+};
+
+/*! \brief Blocks whose forces on the shells are computed side by side in relaxBlocks
+ * The blocks share their interactions, see SystemBlock::topologyOf, and have
+ * the same shell rows and number of slots: the replicas of a compound. The
+ * work items of a shell row are the slots of all those blocks, one block
+ * after the other, padded to System::shellGroup_ once for all of them
+ * instead of once for each block.
+ */
+struct DeviceShellGroup
+{
+    //! Start of its work items, shell rows times lanes
+    uint64_t workOffset;
+    //! Its first block in System::shellMembers_, and the number of blocks
+    uint32_t firstMember, nmember;
+    //! The slots of each of its blocks
+    uint32_t nslot;
+    //! The work items of a shell row: the slots of all its blocks, rounded up to System::shellGroup_
+    uint32_t lanes;
 };
 
 //! A list of interactions in the device arrays
@@ -678,13 +693,17 @@ public:
     uint64_t                       *shellStart_   = nullptr;
     uint64_t                       *shellEntries_ = nullptr;
     uint64_t                        nslotAll_ = 0, nshellRowWork_ = 0, nshellWork_ = 0;
-    /*! \brief The work items of a work-group of the forces on the shells, see warpWidth
-     * A group holds the slots of one shell row, the rest is padding. With
-     * fewer slots than a warp, a group of a wavefront would be two warps on
-     * an NVIDIA GPU, of which the second only holds padding and still takes
-     * the place of a warp that computes.
+    /*! \brief The work items that a shell row of the forces on the shells is padded to, see warpWidth
+     * The work items that execute together then have the same shell and the
+     * same interactions. Padded to a wavefront, a row with fewer slots than
+     * a warp would be two warps on an NVIDIA GPU, of which the second only
+     * holds padding and still takes the place of a warp that computes.
      */
     uint32_t                        shellGroup_ = wavefrontSize;
+    //! The blocks whose forces on the shells are computed side by side, and the blocks of each
+    DeviceShellGroup               *shellGroups_  = nullptr;
+    uint32_t                       *shellMembers_ = nullptr;
+    uint32_t                        nshellGroup_  = 0;
     uint64_t                        nforcePart_ = 0, nmovingPart_ = 0, nresetWork_ = 0;
     //! The state of the relaxation of each fragment in each slot, two per slot
     void                           *state_ = nullptr;
@@ -867,6 +886,12 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     std::vector<uint32_t>      movingFrag, shellRows, resets;
     std::vector<uint64_t>      shellStart(1, 0), shellEntries;
     std::vector<char>          isShell;
+    // The blocks whose forces on the shells are computed side by side, see
+    // DeviceShellGroup: those with the same interactions, slots and shell
+    // rows. For developers, ACT_NO_GPU_PACK leaves every block by itself.
+    const bool                 noPack = std::getenv("ACT_NO_GPU_PACK") != nullptr;
+    std::map<std::tuple<size_t, size_t, std::vector<uint32_t>>, size_t> shellGroupOf;
+    std::vector<std::vector<uint32_t>> shellGroupBlocks;
     for (size_t b = 0; b < nblock; b++)
     {
         const auto        &sb   = blocks[b];
@@ -898,8 +923,6 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
         db.natom          = sb.natom;
         db.stride         = sb.stride;
         db.nslot          = sb.nslot;
-        // Such that the work items of a work-group have the same shell
-        db.nslotPad       = (sb.nslot + sys->shellGroup_ - 1)/sys->shellGroup_*sys->shellGroup_;
         db.nenergy        = sb.nenergy;
         sys->blocksHost_.push_back(db);
         sys->firstList_.push_back(sys->listsHost_.size());
@@ -943,7 +966,17 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
         dbr.firstShellRow         = shellRows.size();
         dbr.nshellRow             = rows.size();
         shellRows.insert(shellRows.end(), rows.begin(), rows.end());
-        dbr.shellRowWorkOffset    = sys->nshellRowWork_;
+        if (!rows.empty())
+        {
+            const auto key = std::make_tuple(noPack ? b : base, static_cast<size_t>(sb.nslot), rows);
+            auto       it  = shellGroupOf.find(key);
+            if (it == shellGroupOf.end())
+            {
+                it = shellGroupOf.emplace(key, shellGroupBlocks.size()).first;
+                shellGroupBlocks.emplace_back();
+            }
+            shellGroupBlocks[it->second].push_back(b);
+        }
         dbr.shellWorkOffset       = sys->nshellWork_;
         dbr.forceShellPartOffset  = sys->nforcePart_;
         dbr.movingShellPartOffset = sys->nmovingPart_;
@@ -957,7 +990,6 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
             isShell.insert(isShell.end(), shellFlag.begin(), shellFlag.end());
         }
         sys->nslotAll_      += sb.nslot;
-        sys->nshellRowWork_ += rows.size()*dbr.nslotPad;
         sys->nshellWork_    += (dbr.nforceShell + dbr.nmovingShell)*sb.nslot;
         sys->nforcePart_    += dbr.nforceShell*sb.nslot;
         sys->nmovingPart_   += dbr.nmovingShell*sb.nslot;
@@ -1134,6 +1166,29 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->upload(sys->fragments_, fragments.data(), fragments.size());
     sys->upload(sys->movingFrag_, movingFrag.data(), movingFrag.size());
     sys->upload(sys->shellRows_, shellRows.data(), shellRows.size());
+    // The work items of the forces on the shells: the rows of each group of
+    // blocks, of which the slots of all blocks together are padded such
+    // that the work items that execute together have the same shell
+    std::vector<DeviceShellGroup> shellGroups;
+    std::vector<uint32_t>         shellMembers;
+    for (const auto &members : shellGroupBlocks)
+    {
+        const auto      &first = sys->blocksHost_[members[0]];
+        DeviceShellGroup g;
+        g.workOffset  = sys->nshellRowWork_;
+        g.firstMember = shellMembers.size();
+        g.nmember     = members.size();
+        g.nslot       = first.nslot;
+        g.lanes       = (g.nmember*g.nslot + sys->shellGroup_ - 1)/sys->shellGroup_*sys->shellGroup_;
+        shellMembers.insert(shellMembers.end(), members.begin(), members.end());
+        shellGroups.push_back(g);
+        sys->nshellRowWork_ += static_cast<uint64_t>(first.nshellRow)*g.lanes;
+    }
+    sys->nshellGroup_  = shellGroups.size();
+    sys->shellGroups_  = sys->allocate<DeviceShellGroup>(shellGroups.size());
+    sys->shellMembers_ = sys->allocate<uint32_t>(shellMembers.size());
+    sys->upload(sys->shellGroups_, shellGroups.data(), shellGroups.size());
+    sys->upload(sys->shellMembers_, shellMembers.data(), shellMembers.size());
     sys->upload(sys->resets_, resets.data(), resets.size());
     sys->upload(sys->shellStart_, shellStart.data(), shellStart.size());
     sys->upload(sys->shellEntries_, shellEntries.data(), shellEntries.size());
@@ -1163,32 +1218,33 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->hintSlot_       = makeRangeHints(sys, sys->blocksHost_, sys->nslotAll_, &DeviceSystemBlock::slotOffset);
     sys->hintShellWork_  = makeRangeHints(sys, sys->blocksHost_, sys->nshellWork_, &DeviceSystemBlock::shellWorkOffset);
     sys->hintMovingPart_ = makeRangeHints(sys, sys->blocksHost_, sys->nmovingPart_, &DeviceSystemBlock::movingShellPartOffset);
-    sys->hintShellRow_   = makeRangeHints(sys, sys->blocksHost_, sys->nshellRowWork_, &DeviceSystemBlock::shellRowWorkOffset);
+    sys->hintShellRow_   = makeRangeHints(sys, shellGroups, sys->nshellRowWork_, &DeviceShellGroup::workOffset);
     if (std::getenv("ACT_GPU_SYSTEM_INFO"))
     {
         // For developers, the amount of work of the kernels
-        uint64_t shellEntryWork = 0, shellEntryPadded = 0, rowSlots = 0, padded = 0, maxEntries = 0;
+        uint64_t shellEntryWork = 0, shellEntryPadded = 0, rowSlots = 0, maxEntries = 0;
         std::vector<uint64_t> rowEntries;
-        for (const auto &b : sys->blocksHost_)
+        for (const auto &g : shellGroups)
         {
+            const auto &b = sys->blocksHost_[shellMembers[g.firstMember]];
             for (uint32_t r = 0; r < b.nshellRow; r++)
             {
                 uint32_t a  = shellRows[b.firstShellRow + r];
                 uint64_t ne = shellStart[b.entryAtomOffset + a + 1] - shellStart[b.entryAtomOffset + a];
-                shellEntryWork   += ne*b.nslot;
-                shellEntryPadded += ne*b.nslotPad;
+                shellEntryWork   += ne*g.nmember*g.nslot;
+                shellEntryPadded += ne*g.lanes;
                 maxEntries        = std::max(maxEntries, ne);
-                rowEntries.push_back(ne);
+                rowEntries.insert(rowEntries.end(), g.nmember, ne);
             }
-            rowSlots += static_cast<uint64_t>(b.nshellRow)*b.nslot;
-            padded   += static_cast<uint64_t>(b.nshellRow)*b.nslotPad;
+            rowSlots += static_cast<uint64_t>(b.nshellRow)*g.nmember*g.nslot;
         }
         fprintf(stderr, "GPU system: %.1f MB, %lu own parameters, %lu table rows\n",
                 sys->allocatedBytes_/1e6, sys->nparam_, sys->ntable_);
         fprintf(stderr, "GPU system: %u blocks, %u lists, %lu slots, %lu pairs, %lu bonded, "
-                "%lu energy chunk-slots, %lu shell-row-slots (%lu padded), %lu shell interaction-slots (%lu padded)\n",
+                "%lu energy chunk-slots, %lu shell-row-slots (%lu padded, %u groups of blocks), "
+                "%lu shell interaction-slots (%lu padded)\n",
                 sys->nblock_, sys->nlist_, sys->nslotAll_, sys->npair_, sys->nbond_, sys->nwork_,
-                rowSlots, padded, shellEntryWork, shellEntryPadded);
+                rowSlots, sys->nshellRowWork_, sys->nshellGroup_, shellEntryWork, shellEntryPadded);
         if (!rowEntries.empty())
         {
             std::sort(rowEntries.begin(), rowEntries.end());
@@ -2685,6 +2741,9 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     auto dHSW  = sys->hintShellWork_;
     auto dHMP  = sys->hintMovingPart_;
     auto dHSR  = sys->hintShellRow_;
+    auto dSG   = sys->shellGroups_;
+    auto dSM   = sys->shellMembers_;
+    const uint32_t nsg = sys->nshellGroup_;
     auto dHist = sys->doneHistory_;
     auto dFS  = sys->forceShells_;
     auto dMS  = sys->movingShells_;
@@ -3038,23 +3097,26 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
         // and those of their interactions with shells
         if (sys->nshellRowWork_ > 0)
         {
-            // A work-group lies in a single shell row, as the rows are
-            // padded to whole groups of a warp or wavefront of the device.
-            // The block and the row follow from the group alone, such that
-            // the compiler knows they are the same for all its work items
-            // and can load the data of the shell and its interactions once
-            // for the group.
-            const uint32_t group = sys->shellGroup_;
-            queue->parallel_for(sycl::nd_range<1>(sys->nshellRowWork_, group),
-                                [=](sycl::nd_item<1> item)
+            // The work items of a shell row are the slots of all blocks of
+            // a group, see DeviceShellGroup, one block after the other. The
+            // work items that execute together, a warp or a wavefront, lie
+            // in a single row, as the rows are padded to those: they have
+            // the same shell and the same interactions, each in its own
+            // block and slot.
+            queue->parallel_for(sycl::range<1>(sys->nshellRowWork_), [=](sycl::id<1> id)
             {
-                uint64_t                 w0 = item.get_group(0)*static_cast<uint64_t>(group);
-                uint32_t                 bi = findRangeFrom(dB, nb, w0, &DeviceSystemBlock::shellRowWorkOffset, dHSR);
-                const DeviceSystemBlock &b  = dB[bi];
-                uint64_t local0 = w0 - b.shellRowWorkOffset;
-                uint64_t row    = local0 / b.nslotPad;
-                uint64_t c      = local0 % b.nslotPad + item.get_local_id(0);
-                if (c >= b.nslot || dDone[b.slotOffset + c])
+                uint64_t                w     = id[0];
+                const DeviceShellGroup &g     = dSG[findRangeFrom(dSG, nsg, w, &DeviceShellGroup::workOffset, dHSR)];
+                uint64_t                local = w - g.workOffset;
+                uint64_t                row   = local / g.lanes;
+                uint32_t                lane  = static_cast<uint32_t>(local % g.lanes);
+                if (lane >= g.nmember*g.nslot)
+                {
+                    return;
+                }
+                const DeviceSystemBlock &b = dB[dSM[g.firstMember + lane/g.nslot]];
+                uint64_t                 c = lane % g.nslot;
+                if (dDone[b.slotOffset + c])
                 {
                     return;
                 }
