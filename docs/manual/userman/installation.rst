@@ -592,6 +592,11 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | the monomers are relaxed and then those of the dimers,         |
    |                         | instead of all in one pass.                                    |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_SHELL_START  | In a step of a Monte Carlo chain on the GPU, the forces on     |
+   |                         | all particles are computed before the relaxation of the        |
+   |                         | shells, instead of those on the shells, and those on the       |
+   |                         | atoms for the conformations that make no progress only.        |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |
    |                         | parameters did not change, see the chapter on performance.     |
    +-------------------------+----------------------------------------------------------------+

@@ -397,6 +397,11 @@ public:
     //! \return whether keepShells kept shells that restoreShells can put back
     bool haveKeptShells() const;
 
+    /*! \brief Whether relax can start from the forces on the shells alone, see gpu::RelaxSettings::shellStart
+     * \return whether the forces on the shells follow from their interactions with shells
+     */
+    bool shellStart() const;
+
     /*! \brief Relax the shells
      * \param[in]  what         -2 for both monomers, 2 for the dimers, -1 for all together
      * \param[in]  relaxMonomer For dimers, whether to relax the shells of each monomer
