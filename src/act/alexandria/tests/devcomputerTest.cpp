@@ -869,6 +869,35 @@ TEST_F(ForceEnergyDevComputerTest, CalcDevDimerBoltzPol)
     testCalcDev(mpFile, "ACS-pol", boltzmann);
 }
 
+// Test: With the floating point operations counted, see Timings::setCountFlops,
+// relaxing the shells of polarizable dimers on the GPU counts those of the
+// interactions with shells. The non-bonded pairs are stored compactly, see
+// NonBondedPairs, and have no entries in the topology: taking them from
+// there stopped a program built with ACT_COUNT_FLOPS.
+TEST_F(ForceEnergyDevComputerTest, RelaxationCountsFlopsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    // Count the operations in this test, whatever ACT_COUNT_FLOPS is
+    struct CountFlops
+    {
+        bool before = Timings::instance().countFlops();
+        CountFlops() { Timings::instance().setCountFlops(true); }
+        ~CountFlops() { Timings::instance().setCountFlops(before); }
+    } countFlops;
+    auto        &timings = Timings::instance();
+    const size_t relax   = timings.index("GPU shell relaxation");
+    const double flops   = timings.flops()[relax];
+    const double calls   = timings.calls()[relax];
+    DevOptions   opts;
+    opts.weights.insert({ eRMS::Interaction, 1.0 });
+    (void) computeDev(fileManager().getInputFilePath("molprop/mpdimer.xml"), "ACS-pol", opts, nullptr);
+    EXPECT_LT(calls, timings.calls()[relax]);
+    EXPECT_LT(flops, timings.flops()[relax]);
+}
+
 // Test: CalcDeviation for polarizable dimer without Boltzmann weighting
 TEST_F(ForceEnergyDevComputerTest, CalcDevDimerNoBoltzPol)
 {
