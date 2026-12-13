@@ -1770,6 +1770,63 @@ TEST_F(TrainFFMpiTest, ReplicasSideBySideGpu)
     compareGpuTrainings(&fileManager(), "side-by-side", options, options, "ACT_NO_GPU_PACK");
 }
 
+// Test: In the steps of the Monte Carlo chains on the GPU, the parameters of
+// Coulomb are made for the molecules whose charges changed only, while each
+// individual of a group changes its own parameter. The result is that of
+// making all of them in each step (ACT_NO_GPU_UPDATE_SKIP).
+TEST_F(TrainFFMpiTest, ChangedChargesOnlyGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "changed-charges", options, options, "ACT_NO_GPU_UPDATE_SKIP");
+}
+
+// Test: As ChangedChargesOnlyGpu for charges that the GPU generates, those
+// of the molecules whose parameters changed since their last generation
+// only: a polarizable water model of which the charges depend on the
+// structure, with parameters of the charge generation and others.
+TEST_F(TrainFFMpiTest, ChangedGeneratedChargesOnlyGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto selFile = fileManager().getTemporaryFilePath("water-dimer.dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "water#water|Train\n";
+    }
+    trainfftest::barrier();
+    auto options = polarizableOptions(12, 6, "chi eta alpha sigma epsilon");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "changed-generated", options, options, "ACT_NO_GPU_UPDATE_SKIP",
+                        "water_hyperpol2.xml", selFile);
+}
+
+// Test: The force kernels on the GPU take the partner, the potential and the
+// parameters of each interaction of a particle from its record. A training
+// gives the result of taking them from the lists (ACT_NO_GPU_RECORDS).
+TEST_F(TrainFFMpiTest, InteractionRecordsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "records", options, options, "ACT_NO_GPU_RECORDS");
+}
+
 // Test: With the forces on the atoms as a target, the GPU trains alcohol
 // monomers on their potential energies and forces: it computes the
 // deviations of the forces, and molecules whose parameters did not change

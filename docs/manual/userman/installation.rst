@@ -572,8 +572,17 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | of a molecule are computed by itself on the GPU, instead of    |
    |                         | side by side with those of the other replicas.                 |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_RECORDS      | The forces on the GPU take the partner, the potential and the  |
+   |                         | parameters of each interaction of a particle from the lists    |
+   |                         | of the interactions, instead of from a record of each.         |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |
    |                         | parameters did not change, see the chapter on performance.     |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_UPDATE_SKIP  | In each step of a Monte Carlo chain on the GPU, the charges    |
+   |                         | of all molecules are generated and all parameters of Coulomb   |
+   |                         | are made, instead of those of the molecules whose parameters   |
+   |                         | or charges changed.                                            |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_HOST_SKIP        | As ACT_NO_GPU_SKIP, for the molecules that the processor       |
    |                         | computes.                                                      |

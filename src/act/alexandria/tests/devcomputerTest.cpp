@@ -3873,6 +3873,32 @@ TEST_F(PropertyDevComputerTest, ReplicasSideBySideGpu)
     EXPECT_EQ(partial[0], partial[1]);
 }
 
+// Test: The forces from the records of the interactions of each particle on
+// the GPU give exactly the energies of the forces from the lists of the
+// interactions, which the environment variable ACT_NO_GPU_RECORDS selects,
+// for the replicas of ManyConformationsOfReplicasGpu, of which all but the
+// first have their rows of parameters shifted.
+TEST_F(PropertyDevComputerTest, InteractionRecordsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    std::vector<std::vector<std::vector<double>>> separate[2], shifted[2], partial[2];
+    replicasOfManyConformations(&fileManager(), &separate[0], &shifted[0], &partial[0]);
+    setenv("ACT_NO_GPU_RECORDS", "1", 1);
+    replicasOfManyConformations(&fileManager(), &separate[1], &shifted[1], &partial[1]);
+    unsetenv("ACT_NO_GPU_RECORDS");
+    if (HasFatalFailure())
+    {
+        return;
+    }
+    ASSERT_FALSE(separate[0].empty());
+    EXPECT_EQ(separate[0], separate[1]);
+    EXPECT_EQ(shifted[0], shifted[1]);
+    EXPECT_EQ(partial[0], partial[1]);
+}
+
 // Test: The deviations of the energies computed from the energies as the GPU
 // gives them, without the conformation data, on the processor and on the
 // GPU, are those of calcDeviation, exactly, for all energy targets, loss
