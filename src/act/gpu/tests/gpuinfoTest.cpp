@@ -115,6 +115,20 @@ TEST(GpuPeakTest, Unknown)
     }
 }
 
+// Test: The work-groups are a warp of 32 on NVIDIA GPUs, whatever their lanes per compute unit,
+// and a wavefront of 64 on AMD GPUs and on GPUs that are not known
+TEST(GpuWarpWidthTest, Vendors)
+{
+    EXPECT_EQ(32u, gpu::warpWidth("NVIDIA Corporation", "NVIDIA RTX A4500"));
+    EXPECT_EQ(32u, gpu::warpWidth("NVIDIA", "NVIDIA GH200 480GB"));
+    EXPECT_EQ(32u, gpu::warpWidth("NVIDIA", "Tesla V100-SXM2-16GB"));
+    EXPECT_EQ(32u, gpu::warpWidth("", "NVIDIA A100-SXM4-80GB"));
+    EXPECT_EQ(64u, gpu::warpWidth("AMD", "AMD Instinct MI250X"));
+    EXPECT_EQ(64u, gpu::warpWidth("", "gfx90a:sramecc+:xnack-"));
+    EXPECT_EQ(64u, gpu::warpWidth("Intel(R) Corporation", "Intel(R) Data Center GPU Max 1550"));
+    EXPECT_EQ(64u, gpu::warpWidth("", ""));
+}
+
 // Test: A node without GPU device files gets that reason, and always how to look further
 TEST(NoGpuTest, NodeWithoutGpus)
 {

@@ -104,6 +104,16 @@ std::vector<DevicePeak> devicePeaks();
 DevicePeak estimatePeak(const std::string &vendor, const std::string &name,
                         unsigned units, double ghz);
 
+/*! \brief The work items of a GPU that execute an instruction together
+ * A warp of 32 on NVIDIA GPUs, a wavefront of 64 on AMD GPUs. A work-group
+ * is at least that large on the GPU: a group of 64 takes two warps on an
+ * NVIDIA GPU, also when half of it is padding.
+ * \param[in] vendor The vendor of the GPU
+ * \param[in] name   The name of the GPU
+ * \return the number of work items, 64 for other vendors
+ */
+unsigned warpWidth(const std::string &vendor, const std::string &name);
+
 //! What the message of OutOfMemory says about the node, see outOfMemoryFacts
 struct OutOfMemoryFacts
 {

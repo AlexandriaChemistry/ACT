@@ -112,6 +112,12 @@ DevicePeak estimatePeak(const std::string &vendor, const std::string &name,
     return peak;
 }
 
+unsigned warpWidth(const std::string &vendor, const std::string &name)
+{
+    const auto has = [](const std::string &s, const char *part) { return s.find(part) != std::string::npos; };
+    return (has(vendor, "NVIDIA") || has(name, "NVIDIA")) ? 32 : 64;
+}
+
 /*! \brief The first number in an environment variable
  * \param[in] name The variable
  * \return the number, 0 if the variable is not set or does not start with one,
