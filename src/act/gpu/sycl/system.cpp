@@ -259,6 +259,37 @@ struct DeviceBond
     uint32_t a[4];
 };
 
+//! A parameter of the key of a molecule of the charge generation, see System::acmKeys_
+struct AcmKeyItem
+{
+    //! The molecule of the charge generation
+    uint32_t molecule;
+    //! The parameter, in the parameters the molecule depends on, see ChainMolecule
+    uint32_t dep;
+};
+
+//! A particle of a fragment of the charge generation, see System::acmAtomItems_
+struct AcmAtomItem
+{
+    uint32_t molecule;
+    uint32_t fragment;
+    //! The particle in its fragment
+    uint32_t atom;
+};
+
+/*! \brief The particles of a molecule of the charge generation with the same symmetry, if more than one
+ * Their charges are made equal as apply_symmetrized_charges does, see
+ * generateAcmCharges.
+ */
+struct AcmSymClass
+{
+    uint32_t molecule;
+    //! The first of its particles, in order, in System::acmSymAtoms_, which are in the charges of all molecules
+    uint32_t first;
+    //! The number of its particles
+    uint32_t n;
+};
+
 /*! \brief The interactions of a system, which the blocks of the replicas share
  * The lists of each block have their own parameters: a row of their table,
  * or for Coulomb, which follows from the charges, their own for each pair.
@@ -764,6 +795,22 @@ public:
     int32_t                        *acmChainMol_ = nullptr;
     //! Whether to generate the charges of each molecule and of each fragment
     char                           *acmStale_ = nullptr, *acmStaleFragment_ = nullptr;
+    /*! \brief The work of the charge generation outside the SQE, one work item each, see generateAcmCharges
+     * Instead of a work item for each molecule, which goes over its
+     * particles and parameters one after the other: the parameters of
+     * the keys, each fragment, each particle of a fragment and each class
+     * of particles with the same symmetry. For developers,
+     * ACT_NO_GPU_CHARGE_SPLIT keeps a work item for each molecule.
+     */
+    bool                            acmSplit_            = true;
+    AcmKeyItem                     *acmKeyItems_         = nullptr;
+    uint64_t                        nacmKeyItem_         = 0;
+    uint32_t                       *acmFragmentMolecule_ = nullptr;
+    AcmAtomItem                    *acmAtomItems_        = nullptr;
+    uint64_t                        nacmAtomItem_        = 0;
+    AcmSymClass                    *acmSymClasses_       = nullptr;
+    uint32_t                       *acmSymAtoms_         = nullptr;
+    uint64_t                        nacmSymClass_        = 0;
     //! Whether the values changed through the chain only, whether the keys are those of the charges, and whether they were set up
     bool                            acmFromChain_ = false, acmKeysValid_ = false, acmKeysReady_ = false;
     //! The molecules and fragments of the charge generation and those of the chain, for the keys
@@ -1923,6 +1970,8 @@ static bool prepareAcmKeys(System *sys)
     sys->release(sys->acmKeys_);
     sys->release(sys->acmKeyStart_);
     sys->release(sys->acmChainMol_);
+    sys->release(sys->acmKeyItems_);
+    sys->nacmKeyItem_ = 0;
     if (sys->updateAll_ || sys->chainMolsHost_.empty() || sys->nchainParam_ == 0 ||
         sys->acmMoleculesHost_.empty())
     {
@@ -1967,6 +2016,22 @@ static bool prepareAcmKeys(System *sys)
     sys->acmChainMol_ = sys->allocate<int32_t>(chainMol.size());
     sys->upload(sys->acmKeyStart_, start.data(), start.size());
     sys->upload(sys->acmChainMol_, chainMol.data(), chainMol.size());
+    if (sys->acmSplit_)
+    {
+        // Each parameter of each key, see generateAcmCharges
+        std::vector<AcmKeyItem> items;
+        items.reserve(total);
+        for (size_t i = 0; i < chainMol.size(); i++)
+        {
+            for (uint32_t d = 0; chainMol[i] >= 0 && d < sys->chainMolsHost_[chainMol[i]].ndep; d++)
+            {
+                items.push_back({ static_cast<uint32_t>(i), d });
+            }
+        }
+        sys->nacmKeyItem_ = items.size();
+        sys->acmKeyItems_ = sys->allocate<AcmKeyItem>(items.size());
+        sys->upload(sys->acmKeyItems_, items.data(), items.size());
+    }
     sys->queue_->wait_and_throw();
     return true;
 }
@@ -2011,31 +2076,65 @@ void generateAcmCharges(System *sys)
         auto       cD    = sys->chainDeps_;
         auto       cP    = sys->chainParams_;
         size_t     np    = sys->nchainParam_;
-        queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+        if (sys->acmSplit_)
         {
-            const AcmMolecule &m     = kM[id[0]];
-            int32_t            cmi   = dCMi[id[0]];
-            char               stale = 1;
-            if (cmi >= 0)
+            // Stale if the keys are not valid or the molecule has none,
+            // then if a parameter of its key changed, then its fragments
+            queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
             {
-                const ChainMolecule &cm   = cM[cmi];
-                double              *key  = dKey + dKS[id[0]];
-                const double        *p    = cP + cm.replica*np;
-                bool                 same = valid;
-                for (uint32_t i = 0; i < cm.ndep; i++)
+                dStale[id[0]] = (!valid || dCMi[id[0]] < 0) ? 1 : 0;
+            });
+            if (sys->nacmKeyItem_ > 0)
+            {
+                auto dKI = sys->acmKeyItems_;
+                queue->parallel_for(sycl::range<1>(sys->nacmKeyItem_), [=](sycl::id<1> id)
                 {
-                    double pv = p[cD[cm.depOffset + i]];
-                    same      = same && key[i] == pv;
-                    key[i]    = pv;
-                }
-                stale = same ? 0 : 1;
+                    const AcmKeyItem    &it  = dKI[id[0]];
+                    const ChainMolecule &cm  = cM[dCMi[it.molecule]];
+                    double              *key = dKey + dKS[it.molecule] + it.dep;
+                    double               pv  = cP[cm.replica*np + cD[cm.depOffset + it.dep]];
+                    if (!(*key == pv))
+                    {
+                        // Each work item that writes, writes the same
+                        dStale[it.molecule] = 1;
+                    }
+                    *key = pv;
+                });
             }
-            dStale[id[0]] = stale;
-            for (uint32_t fi = 0; fi < m.nfragment; fi++)
+            auto dFM = sys->acmFragmentMolecule_;
+            queue->parallel_for(sycl::range<1>(sys->nacmFragment_), [=](sycl::id<1> id)
             {
-                dStaleF[m.firstFragment + fi] = stale;
-            }
-        });
+                dStaleF[id[0]] = dStale[dFM[id[0]]];
+            });
+        }
+        else
+        {
+            queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+            {
+                const AcmMolecule &m     = kM[id[0]];
+                int32_t            cmi   = dCMi[id[0]];
+                char               stale = 1;
+                if (cmi >= 0)
+                {
+                    const ChainMolecule &cm   = cM[cmi];
+                    double              *key  = dKey + dKS[id[0]];
+                    const double        *p    = cP + cm.replica*np;
+                    bool                 same = valid;
+                    for (uint32_t i = 0; i < cm.ndep; i++)
+                    {
+                        double pv = p[cD[cm.depOffset + i]];
+                        same      = same && key[i] == pv;
+                        key[i]    = pv;
+                    }
+                    stale = same ? 0 : 1;
+                }
+                dStale[id[0]] = stale;
+                for (uint32_t fi = 0; fi < m.nfragment; fi++)
+                {
+                    dStaleF[m.firstFragment + fi] = stale;
+                }
+            });
+        }
         sys->acmKeysValid_ = true;
     }
     else
@@ -2068,23 +2167,40 @@ void generateAcmCharges(System *sys)
     double   coul  = sys->acmCoulomb_;
     double   ev    = sys->acmElectronVolt_;
     // The charges as uploaded
-    queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+    auto dAI = sys->acmAtomItems_;
+    if (sys->acmSplit_)
     {
-        const AcmMolecule &m  = dM[id[0]];
-        if (!dStale[id[0]])
+        queue->parallel_for(sycl::range<1>(sys->nacmAtomItem_), [=](sycl::id<1> id)
         {
-            return;
-        }
-        for (uint32_t fi = 0; fi < m.nfragment; fi++)
-        {
-            const AcmFragment &f   = dF[m.firstFragment + fi];
-            uint64_t           off = dB[f.block].atomOffset;
-            for (uint32_t a = 0; a < f.natom; a++)
+            const AcmAtomItem &it = dAI[id[0]];
+            if (!dStale[it.molecule])
             {
-                dQm[m.firstAtom + f.atomStart + a] = dQ[4*(off + a)];
+                return;
             }
-        }
-    });
+            const AcmFragment &f = dF[it.fragment];
+            dQm[dM[it.molecule].firstAtom + f.atomStart + it.atom] = dQ[4*(dB[f.block].atomOffset + it.atom)];
+        });
+    }
+    else
+    {
+        queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+        {
+            const AcmMolecule &m  = dM[id[0]];
+            if (!dStale[id[0]])
+            {
+                return;
+            }
+            for (uint32_t fi = 0; fi < m.nfragment; fi++)
+            {
+                const AcmFragment &f   = dF[m.firstFragment + fi];
+                uint64_t           off = dB[f.block].atomOffset;
+                for (uint32_t a = 0; a < f.natom; a++)
+                {
+                    dQm[m.firstAtom + f.atomStart + a] = dQ[4*(off + a)];
+                }
+            }
+        });
+    }
     queue->parallel_for(sycl::nd_range<1>(sys->nacmFragment_*acmGroupSize, acmGroupSize),
                         [=](sycl::nd_item<1> it)
     {
@@ -2343,79 +2459,144 @@ void generateAcmCharges(System *sys)
             dQm[f.moleculeAtom + f.atomStart + dA[f.firstAcm + i]] = q + qshift - qa;
         }
     });
-    queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+    if (sys->acmSplit_)
     {
-        const AcmMolecule &m  = dM[id[0]];
-        double            *qm = dQm + m.firstAtom;
-        if (!dStale[id[0]])
+        // As apply_symmetrized_charges: the average of each class, summed
+        // in the order of its particles
+        auto dSC = sys->acmSymClasses_;
+        auto dSA = sys->acmSymAtoms_;
+        if (sys->nacmSymClass_ > 0)
         {
-            return;
-        }
-        // As apply_symmetrized_charges
-        const int32_t *sym  = dS + m.firstAtom;
-        char          *done = dDn + m.firstAtom;
-        for (uint32_t i = 0; i < m.natom; i++)
-        {
-            done[i] = 0;
-        }
-        for (uint32_t i = 0; i < m.natom; i++)
-        {
-            if (done[i])
+            queue->parallel_for(sycl::range<1>(sys->nacmSymClass_), [=](sycl::id<1> id)
             {
-                continue;
-            }
-            double qsum = qm[i];
-            int    nrq  = 1;
-            for (uint32_t j = i+1; j < m.natom; j++)
-            {
-                if (sym[j] == sym[i])
+                const AcmSymClass &c = dSC[id[0]];
+                if (!dStale[c.molecule])
                 {
-                    qsum += qm[j];
-                    nrq++;
+                    return;
                 }
-            }
-            if (nrq > 1)
-            {
+                const uint32_t *atoms = dSA + c.first;
+                double          qsum  = dQm[atoms[0]];
+                for (uint32_t k = 1; k < c.n; k++)
+                {
+                    qsum += dQm[atoms[k]];
+                }
+                int    nrq   = c.n;
                 double qaver = qsum/nrq;
-                for (uint32_t j = 0; j < m.natom; j++)
+                for (uint32_t k = 0; k < c.n; k++)
                 {
-                    if (sym[j] == sym[i])
-                    {
-                        qm[j]   = qaver;
-                        done[j] = 1;
-                    }
+                    dQm[atoms[k]] = qaver;
                 }
-            }
-            done[i] = 1;
+            });
         }
-        for (uint32_t fi = 0; fi < m.nfragment; fi++)
+        // The charges to the blocks whose charges are not those from
+        // before, see System::chargesChanged_
+        queue->parallel_for(sycl::range<1>(sys->nacmAtomItem_), [=](sycl::id<1> id)
         {
-            const AcmFragment &f   = dF[m.firstFragment + fi];
-            // The blocks whose charges are not those from before, see System::chargesChanged_
-            const auto store = [dQ, dB, dCh](uint32_t block, uint32_t atom, double q)
+            const AcmAtomItem &it = dAI[id[0]];
+            if (!dStale[it.molecule])
+            {
+                return;
+            }
+            const AcmMolecule &m     = dM[it.molecule];
+            const AcmFragment &f     = dF[it.fragment];
+            double             q     = dQm[m.firstAtom + f.atomStart + it.atom];
+            const auto         store = [dQ, dB, dCh](uint32_t block, uint32_t atom, double q)
             {
                 double &old = dQ[4*(dB[block].atomOffset + atom)];
                 if (old != q)
                 {
+                    // Each work item that writes, writes the same
                     dCh[block] = 1;
                 }
                 old = q;
             };
-            for (uint32_t a = 0; a < f.natom; a++)
+            store(f.block, it.atom, q);
+            if (m.dimerBlock != noBlock)
             {
-                double q = qm[f.atomStart + a];
-                store(f.block, a, q);
-                if (m.dimerBlock != noBlock)
+                store(m.dimerBlock, f.atomStart + it.atom, q);
+            }
+            if (m.multipoleBlock != noBlock)
+            {
+                store(m.multipoleBlock, f.atomStart + it.atom, q);
+            }
+        });
+    }
+    else
+    {
+        queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+        {
+            const AcmMolecule &m  = dM[id[0]];
+            double            *qm = dQm + m.firstAtom;
+            if (!dStale[id[0]])
+            {
+                return;
+            }
+            // As apply_symmetrized_charges
+            const int32_t *sym  = dS + m.firstAtom;
+            char          *done = dDn + m.firstAtom;
+            for (uint32_t i = 0; i < m.natom; i++)
+            {
+                done[i] = 0;
+            }
+            for (uint32_t i = 0; i < m.natom; i++)
+            {
+                if (done[i])
                 {
-                    store(m.dimerBlock, f.atomStart + a, q);
+                    continue;
                 }
-                if (m.multipoleBlock != noBlock)
+                double qsum = qm[i];
+                int    nrq  = 1;
+                for (uint32_t j = i+1; j < m.natom; j++)
                 {
-                    store(m.multipoleBlock, f.atomStart + a, q);
+                    if (sym[j] == sym[i])
+                    {
+                        qsum += qm[j];
+                        nrq++;
+                    }
+                }
+                if (nrq > 1)
+                {
+                    double qaver = qsum/nrq;
+                    for (uint32_t j = 0; j < m.natom; j++)
+                    {
+                        if (sym[j] == sym[i])
+                        {
+                            qm[j]   = qaver;
+                            done[j] = 1;
+                        }
+                    }
+                }
+                done[i] = 1;
+            }
+            for (uint32_t fi = 0; fi < m.nfragment; fi++)
+            {
+                const AcmFragment &f   = dF[m.firstFragment + fi];
+                // The blocks whose charges are not those from before, see System::chargesChanged_
+                const auto store = [dQ, dB, dCh](uint32_t block, uint32_t atom, double q)
+                {
+                    double &old = dQ[4*(dB[block].atomOffset + atom)];
+                    if (old != q)
+                    {
+                        dCh[block] = 1;
+                    }
+                    old = q;
+                };
+                for (uint32_t a = 0; a < f.natom; a++)
+                {
+                    double q = qm[f.atomStart + a];
+                    store(f.block, a, q);
+                    if (m.dimerBlock != noBlock)
+                    {
+                        store(m.dimerBlock, f.atomStart + a, q);
+                    }
+                    if (m.multipoleBlock != noBlock)
+                    {
+                        store(m.multipoleBlock, f.atomStart + a, q);
+                    }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 void createAcm(System *sys, const AcmSystem &acm)
@@ -2480,6 +2661,65 @@ void createAcm(System *sys, const AcmSystem &acm)
     sys->upload(sys->acmBonds_, acm.bonds, 2*acm.nbond);
     sys->upload(sys->acmSymmetry_, acm.symmetry, natom);
     sys->upload(sys->acmWorkStart_, workStart.data(), workStart.size());
+    // The work items outside the SQE, see System::acmSplit_
+    sys->release(sys->acmFragmentMolecule_);
+    sys->release(sys->acmAtomItems_);
+    sys->release(sys->acmSymClasses_);
+    sys->release(sys->acmSymAtoms_);
+    sys->acmSplit_ = std::getenv("ACT_NO_GPU_CHARGE_SPLIT") == nullptr;
+    if (sys->acmSplit_)
+    {
+        std::vector<uint32_t>    fragmentMolecule(acm.nfragment, 0);
+        std::vector<AcmAtomItem> atomItems;
+        std::vector<AcmSymClass> symClasses;
+        std::vector<uint32_t>    symAtoms;
+        for (uint32_t m = 0; m < acm.nmolecule; m++)
+        {
+            const auto &mol = acm.molecules[m];
+            for (uint32_t fi = 0; fi < mol.nfragment; fi++)
+            {
+                uint32_t f = mol.firstFragment + fi;
+                fragmentMolecule[f] = m;
+                for (uint32_t a = 0; a < acm.fragments[f].natom; a++)
+                {
+                    atomItems.push_back({ m, f, a });
+                }
+            }
+            // The classes in the order of their first particle, each with
+            // its particles in order, as apply_symmetrized_charges sums them
+            std::map<int32_t, std::vector<uint32_t>> classes;
+            std::vector<int32_t>                     order;
+            for (uint32_t i = 0; i < mol.natom; i++)
+            {
+                int32_t s = acm.symmetry[mol.firstAtom + i];
+                if (classes.find(s) == classes.end())
+                {
+                    order.push_back(s);
+                }
+                classes[s].push_back(mol.firstAtom + i);
+            }
+            for (int32_t s : order)
+            {
+                const auto &members = classes[s];
+                if (members.size() > 1)
+                {
+                    symClasses.push_back({ m, static_cast<uint32_t>(symAtoms.size()),
+                                           static_cast<uint32_t>(members.size()) });
+                    symAtoms.insert(symAtoms.end(), members.begin(), members.end());
+                }
+            }
+        }
+        sys->nacmAtomItem_        = atomItems.size();
+        sys->nacmSymClass_        = symClasses.size();
+        sys->acmFragmentMolecule_ = sys->allocate<uint32_t>(fragmentMolecule.size());
+        sys->acmAtomItems_        = sys->allocate<AcmAtomItem>(atomItems.size());
+        sys->acmSymClasses_       = sys->allocate<AcmSymClass>(symClasses.size());
+        sys->acmSymAtoms_         = sys->allocate<uint32_t>(symAtoms.size());
+        sys->upload(sys->acmFragmentMolecule_, fragmentMolecule.data(), fragmentMolecule.size());
+        sys->upload(sys->acmAtomItems_, atomItems.data(), atomItems.size());
+        sys->upload(sys->acmSymClasses_, symClasses.data(), symClasses.size());
+        sys->upload(sys->acmSymAtoms_, symAtoms.data(), symAtoms.size());
+    }
     sys->queue_->wait_and_throw();
 }
 

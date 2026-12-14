@@ -559,6 +559,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_CHAIN        | Does not run the Monte Carlo chain on the GPU: the steps are   |
    |                         | evaluations.                                                   |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_CHARGE_SPLIT | The charge generation on the GPU has one work item for each    |
+   |                         | molecule outside the solution of the equations, instead of one |
+   |                         | for each parameter, particle and class of symmetric particles. |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_COMPACT      | The energies, the forces and the parameters of Coulomb on the  |
    |                         | GPU are computed by work items over all molecules, of which    |
    |                         | those not in use stop, instead of over those in use only.      |

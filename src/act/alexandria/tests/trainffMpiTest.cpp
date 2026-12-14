@@ -1811,6 +1811,35 @@ TEST_F(TrainFFMpiTest, ChangedGeneratedChargesOnlyGpu)
                         "water_hyperpol2.xml", selFile);
 }
 
+// Test: The charge generation on the GPU has a work item for each parameter
+// of the keys, each particle and each class of particles with the same
+// symmetry, the hydrogens of water. A training gives the result of a work
+// item for each molecule (ACT_NO_GPU_CHARGE_SPLIT), with the charges of the
+// molecules whose parameters changed generated only, and with all of them.
+TEST_F(TrainFFMpiTest, ChargeSplitGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto selFile = fileManager().getTemporaryFilePath("water-dimer.dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "water#water|Train\n";
+    }
+    trainfftest::barrier();
+    auto options = polarizableOptions(12, 6, "chi eta alpha sigma epsilon");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "charge-split", options, options, "ACT_NO_GPU_CHARGE_SPLIT",
+                        "water_hyperpol2.xml", selFile);
+    setenv("ACT_NO_GPU_UPDATE_SKIP", "1", 1);
+    compareGpuTrainings(&fileManager(), "charge-split-all", options, options, "ACT_NO_GPU_CHARGE_SPLIT",
+                        "water_hyperpol2.xml", selFile);
+    unsetenv("ACT_NO_GPU_UPDATE_SKIP");
+}
+
 // Test: The force kernels on the GPU take the partner, the potential and the
 // parameters of each interaction of a particle from its record. A training
 // gives the result of taking them from the lists (ACT_NO_GPU_RECORDS).
