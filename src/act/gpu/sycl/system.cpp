@@ -469,16 +469,20 @@ inline bool entryForce(uint64_t code, const int64_t *x, uint64_t st, const Entry
  * with the coordinates of that particle given
  *
  * For pairs only the coordinates of the other particle are loaded. The
- * difference is exact before it is rounded once, so the result is that
- * of entryForce.
+ * difference is exact before it is rounded once, so the value is that of
+ * entryForce. The force kernels use this one, not entryForce, for the same
+ * operations as recordForce: entryForce gave different energies than the
+ * records on an MI250X, as a compiler that fuses the multiplication of a
+ * force with the sum over the interactions in one of the two forms only
+ * would, see AtomRecord.
+ * \return whether the interaction has shells
  */
-inline void entryForceOn(uint64_t code, const int64_t own[3], const int64_t *x, uint64_t st,
+inline bool entryForceOn(uint64_t code, const int64_t own[3], const int64_t *x, uint64_t st,
                          const EntryData &d, uint32_t listShift, float *fa)
 {
     if (code & bondedFlag)
     {
-        (void) entryForce(code, x, st, d, listShift, fa);
-        return;
+        return entryForce(code, x, st, d, listShift, fa);
     }
     uint64_t          idx     = code >> indexShift;
     uint32_t          role    = code & roleMask;
@@ -499,6 +503,7 @@ inline void entryForceOn(uint64_t code, const int64_t own[3], const int64_t *x, 
         // For role 1, entryForce gives -(fscal*(-d)), which is the same
         fa[m] = rsq > 0 ? fscal*dx[m] : 0.0f;
     }
+    return l.shells != 0;
 }
 
 /*! \brief The force of an interaction of a particle on that particle, from its record
@@ -3063,7 +3068,7 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
             {
                 float fa[3];
                 bool  shells = dAR ? recordForce(dAR[k], own, x, st, dEnt, b, fa)
-                                   : entryForce(dAE[k], x, st, dEnt, b.listShift, fa);
+                                   : entryForceOn(dAE[k], own, x, st, dEnt, b.listShift, fa);
                 for (int m = 0; m < 3; m++)
                 {
                     fall[m] += fa[m];
@@ -3408,7 +3413,7 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                     }
                     else
                     {
-                        entryForceOn(dSE[e], own, x, st, dEnt, b.listShift, fe);
+                        (void) entryForceOn(dSE[e], own, x, st, dEnt, b.listShift, fe);
                     }
                     for (int m = 0; m < 3; m++)
                     {
