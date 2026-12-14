@@ -1884,6 +1884,22 @@ TEST_F(TrainFFMpiTest, ParticleOrderGpu)
     compareGpuTrainings(&fileManager(), "order", options, options, "ACT_NO_GPU_ORDER");
 }
 
+// Test: The energy and force kernels on the GPU run over the work of the
+// lists and blocks in use only, which in the chain are often few. A
+// training gives the result of running them over all (ACT_NO_GPU_COMPACT).
+TEST_F(TrainFFMpiTest, CompactWorkGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "compact", options, options, "ACT_NO_GPU_COMPACT");
+}
+
 // Test: In the steps of the Monte Carlo chains on the GPU the relaxation
 // starts from the forces on the shells, which it computes itself, without
 // the forces on all particles. The result is that of computing those first

@@ -980,7 +980,191 @@ public:
     char                           *chainAccepted_   = nullptr, *chainNewBest_ = nullptr;
     double                         *chainStepChi2_   = nullptr, *chainTrial_ = nullptr;
     double                         *chainBest_       = nullptr;
+    /*! \brief The lists and the blocks in use, one after the other, see compactRanges
+     * The energy kernel and the force kernel of computeBlocksLow run over
+     * the work items of these only, instead of over those of all lists or
+     * blocks, of which in the chain most are often not computed. For
+     * developers, ACT_NO_GPU_COMPACT runs them over all, see createSystem.
+     */
+    bool                            compact_          = true;
+    uint32_t                       *activeList_       = nullptr, *activeListHint_ = nullptr;
+    uint32_t                       *activeListCount_  = nullptr, *activeBlockCount_ = nullptr;
+    //! As activeList_, the lists of Coulomb whose parameters updateParameters makes
+    uint32_t                       *paramList_        = nullptr, *paramListHint_ = nullptr, *paramListCount_ = nullptr;
+    uint64_t                       *paramListStart_   = nullptr;
+    uint64_t                       *activeListStart_  = nullptr;
+    uint32_t                       *activeBlock_      = nullptr, *activeBlockHint_ = nullptr;
+    uint64_t                       *activeBlockStart_ = nullptr;
+    //! For developers: the calls and the work items in use of the energy and the force kernel, see destroySystem
+    uint64_t                       *compactStats_     = nullptr;
 };
+
+//! The work items of the one work-group of compactRanges
+constexpr uint32_t compactGroupSize = 1024;
+
+//! The ranges that one work item of compactRanges counts and lists
+constexpr uint32_t compactChunk = 16;
+
+/*! \brief The size of the work space of compactRanges for n ranges, in uint32_t
+ * The count of each range, then the number of ranges in use of each chunk
+ * of compactChunk ranges, then, at an even place such that they are
+ * aligned, the work items of each chunk.
+ */
+static size_t compactSpaceSize(size_t n)
+{
+    size_t m = (n + compactChunk - 1)/compactChunk;
+    return std::max<size_t>((n + m + 1)/2*2 + 2*m, 1);
+}
+
+/*! \brief List the ranges of work items in use, one after the other, on the device
+ * Nothing goes to the host. Each work item of the first kernel counts the
+ * work items of the compactChunk ranges of its chunk, one work-group
+ * sums those of all chunks in local memory, and each work item of the
+ * last kernel then lists the ranges in use of its chunk. Only the
+ * work-group uses local memory, of which there is one. A kernel then finds
+ * the range of its work item k with the hint of k/wavefrontSize and
+ * start, and stops at once if k is not below start[n].
+ * \tparam Count     Callable on the device: the work items of a range, 0 if it is not in use
+ * \param[in]  queue The queue
+ * \param[in]  n     The number of ranges
+ * \param[in]  count The work items of each range, less than 2^32
+ * \param[out] space Work space of compactSpaceSize(n)
+ * \param[out] used  The ranges in use, in order
+ * \param[out] start Where the work items of each range in used start, and
+ *                   after the last as well as in start[n] the number of all
+ * \param[out] hint  For each wavefrontSize work items the range in used of the first
+ * \param[in,out] stats If not nullptr, one more call and the work items in use are added
+ */
+template <typename Count>
+static void compactRanges(sycl::queue *queue, uint32_t n, Count count, uint32_t *space, uint32_t *used,
+                          uint64_t *start, uint32_t *hint, uint64_t *stats)
+{
+    if (n == 0)
+    {
+        return;
+    }
+    const uint32_t S           = compactChunk;
+    const uint32_t m           = (n + S - 1)/S;
+    uint32_t      *counts      = space;
+    uint32_t      *chunkRanges = space + n;
+    auto          *chunkWork   = reinterpret_cast<uint64_t *>(space + (n + m + 1)/2*2);
+    // The counts of the ranges and the sums of each chunk
+    queue->parallel_for(sycl::range<1>(m), [=](sycl::id<1> id)
+    {
+        uint32_t t  = id[0];
+        uint32_t hi = sycl::min(t*S + S, n);
+        uint64_t w  = 0;
+        uint32_t r  = 0;
+        for (uint32_t i = t*S; i < hi; i++)
+        {
+            uint64_t c = count(i);
+            counts[i]  = static_cast<uint32_t>(c);
+            w         += c;
+            r         += c > 0 ? 1 : 0;
+        }
+        chunkWork[t]   = w;
+        chunkRanges[t] = r;
+    });
+    // Where each chunk starts
+    queue->submit([&](sycl::handler &h)
+    {
+        sycl::local_accessor<uint64_t, 1> work(sycl::range<1>(compactGroupSize), h);
+        sycl::local_accessor<uint32_t, 1> ranges(sycl::range<1>(compactGroupSize), h);
+        h.parallel_for(sycl::nd_range<1>(compactGroupSize, compactGroupSize), [=](sycl::nd_item<1> it)
+        {
+            const uint32_t G   = compactGroupSize;
+            uint32_t       lid = it.get_local_id(0);
+            uint32_t       per = (m + G - 1)/G;
+            uint32_t       lo  = sycl::min(lid*per, m);
+            uint32_t       hi  = sycl::min(lo + per, m);
+            uint64_t       myWork   = 0;
+            uint32_t       myRanges = 0;
+            for (uint32_t t = lo; t < hi; t++)
+            {
+                myWork   += chunkWork[t];
+                myRanges += chunkRanges[t];
+            }
+            work[lid]   = myWork;
+            ranges[lid] = myRanges;
+            sycl::group_barrier(it.get_group());
+            // The sums up to and including each work item, in log2(G)
+            // steps: integers, so the order of the additions does not matter
+            for (uint32_t off = 1; off < G; off *= 2)
+            {
+                uint64_t aw = lid >= off ? work[lid - off] : 0;
+                uint32_t ar = lid >= off ? ranges[lid - off] : 0;
+                sycl::group_barrier(it.get_group());
+                work[lid]   += aw;
+                ranges[lid] += ar;
+                sycl::group_barrier(it.get_group());
+            }
+            if (lid == G - 1)
+            {
+                uint64_t w = work[lid];
+                start[ranges[lid]] = w;
+                start[n]           = w;
+                if (stats)
+                {
+                    stats[0] += 1;
+                    stats[1] += w;
+                }
+            }
+            uint64_t w = work[lid] - myWork;
+            uint32_t k = ranges[lid] - myRanges;
+            for (uint32_t t = lo; t < hi; t++)
+            {
+                uint64_t tw = chunkWork[t];
+                uint32_t tr = chunkRanges[t];
+                chunkWork[t]   = w;
+                chunkRanges[t] = k;
+                w += tw;
+                k += tr;
+            }
+        });
+    });
+    // The ranges in use of each chunk
+    queue->parallel_for(sycl::range<1>(m), [=](sycl::id<1> id)
+    {
+        uint32_t t  = id[0];
+        uint32_t hi = sycl::min(t*S + S, n);
+        uint64_t w  = chunkWork[t];
+        uint32_t k  = chunkRanges[t];
+        for (uint32_t i = t*S; i < hi; i++)
+        {
+            uint64_t c = counts[i];
+            if (c == 0)
+            {
+                continue;
+            }
+            used[k]  = i;
+            start[k] = w;
+            // The wavefronts whose first work item is in this range
+            for (uint64_t g = (w + wavefrontSize - 1)/wavefrontSize; g*wavefrontSize < w + c; g++)
+            {
+                hint[g] = k;
+            }
+            w += c;
+            k++;
+        }
+    });
+}
+
+/*! \brief The range in use of a work item, see compactRanges
+ * \param[in]     start As compactRanges made it
+ * \param[in]     hint  As compactRanges made it
+ * \param[in,out] w     The work item, on return its number within the range
+ * \return The index of the range in used
+ */
+inline uint32_t compactRange(const uint64_t *start, const uint32_t *hint, uint64_t *w)
+{
+    uint32_t k = hint[*w/wavefrontSize];
+    while (start[k + 1] <= *w)
+    {
+        k++;
+    }
+    *w -= start[k];
+    return k;
+}
 
 /*! \brief The range of the first of each wavefrontSize work items, for findRangeFrom
  * \param[in] sys   The system, which owns the device memory
@@ -1490,6 +1674,27 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->hintMovingPart_ = makeRangeHints(sys, sys->blocksHost_, sys->nmovingPart_, &DeviceSystemBlock::movingShellPartOffset);
     sys->hintShellRow_   = makeRangeHints(sys, shellGroups, sys->nshellRowWork_, &DeviceShellGroup::workOffset);
     sys->hintParam_      = makeRangeHints(sys, sys->listsHost_, sys->nparam_, &DeviceList::paramOffset);
+    sys->compact_        = std::getenv("ACT_NO_GPU_COMPACT") == nullptr;
+    if (sys->compact_)
+    {
+        sys->activeList_       = sys->allocate<uint32_t>(std::max<size_t>(sys->nlist_, 1));
+        sys->activeListCount_  = sys->allocate<uint32_t>(compactSpaceSize(sys->nlist_));
+        sys->activeBlockCount_ = sys->allocate<uint32_t>(compactSpaceSize(nblock));
+        sys->paramList_        = sys->allocate<uint32_t>(std::max<size_t>(sys->nlist_, 1));
+        sys->paramListCount_   = sys->allocate<uint32_t>(compactSpaceSize(sys->nlist_));
+        sys->paramListStart_   = sys->allocate<uint64_t>(sys->nlist_ + 1);
+        sys->paramListHint_    = sys->allocate<uint32_t>(sys->nparam_/wavefrontSize + 1);
+        sys->activeListStart_  = sys->allocate<uint64_t>(sys->nlist_ + 1);
+        sys->activeListHint_   = sys->allocate<uint32_t>(sys->nwork_/wavefrontSize + 1);
+        sys->activeBlock_      = sys->allocate<uint32_t>(std::max<size_t>(nblock, 1));
+        sys->activeBlockStart_ = sys->allocate<uint64_t>(nblock + 1);
+        sys->activeBlockHint_  = sys->allocate<uint32_t>(sys->natomWork_/wavefrontSize + 1);
+    }
+    if (std::getenv("ACT_GPU_SYSTEM_INFO"))
+    {
+        sys->compactStats_ = sys->allocate<uint64_t>(4);
+        queue->memset(sys->compactStats_, 0, 4*sizeof(uint64_t));
+    }
     // The parameters of Coulomb of all blocks are made in the first update
     sys->chargesChanged_ = sys->allocate<char>(std::max<size_t>(nblock, 1));
     queue->memset(sys->chargesChanged_, 1, std::max<size_t>(nblock, 1));
@@ -1543,6 +1748,16 @@ void destroySystem(System *system)
         // For developers, see RelaxSettings::shellStart
         fprintf(stderr, "GPU system: forces on the atoms of %lu slots whose relaxation stalled\n",
                 system->relaxAtomForceSlotsAll_);
+    }
+    if (system && system->compactStats_)
+    {
+        // For developers, see compactRanges
+        uint64_t s[4];
+        system->queue_->memcpy(s, system->compactStats_, sizeof(s)).wait();
+        fprintf(stderr, "GPU system: energy kernel %lu calls, %.0f of %lu work items in use per call; "
+                "force kernel %lu calls, %.0f of %lu\n",
+                s[0], s[0] ? 1.0*s[1]/s[0] : 0.0, system->nwork_,
+                s[2], s[2] ? 1.0*s[3]/s[2] : 0.0, system->natomWork_);
     }
     delete system;
 }
@@ -2650,12 +2865,42 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     auto     dR  = sys->chargeRows_;
     auto     dCh = sys->chargesChanged_;
     auto     dHP = sys->hintParam_;
+    // Only the lists of Coulomb of the blocks whose charges changed, see compactRanges
+    auto     dPL  = sys->paramList_;
+    auto     dPLS = sys->paramListStart_;
+    auto     dPLH = sys->paramListHint_;
+    if (sys->compact_)
+    {
+        compactRanges(queue, nl, [=](uint32_t i) -> uint64_t
+        {
+            const DeviceList &l = dL[i];
+            if (!l.ownParams || l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)) || !dCh[l.block])
+            {
+                return 0;
+            }
+            return l.n;
+        }, sys->paramListCount_, dPL, dPLS, dPLH, nullptr);
+    }
     queue->parallel_for(sycl::range<1>(nparam), [=](sycl::id<1> id)
     {
         uint64_t w = id[0];
-        // The last list whose parameters start at or before w is that with
-        // them, the lists without own parameters before it start there too
-        const DeviceList &l = dL[findRangeFrom(dL, nl, w, &DeviceList::paramOffset, dHP)];
+        uint32_t li;
+        if (dPL)
+        {
+            if (w >= dPLS[nl])
+            {
+                return;
+            }
+            li = dPL[compactRange(dPLS, dPLH, &w)];
+            w += dL[li].paramOffset;
+        }
+        else
+        {
+            // The last list whose parameters start at or before w is that with
+            // them, the lists without own parameters before it start there too
+            li = findRangeFrom(dL, nl, w, &DeviceList::paramOffset, dHP);
+        }
+        const DeviceList &l = dL[li];
         if (l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)) || !dCh[l.block])
         {
             return;
@@ -2926,17 +3171,47 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
         // The energy sums of each chunk of interactions in each slot
         if (nwork > 0)
         {
+            // The sums of the lists without shells are still there if
+            // nothing but shells moved, they are summed again below
+            auto     dAL  = sys->activeList_;
+            auto     dALS = sys->activeListStart_;
+            auto     dALH = sys->activeListHint_;
+            if (sys->compact_)
+            {
+                compactRanges(queue, nl, [=](uint32_t i) -> uint64_t
+                {
+                    const DeviceList &l = dL[i];
+                    if (!dU[l.block] || (shellsOnly && !l.shells))
+                    {
+                        return 0;
+                    }
+                    return (l.n + energyChunk - 1)/energyChunk*dB[l.block].nslot;
+                }, sys->activeListCount_, dAL, dALS, dALH, sys->compactStats_);
+            }
             queue->parallel_for(sycl::range<1>(nwork), [=](sycl::id<1> id)
             {
-                uint64_t                 w  = id[0];
-                const DeviceList        &l  = dL[findRangeFrom(dL, nl, w, &DeviceList::workOffset, dHLW)];
-                const DeviceSystemBlock &b  = dB[l.block];
-                // The sums of the lists without shells are still there if
-                // nothing but shells moved, they are summed again below
-                if (!dU[l.block] || (shellsOnly && !l.shells))
+                uint64_t w = id[0];
+                uint32_t li;
+                if (dAL)
                 {
-                    return;
+                    // Only the lists in use, see compactRanges
+                    if (w >= dALS[nl])
+                    {
+                        return;
+                    }
+                    li = dAL[compactRange(dALS, dALH, &w)];
+                    w += dL[li].workOffset;
                 }
+                else
+                {
+                    li = findRangeFrom(dL, nl, w, &DeviceList::workOffset, dHLW);
+                    if (!dU[dL[li].block] || (shellsOnly && !dL[li].shells))
+                    {
+                        return;
+                    }
+                }
+                const DeviceList        &l  = dL[li];
+                const DeviceSystemBlock &b  = dB[l.block];
                 uint64_t                 local = w - l.workOffset;
                 uint64_t                 first = local / b.nslot * energyChunk;
                 uint64_t                 last  = sycl::min<uint64_t>(first + energyChunk, l.n);
@@ -3057,10 +3332,34 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
     // in order, those of the interactions without shells also separately
     if (forces && sys->natomWork_ > 0)
     {
+        auto dAB  = sys->activeBlock_;
+        auto dABS = sys->activeBlockStart_;
+        auto dABH = sys->activeBlockHint_;
+        if (sys->compact_)
+        {
+            compactRanges(queue, nb, [=](uint32_t i) -> uint64_t
+            {
+                return dU[i] ? static_cast<uint64_t>(dB[i].natom)*dB[i].nslot : 0;
+            }, sys->activeBlockCount_, dAB, dABS, dABH, sys->compactStats_ ? sys->compactStats_ + 2 : nullptr);
+        }
         queue->parallel_for(sycl::range<1>(sys->natomWork_), [=](sycl::id<1> id)
         {
-            uint64_t                 w  = id[0];
-            uint32_t                 bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::atomWorkOffset, dHAW);
+            uint64_t w = id[0];
+            uint32_t bi;
+            if (dAB)
+            {
+                // Only the blocks in use, see compactRanges
+                if (w >= dABS[nb])
+                {
+                    return;
+                }
+                bi = dAB[compactRange(dABS, dABH, &w)];
+                w += dB[bi].atomWorkOffset;
+            }
+            else
+            {
+                bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::atomWorkOffset, dHAW);
+            }
             const DeviceSystemBlock &b  = dB[bi];
             uint64_t                 local = w - b.atomWorkOffset;
             uint64_t                 c  = local % b.nslot;

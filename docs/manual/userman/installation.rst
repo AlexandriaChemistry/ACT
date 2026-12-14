@@ -559,6 +559,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_CHAIN        | Does not run the Monte Carlo chain on the GPU: the steps are   |
    |                         | evaluations.                                                   |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_COMPACT      | The energies, the forces and the parameters of Coulomb on the  |
+   |                         | GPU are computed by work items over all molecules, of which    |
+   |                         | those not in use stop, instead of over those in use only.      |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_DEVIATIONS   | The deviations from the reference data are computed on the     |
    |                         | processor, see above.                                          |
    +-------------------------+----------------------------------------------------------------+
