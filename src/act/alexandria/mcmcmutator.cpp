@@ -314,6 +314,47 @@ void MCMCMutator::replayStep(MsgHandler              *msghandler,
     collectStep(genome, state, iter);
 }
 
+void MCMCMutator::verifyChain(MsgHandler                         *msghandler,
+                              const std::vector<double>          &start,
+                              const std::vector<gpu::ChainStep>  &steps,
+                              const gpu::ChainResults            &results)
+{
+    // The parameters of each step as the chain had them: those of the
+    // step before, with the parameter of this step at its trial value,
+    // kept if the chain accepted the step
+    const auto          imsTrain = iMolSelect::Train;
+    std::vector<double> current  = start;
+    size_t              ndiffer  = 0;
+    double              largest  = 0;
+    for (size_t s = 0; s < steps.size() && s < results.chi2.size(); s++)
+    {
+        std::vector<double> trial = current;
+        trial[steps[s].param]     = results.trial[s];
+        (void) fitComp_->distributeTasks(CalcDev::Parameters);
+        fitComp_->distributeParameters(msghandler, &trial, std::set<int>());
+        (void) fitComp_->distributeTasks(CalcDev::Compute);
+        double chi2 = fitComp_->calcDeviation(msghandler, CalcDev::Compute, imsTrain);
+        if (chi2 != results.chi2[s])
+        {
+            ndiffer += 1;
+            double rel = std::abs(chi2 - results.chi2[s])/std::max(1.0, std::abs(chi2));
+            largest    = std::max(largest, rel);
+            if (ndiffer <= 20)
+            {
+                fprintf(stderr, "GPU chain verify: step %zu parameter %u %s: chi2 of the chain %.17g, of an evaluation %.17g, relative difference %.3g\n",
+                        s, steps[s].param, results.accepted[s] ? "accepted" : "rejected",
+                        results.chi2[s], chi2, rel);
+            }
+        }
+        if (results.accepted[s])
+        {
+            current = trial;
+        }
+    }
+    fprintf(stderr, "GPU chain verify: %zu steps evaluated again, %zu differ, largest relative difference %.3g\n",
+            std::min(steps.size(), results.chi2.size()), ndiffer, largest);
+}
+
 void MCMCMutator::mutateOnGpu(MsgHandler  *msghandler,
                               ga::Genome  *genome,
                               ga::Genome  *bestGenome,
@@ -324,6 +365,7 @@ void MCMCMutator::mutateOnGpu(MsgHandler  *msghandler,
     auto       steps    = chainSteps(nParam);
     gpu::ChainResults results;
     bool haveBest = bestGenome->hasFitness(imsTrain);
+    const std::vector<double> start = genome->bases();
     fitComp_->runChain(msghandler, genome->bases(), steps, state->prevEval[imsTrain], haveBest,
                        haveBest ? bestGenome->fitness(imsTrain) : 0.0, &results);
     // The steps again on the processor, as the GPU did them, for the
@@ -339,6 +381,10 @@ void MCMCMutator::mutateOnGpu(MsgHandler  *msghandler,
     if (genome->bases() != results.params)
     {
         msghandler->fatal("The parameters of the steps on the processor differ from those on the GPU");
+    }
+    if (std::getenv("ACT_GPU_CHAIN_VERIFY"))
+    {
+        verifyChain(msghandler, start, steps, results);
     }
     // Writing a checkpoint above changed the force field
     sii_->updateForceField(msghandler, std::set<int>(), genome->bases());
