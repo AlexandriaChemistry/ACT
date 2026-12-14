@@ -82,6 +82,12 @@ act_add_gpu_unit_test(
 if (TARGET alexandria-mpi-test)
     target_link_libraries(alexandria-mpi-test actLib ${GMX_EXE_LINKER_FLAGS})
 endif()
+# The GPU tests compare trainings with and without each developer switch,
+# which takes about 115 s on a GH200 and more on an MI250X, more than the
+# timeout of unit tests, see gmx_register_gtest_test
+if (TEST AlexandriaMpiTestsGpu)
+    set_tests_properties(AlexandriaMpiTestsGpu PROPERTIES TIMEOUT 400)
+endif()
 
 # The help of a program on several ranks: only the master rank prints it, but
 # all ranks run the main function of the program, which for train_ff makes
