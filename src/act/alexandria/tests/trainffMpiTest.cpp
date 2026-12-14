@@ -1840,6 +1840,38 @@ TEST_F(TrainFFMpiTest, ChargeSplitGpu)
     unsetenv("ACT_NO_GPU_UPDATE_SKIP");
 }
 
+// Test: The elimination of the SQE on the GPU, with one reduction for the
+// pivot of each step, gives the same training with the reductions in local
+// memory (the default), all in global memory (ACT_NO_GPU_SQE_LOCAL) and all
+// in local memory (ACT_GPU_SQE_LOCAL_ALL), for the polarizable water model
+// and for the molecules of polarizableOptions.
+TEST_F(TrainFFMpiTest, SqeLocalMemoryGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto selFile = fileManager().getTemporaryFilePath("water-dimer.dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "water#water|Train\n";
+    }
+    trainfftest::barrier();
+    auto water = polarizableOptions(12, 6, "chi eta alpha sigma epsilon");
+    water.emplace_back("-noshell_keep", "");
+    water.emplace_back("-lockstep", "4");
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    for (const char *sw : { "ACT_NO_GPU_SQE_LOCAL", "ACT_GPU_SQE_LOCAL_ALL" })
+    {
+        compareGpuTrainings(&fileManager(), std::string("sqe-water-") + sw, water, water, sw,
+                            "water_hyperpol2.xml", selFile);
+        compareGpuTrainings(&fileManager(), std::string("sqe-") + sw, options, options, sw);
+    }
+}
+
 // Test: The force kernels on the GPU take the partner, the potential and the
 // parameters of each interaction of a particle from its record. A training
 // gives the result of taking them from the lists (ACT_NO_GPU_RECORDS).

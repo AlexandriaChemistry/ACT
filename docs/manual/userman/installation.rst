@@ -541,6 +541,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_GPU_SKIP_STATS      | Reports at the end how many molecules were computed and how    |
    |                         | many skipped, since their parameters did not change.           |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_SQE_LOCAL_ALL   | The elimination of the charge generation with SQE on the GPU   |
+   |                         | is done in local memory if the largest fragment fits, instead  |
+   |                         | of in global memory with the pivots found in local memory.     |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_SYSTEM_CHECK    | Compares the first three calculations of the energies on the   |
    |                         | processor with those of the GPU, outside -gpu_resident.        |
    +-------------------------+----------------------------------------------------------------+
@@ -607,6 +611,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |
    |                         | parameters did not change, see the chapter on performance.     |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_SQE_LOCAL    | The pivots of the elimination of the charge generation with    |
+   |                         | SQE on the GPU are found in global memory, instead of in local |
+   |                         | memory.                                                        |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_UPDATE_SKIP  | In each step of a Monte Carlo chain on the GPU, the charges    |
    |                         | of all molecules are generated and all parameters of Coulomb   |
