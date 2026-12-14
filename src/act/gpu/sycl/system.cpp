@@ -59,6 +59,16 @@
 #include <tuple>
 #include <vector>
 
+// No multiplication is fused with an addition in the kernels of the GPU,
+// also not in the potentials of the headers below. A compiler that fuses
+// them in some kernels and not in others gives different results for two
+// kernels that do the same operations, as on an MI250X the forces on the
+// shells at the start of the relaxation in the chain and those on all
+// particles did, see RelaxSettings::shellStart.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+
 #include "act/forcefield/setrecipe.h"
 #include "act/gpu/pairrows.h"
 #include "gpu.h"
