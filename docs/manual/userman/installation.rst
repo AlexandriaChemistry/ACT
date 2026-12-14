@@ -496,6 +496,11 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_GPU_CHAIN_NOPOLL    | In the chain, submits all iterations of the relaxation of the  |
    |                         | shells without asking the GPU whether they are done.           |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_CHAIN_VERIFY    | Computes each step of the Monte Carlo chains on the GPU again  |
+   |                         | as an evaluation after the chain, which is used for training   |
+   |                         | as without it, and reports the steps whose chi-squared differs |
+   |                         | from that of the chain.                                        |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_CHAIN_WHY       | Reports once for each reason why the chain does not run.       |
    +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_DEVIATION_CHECK | Computes the deviations from the reference data both on the    |

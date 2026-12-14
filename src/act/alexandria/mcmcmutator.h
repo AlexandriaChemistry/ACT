@@ -251,6 +251,24 @@ private:
                      ga::Genome  *bestGenome,
                      MutateState *state);
 
+    /*! \brief For developers: evaluate the steps of a chain on the GPU again, see ACT_GPU_CHAIN_VERIFY
+     * After mutateOnGpu, each step is computed again as an evaluation,
+     * with the parameters the chain had in that step, and its chi
+     * squared is compared with that of the chain, which have to be the
+     * same. Unlike ACT_GPU_CHAIN_CHECK, the chain is used for the
+     * training as without the check, so it runs with the state it
+     * carries from one step to the next. The steps that differ are
+     * written to the standard error.
+     * \param[in] msghandler For messages
+     * \param[in] start      The parameters before the first step
+     * \param[in] steps      The steps of the chain
+     * \param[in] results    The results of the chain
+     */
+    void verifyChain(MsgHandler                        *msghandler,
+                     const std::vector<double>         &start,
+                     const std::vector<gpu::ChainStep> &steps,
+                     const gpu::ChainResults           &results);
+
     /*! \brief The steps of the chain on the GPU with their random numbers
      * In the order of proposeStep and changeParam, which do not depend on
      * whether the steps are accepted.
