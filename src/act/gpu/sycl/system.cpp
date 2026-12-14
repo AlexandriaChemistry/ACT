@@ -268,6 +268,14 @@ struct AcmKeyItem
     uint32_t dep;
 };
 
+//! A value of the set of deviations kept of a molecule of the chain, see System::chainKeepItems_
+struct ChainKeepItem
+{
+    uint32_t molecule;
+    //! The value in the set
+    uint32_t entry;
+};
+
 //! A particle of a fragment of the charge generation, see System::acmAtomItems_
 struct AcmAtomItem
 {
@@ -992,6 +1000,13 @@ public:
     //! The first value of the first set kept of each molecule, and the size of a set
     uint64_t                       *chainEntry_     = nullptr;
     std::vector<uint64_t>           chainEntryHost_;
+    /*! \brief Each value of the sets kept of each molecule, for chainStepAfter
+     * A work item for each value instead of one for each molecule, which
+     * goes over its values one after the other. For developers,
+     * ACT_NO_GPU_KEEP_SPLIT keeps one for each molecule, see createChain.
+     */
+    ChainKeepItem                  *chainKeepItems_  = nullptr;
+    uint64_t                        nchainKeepItem_  = 0;
     std::vector<uint64_t>           chainSizeHost_;
     uint64_t                        chainCacheSize_ = 0;
     double                         *chainCache_     = nullptr;
@@ -5473,6 +5488,22 @@ void createChain(System *sys, const ChainSystem &c)
         total += 2*size;
     }
     sys->chainCacheSize_ = total;
+    sys->release(sys->chainKeepItems_);
+    sys->nchainKeepItem_ = 0;
+    if (std::getenv("ACT_NO_GPU_KEEP_SPLIT") == nullptr && c.nmol > 0)
+    {
+        std::vector<ChainKeepItem> items;
+        for (size_t m = 0; m < c.nmol; m++)
+        {
+            for (uint64_t i = 0; i < sys->chainSizeHost_[m]; i++)
+            {
+                items.push_back({ static_cast<uint32_t>(m), static_cast<uint32_t>(i) });
+            }
+        }
+        sys->nchainKeepItem_ = items.size();
+        sys->chainKeepItems_ = sys->allocate<ChainKeepItem>(items.size());
+        sys->upload(sys->chainKeepItems_, items.data(), items.size());
+    }
     sys->chainMols_      = sys->allocate<ChainMolecule>(c.nmol);
     sys->chainDeps_      = sys->allocate<uint32_t>(c.ndep);
     sys->chainBounds_    = sys->allocate<ChainBound>(c.nbound);
@@ -6021,6 +6052,89 @@ struct ChainView
         e0[k]      = boundNow[m];
         valid[2*m] = 1;
     }
+
+    /*! \brief Keep one value of the deviations of a molecule, as keep does for all
+     * The values of a molecule are independent, so a work item each gives
+     * what keep gives.
+     * \param[in] m     The molecule
+     * \param[in] i     The value in the set kept, below size(m)
+     * \param[in] param As keep
+     * \param[in] value As keep
+     */
+    void keepEntry(size_t m, uint64_t i, int64_t param, double value) const
+    {
+        const ChainMolecule &cm = mols[m];
+        uint64_t             sz = size(m);
+        double              *e0 = cache + entry[m];
+        double              *e1 = e0 + sz;
+        if (!active[m])
+        {
+            if (hit[m] == 1)
+            {
+                double t = e0[i];
+                e0[i]    = e1[i];
+                e1[i]    = t;
+                if (i == 0)
+                {
+                    char v          = valid[2*m];
+                    valid[2*m]      = valid[2*m + 1];
+                    valid[2*m + 1]  = v;
+                }
+            }
+            return;
+        }
+        e1[i] = e0[i];
+        if (i == 0)
+        {
+            valid[2*m + 1] = valid[2*m];
+            valid[2*m]     = 1;
+        }
+        // The value at i of the set that keep makes
+        uint64_t k = i;
+        if (k < cm.ndep)
+        {
+            uint32_t d = deps[cm.depOffset + k];
+            e0[i] = (static_cast<int64_t>(d) == param) ? value : params[cm.replica*nparam + d];
+            return;
+        }
+        k -= cm.ndep;
+        if (cm.dimer >= 0)
+        {
+            if (k < 2*ntarget)
+            {
+                e0[i] = dimerSums[2*static_cast<uint64_t>(cm.dimer)*ntarget + k];
+                return;
+            }
+            k -= 2*ntarget;
+        }
+        if (cm.monomer >= 0)
+        {
+            if (k < 2*cm.nepot)
+            {
+                e0[i] = epotTerms[2*cm.epotOffset + k];
+                return;
+            }
+            k -= 2*cm.nepot;
+        }
+        if (cm.multipole)
+        {
+            if (k < 4)
+            {
+                e0[i] = multipoles[4*m + k];
+                return;
+            }
+            k -= 4;
+        }
+        if (cm.force >= 0)
+        {
+            if (k < 2)
+            {
+                e0[i] = forceSums[2*static_cast<uint64_t>(cm.force) + k];
+                return;
+            }
+        }
+        e0[i] = boundNow[m];
+    }
 };
 
 //! The view of the chain of a system
@@ -6349,13 +6463,27 @@ void chainStepAfter(System *sys, size_t step, bool failed)
     if (v.nmol > 0 && !failed)
     {
         // The keys are those of the values tried, also if the step was rejected
-        sys->queue_->parallel_for(sycl::range<1>(v.nmol), [=](sycl::id<1> id)
+        if (sys->chainKeepItems_)
         {
-            size_t   m  = id[0];
-            size_t   rs = v.mols[m].replica*nstep + step;
-            uint32_t j  = dS[rs].param;
-            v.keep(m, j, dTr[rs]);
-        });
+            // A work item for each value of each molecule, see System::chainKeepItems_
+            auto dKI = sys->chainKeepItems_;
+            sys->queue_->parallel_for(sycl::range<1>(sys->nchainKeepItem_), [=](sycl::id<1> id)
+            {
+                const ChainKeepItem &it = dKI[id[0]];
+                size_t               rs = v.mols[it.molecule].replica*nstep + step;
+                v.keepEntry(it.molecule, it.entry, dS[rs].param, dTr[rs]);
+            });
+        }
+        else
+        {
+            sys->queue_->parallel_for(sycl::range<1>(v.nmol), [=](sycl::id<1> id)
+            {
+                size_t   m  = id[0];
+                size_t   rs = v.mols[m].replica*nstep + step;
+                uint32_t j  = dS[rs].param;
+                v.keep(m, j, dTr[rs]);
+            });
+        }
     }
 }
 
