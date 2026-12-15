@@ -862,6 +862,12 @@ public:
      * sets 0 and ACT_GPU_SQE_LOCAL_ALL 2, see createAcm.
      */
     int                             acmSqeMemory_ = 1;
+    /*! \brief The work items of the elimination of the SQE of a fragment, a warp, at most acmGroupSize
+     * The elimination is a series of small steps with a barrier after each.
+     * A barrier within a warp costs little, one over more warps makes them
+     * wait for each other, see warpWidth.
+     */
+    uint32_t                        acmGroup_     = wavefrontSize;
     //! Number of particles of the molecules
     uint64_t                        nacmAtom_ = 0;
     uint64_t                        nacm_ = 0, nacmBond_ = 0, nacmFragment_ = 0;
@@ -2051,7 +2057,7 @@ inline double coulombGG(double r, double zi, double zj)
     return sycl::erf(zeff*r)/r;
 }
 
-//! The work-group size of the charge generation of a fragment
+//! The largest work-group size of the charge generation of a fragment, see System::acmGroup_
 constexpr uint32_t acmGroupSize = 64;
 
 //! The most local memory of the elimination of the SQE of a fragment, see System::acmSqeMemory_
@@ -2332,6 +2338,7 @@ void generateAcmCharges(System *sys)
     const int      sqeMem = sys->acmSqeMemory_;
     const size_t   nlocal = static_cast<size_t>(maxNb)*maxNb + 4*maxNb;
     const auto     nfrag  = static_cast<uint32_t>(sys->nacmFragment_);
+    const uint32_t group  = sys->acmGroup_;
     // The elimination of each stale fragment, with the matrix of the bonds
     // and the vectors in lmemP if not nullptr, otherwise in the work space,
     // and the reductions over the work-group in redV and redI if not
@@ -2340,7 +2347,7 @@ void generateAcmCharges(System *sys)
     {
         auto               g   = it.get_group();
         uint32_t           lid = it.get_local_id(0);
-        const uint32_t     G   = acmGroupSize;
+        const uint32_t     G   = group;
         uint32_t           fg  = it.get_group(0);
         const AcmFragment &f   = dF[fg];
         uint32_t           n   = f.nacm, nb = f.nbond;
@@ -2606,7 +2613,7 @@ void generateAcmCharges(System *sys)
             dQm[f.moleculeAtom + f.atomStart + dA[f.firstAcm + i]] = q + qshift - qa;
         }
     };
-    const sycl::nd_range<1> sqeRange(static_cast<size_t>(nfrag)*acmGroupSize, acmGroupSize);
+    const sycl::nd_range<1> sqeRange(static_cast<size_t>(nfrag)*group, group);
     if (sqeMem == 0)
     {
         // No local memory, see System::acmSqeMemory_
@@ -2620,8 +2627,8 @@ void generateAcmCharges(System *sys)
         queue->submit([&](sycl::handler &h)
         {
             sycl::local_accessor<double, 1>   lmem(sycl::range<1>(sqeMem == 2 ? nlocal : 1), h);
-            sycl::local_accessor<double, 1>   lred(sycl::range<1>(acmGroupSize), h);
-            sycl::local_accessor<uint32_t, 1> lpick(sycl::range<1>(acmGroupSize), h);
+            sycl::local_accessor<double, 1>   lred(sycl::range<1>(group), h);
+            sycl::local_accessor<uint32_t, 1> lpick(sycl::range<1>(group), h);
             const bool                        all = sqeMem == 2;
             h.parallel_for(sqeRange, [=](sycl::nd_item<1> it)
             {
@@ -2800,9 +2807,10 @@ void createAcm(System *sys, const AcmSystem &acm)
         sys->acmMaxBond_ = std::max(sys->acmMaxBond_, fr.nbond);
         workStart.push_back(nwork);
         // The matrices and vectors, and the reductions over the work-group
-        // if they are not in local memory, see System::acmSqeMemory_
+        // if they are not in local memory, see System::acmSqeMemory_ and acmGroup_
         nwork += fr.nacm*fr.nacm + fr.nbond*fr.nbond + 4*fr.nbond + fr.nacm + 2*acmGroupSize;
     }
+    sys->acmGroup_     = std::min(sys->shellGroup_, acmGroupSize);
     sys->acmSqeMemory_ = 1;
     if (std::getenv("ACT_NO_GPU_SQE_LOCAL"))
     {
