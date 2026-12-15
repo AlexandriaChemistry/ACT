@@ -516,6 +516,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | those of the processor, and reports at the end how many differ |
    |                         | by more than 0.001.                                            |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_PARAM_ITEMS     | The number of work items that make the parameters of Coulomb   |
+   |                         | on the GPU, each over those that many apart, instead of as     |
+   |                         | many as the GPU holds at a time.                               |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_PROFILE         | Measures the time of the parts of the relaxation of the shells |
    |                         | on the GPU (uploads, updates, forces, convergence checks,      |
    |                         | energies, downloads).                                          |
@@ -617,6 +621,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_PACK         | The forces on the shells of each set of parameters (replica)   |
    |                         | of a molecule are computed by itself on the GPU, instead of    |
    |                         | side by side with those of the other replicas.                 |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_PARAM_STRIDE | The parameters of Coulomb on the GPU are made by a work item   |
+   |                         | for each parameter of all molecules, of which those not in use |
+   |                         | stop, instead of a fixed number that go over those in use.     |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_RECORDS      | The forces on the GPU take the partner, the potential and the  |
    |                         | parameters of each interaction of a particle from the lists    |

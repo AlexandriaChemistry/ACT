@@ -1938,6 +1938,26 @@ TEST_F(TrainFFMpiTest, TermLocalGpu)
     trainfftest::barrier();
 }
 
+// Test: Over the compacted lists of Coulomb, the parameters on the GPU are
+// made by a fixed number of work items, each going over the parameters that
+// many apart. A training with 64 of them (ACT_GPU_PARAM_ITEMS), such that
+// each goes around many times, gives the result of one work item for each
+// parameter (ACT_NO_GPU_PARAM_STRIDE), for the dimers of polarizableOptions,
+// whose charges change.
+TEST_F(TrainFFMpiTest, ParamStrideGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    setenv("ACT_GPU_PARAM_ITEMS", "64", 1);
+    compareGpuTrainings(&fileManager(), "param-stride", options, options, "ACT_NO_GPU_PARAM_STRIDE");
+    unsetenv("ACT_GPU_PARAM_ITEMS");
+}
+
 // Test: In the Monte Carlo chains on the GPU a work item for each pair of
 // weight and loss gathers it, after one for each bound of the charges. A
 // training gives the result of one work item for each molecule

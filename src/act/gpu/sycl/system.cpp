@@ -1179,6 +1179,16 @@ public:
     //! As activeList_, the lists of Coulomb whose parameters updateParameters makes
     uint32_t                       *paramList_        = nullptr, *paramListHint_ = nullptr, *paramListCount_ = nullptr;
     uint64_t                       *paramListStart_   = nullptr;
+    /*! \brief The number of work items of the parameter kernel of updateParameters over paramList_
+     * The lists whose parameters it makes are known on the GPU only, so
+     * that otherwise it would start a work item for each parameter of all
+     * lists, of which most would stop at once. Instead this many work
+     * items, as many as the GPU holds at a time, each go over the
+     * parameters this many apart. For developers, ACT_NO_GPU_PARAM_STRIDE
+     * starts one for each parameter, and ACT_GPU_PARAM_ITEMS sets their
+     * number, see createSystem.
+     */
+    uint64_t                        paramItems_       = std::numeric_limits<uint64_t>::max();
     uint64_t                       *activeListStart_  = nullptr;
     uint32_t                       *activeBlock_      = nullptr, *activeBlockHint_ = nullptr;
     uint64_t                       *activeBlockStart_ = nullptr;
@@ -1950,6 +1960,15 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
         sys->activeBlock_      = sys->allocate<uint32_t>(std::max<size_t>(nblock, 1));
         sys->activeBlockStart_ = sys->allocate<uint64_t>(nblock + 1);
         sys->activeBlockHint_  = sys->allocate<uint32_t>(sys->natomWork_/wavefrontSize + 1);
+        // As many work items as fit on the compute units at a time, or for
+        // developers and tests the number of ACT_GPU_PARAM_ITEMS
+        const char *items = std::getenv("ACT_GPU_PARAM_ITEMS");
+        if (std::getenv("ACT_NO_GPU_PARAM_STRIDE") == nullptr)
+        {
+            uint64_t units   = queue->get_device().get_info<sycl::info::device::max_compute_units>();
+            sys->paramItems_ = items ? std::max<uint64_t>(std::strtoull(items, nullptr, 10), 1)
+                                     : std::max<uint64_t>(units, 1)*2048;
+        }
     }
     // The slots are counted with 32 bits, see compactRanges
     sys->stalledSlots_ = sys->compact_ && std::getenv("ACT_NO_GPU_STALLED") == nullptr &&
@@ -3578,61 +3597,68 @@ void updateParameters(System *sys, const float *tables, const double *charges,
             return l.n;
         }, sys->paramListCount_, dPL, dPLS, dPLH, sys->compactStats_ ? sys->compactStats_ + 6 : nullptr);
     }
-    queue->parallel_for(sycl::range<1>(nparam), [=](sycl::id<1> id)
+    // Over the compacted lists a fixed number of work items, each over the
+    // parameters that many apart, see System::paramItems_; each parameter
+    // is made by one work item as before
+    const uint64_t nitem = dPL ? std::min<uint64_t>(sys->paramItems_, nparam) : nparam;
+    queue->parallel_for(sycl::range<1>(nitem), [=](sycl::id<1> id)
     {
-        uint64_t w = id[0];
-        uint32_t li;
-        if (dPL)
+        auto parameter = [&](uint64_t w, uint32_t li)
         {
-            if (w >= dPLS[nl])
+            const DeviceList &l = dL[li];
+            if (l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)) || !dCh[l.block])
             {
                 return;
             }
-            li = dPL[compactRange(dPLS, dPLH, &w)];
-            w += dL[li].paramOffset;
+            if (dDirty && w == l.paramOffset)
+            {
+                // Its charges changed, see System::listDirty_: one store per list
+                dDirty[li] = 1;
+            }
+            // As gpuPairEntry
+            const DevicePair &pe  = dP[l.entryOffset + w - l.paramOffset];
+            uint64_t          off = dB[l.block].atomOffset;
+            const double     *qi  = dQ + 4*(off + pe.i);
+            const double     *qj  = dQ + 4*(off + pe.j);
+            float            *p   = dPa + 8*w;
+            bool              slater = l.kernel == static_cast<uint32_t>(PairKernel::CoulombSlater);
+            for (int a = 0; a < 2; a++)
+            {
+                for (int c = 0; c < 2; c++)
+                {
+                    int k     = 2*a + c;
+                    p[k]      = static_cast<float>(coulomb*qi[a]*qj[c]/epsilonr);
+                    if (!slater)
+                    {
+                        p[4+k] = static_cast<float>(combinedWidth(qi[2+a], qj[2+c]));
+                    }
+                }
+                if (slater)
+                {
+                    // The widths of both particles, zero for the point charges of row 0
+                    bool si = !dR || dR[2*(off + pe.i) + a] != 0;
+                    bool sj = !dR || dR[2*(off + pe.j) + a] != 0;
+                    p[4+a] = si ? static_cast<float>(qi[2+a]) : 0.0f;
+                    p[6+a] = sj ? static_cast<float>(qj[2+a]) : 0.0f;
+                }
+            }
+        };
+        if (dPL)
+        {
+            uint64_t total = dPLS[nl];
+            for (uint64_t v = id[0]; v < total; v += nitem)
+            {
+                uint64_t w  = v;
+                uint32_t li = dPL[compactRange(dPLS, dPLH, &w)];
+                parameter(w + dL[li].paramOffset, li);
+            }
         }
         else
         {
             // The last list whose parameters start at or before w is that with
             // them, the lists without own parameters before it start there too
-            li = findRangeFrom(dL, nl, w, &DeviceList::paramOffset, dHP);
-        }
-        const DeviceList &l = dL[li];
-        if (l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)) || !dCh[l.block])
-        {
-            return;
-        }
-        if (dDirty && w == l.paramOffset)
-        {
-            // Its charges changed, see System::listDirty_: one store per list
-            dDirty[li] = 1;
-        }
-        // As gpuPairEntry
-        const DevicePair &pe  = dP[l.entryOffset + w - l.paramOffset];
-        uint64_t          off = dB[l.block].atomOffset;
-        const double     *qi  = dQ + 4*(off + pe.i);
-        const double     *qj  = dQ + 4*(off + pe.j);
-        float            *p   = dPa + 8*w;
-        bool              slater = l.kernel == static_cast<uint32_t>(PairKernel::CoulombSlater);
-        for (int a = 0; a < 2; a++)
-        {
-            for (int c = 0; c < 2; c++)
-            {
-                int k     = 2*a + c;
-                p[k]      = static_cast<float>(coulomb*qi[a]*qj[c]/epsilonr);
-                if (!slater)
-                {
-                    p[4+k] = static_cast<float>(combinedWidth(qi[2+a], qj[2+c]));
-                }
-            }
-            if (slater)
-            {
-                // The widths of both particles, zero for the point charges of row 0
-                bool si = !dR || dR[2*(off + pe.i) + a] != 0;
-                bool sj = !dR || dR[2*(off + pe.j) + a] != 0;
-                p[4+a] = si ? static_cast<float>(qi[2+a]) : 0.0f;
-                p[6+a] = sj ? static_cast<float>(qj[2+a]) : 0.0f;
-            }
+            uint64_t w = id[0];
+            parameter(w, findRangeFrom(dL, nl, w, &DeviceList::paramOffset, dHP));
         }
     });
     queue->memset(dCh, 0, std::max<size_t>(sys->nblock_, 1));
