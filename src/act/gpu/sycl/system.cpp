@@ -7187,13 +7187,10 @@ void chainStepAfter(System *sys, size_t step, bool failed)
             state[0] = curr;
             if (state[2] == 0 || curr < state[1])
             {
+                // The parameters are copied to dB below
                 state[1] = curr;
                 state[2] = 1;
                 dNB[rs]  = 1;
-                for (size_t k = 0; k < np; k++)
-                {
-                    dB[r*np + k] = p[k];
-                }
             }
         }
         else
@@ -7210,6 +7207,20 @@ void chainStepAfter(System *sys, size_t step, bool failed)
             }
         }
     });
+    // The parameters of each replica with a new best, a work item each:
+    // those of an accepted step, which keeps them
+    if (np > 0)
+    {
+        auto dP = v.params;
+        sys->queue_->parallel_for(sycl::range<1>(v.nreplica*np), [=](sycl::id<1> id)
+        {
+            size_t r = id[0]/np;
+            if (dNB[r*nstep + step])
+            {
+                dB[id[0]] = dP[id[0]];
+            }
+        });
+    }
     // The deviations of a failed evaluation are not those of its values
     if (v.nmol > 0 && !failed)
     {
