@@ -2060,6 +2060,28 @@ TEST_F(TrainFFMpiTest, StalledSlotsGpu)
     compareGpuTrainings(&fileManager(), "stalled-slots-floor", floor, floor, "ACT_NO_GPU_STALLED");
 }
 
+// Test: When few conformations are left in a relaxation on the GPU, the
+// forces of the interactions of each of their shells, and of each of their
+// particles when they stall, are computed side by side and then summed in
+// order. A training gives the result of computing them one after the other
+// (ACT_NO_GPU_SPLIT), with the tolerances of StalledSlotsGpu.
+TEST_F(TrainFFMpiTest, SplitLoopsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 4, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-lockstep", "4");
+    options.emplace_back("-noshell_keep", "");
+    compareGpuTrainings(&fileManager(), "split-loops", options, options, "ACT_NO_GPU_SPLIT");
+    auto floor = options;
+    floor.emplace_back("-shellTolerance", "1e-14");
+    floor.emplace_back("-shell_max_iter", "8");
+    compareGpuTrainings(&fileManager(), "split-loops-floor", floor, floor, "ACT_NO_GPU_SPLIT");
+}
+
 // Test: With the forces on the atoms as a target, the GPU trains alcohol
 // monomers on their potential energies and forces: it computes the
 // deviations of the forces, and molecules whose parameters did not change

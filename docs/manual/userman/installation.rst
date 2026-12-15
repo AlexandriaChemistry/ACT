@@ -616,6 +616,11 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |
    |                         | parameters did not change, see the chapter on performance.     |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_SPLIT        | In a relaxation on the GPU, the forces on the shells of the    |
+   |                         | conformations left after a poll, and on the particles of those |
+   |                         | that stall, are computed one interaction after the other by a  |
+   |                         | work item for each particle, instead of side by side.          |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SQE_LOCAL    | The pivots of the elimination of the charge generation with    |
    |                         | SQE on the GPU are found in global memory, instead of in local |
    |                         | memory.                                                        |

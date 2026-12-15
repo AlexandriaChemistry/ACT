@@ -191,6 +191,20 @@ struct DeviceShellGroup
     uint32_t lanes;
 };
 
+/*! \brief The interactions of one particle in one slot, of which the forces are computed one per work item
+ * See relaxBlocks: when few slots are left in a relaxation, the forces of
+ * the interactions of each of their particles are computed side by side
+ * instead of one after the other by a single work item, and then summed in
+ * the same order, such that the result is the same.
+ */
+struct SplitUnit
+{
+    //! Its first interaction in atomStart_ or shellStart_ order, and its first work item
+    uint64_t entryStart, workStart;
+    //! The block, the slot within the block, the particle and the number of interactions
+    uint32_t block, slot, atom, n;
+};
+
 //! A list of interactions in the device arrays
 struct DeviceList
 {
@@ -1081,9 +1095,26 @@ public:
     uint32_t                       *stalledSlot_      = nullptr, *stalledSlotHint_ = nullptr;
     uint32_t                       *stalledSlotCount_ = nullptr;
     uint64_t                       *stalledSlotStart_ = nullptr;
+    /*! \brief The interactions of the particles of the slots left in a relaxation, see SplitUnit
+     * For developers, ACT_NO_GPU_SPLIT computes them one after the other
+     * for each particle, see createSystem. Host copies of shellRows_,
+     * shellStart_ and atomStart_ list the units.
+     */
+    bool                            split_           = true;
+    std::vector<uint32_t>           shellRowsHost_;
+    std::vector<uint64_t>           shellStartHost_, atomStartHost_;
+    //! The units of the shells and of the atoms, see makeSplitUnits
+    SplitUnit                      *splitUnits_[2]   = { nullptr, nullptr };
+    float                          *splitForce_      = nullptr;
+    char                           *splitShells_     = nullptr;
+    HostArray<SplitUnit>            splitUnitsHost_[2];
     //! For developers: the calls and the work items in use of the energy and the force kernel, see destroySystem
     uint64_t                       *compactStats_     = nullptr;
 };
+
+//! The most interactions and particles of the slots left in a relaxation computed side by side, see SplitUnit
+constexpr uint64_t splitMaxWork  = 1 << 20;
+constexpr uint64_t splitMaxUnits = 1 << 16;
 
 //! The work items of the one work-group of compactRanges
 constexpr uint32_t compactGroupSize = 1024;
@@ -1751,6 +1782,17 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->upload(sys->energyWork_, energyWork.data(), energyWork.size());
     sys->upload(sys->atomStart_, atomStart.data(), atomStart.size());
     sys->upload(sys->atomEntries_, atomEntries.data(), atomEntries.size());
+    sys->split_ = std::getenv("ACT_NO_GPU_SPLIT") == nullptr;
+    if (sys->split_)
+    {
+        sys->shellRowsHost_  = shellRows;
+        sys->shellStartHost_ = shellStart;
+        sys->atomStartHost_  = atomStart;
+        sys->splitUnits_[0]  = sys->allocate<SplitUnit>(splitMaxUnits);
+        sys->splitUnits_[1]  = sys->allocate<SplitUnit>(splitMaxUnits);
+        sys->splitForce_     = sys->allocate<float>(3*splitMaxWork);
+        sys->splitShells_    = sys->allocate<char>(splitMaxWork);
+    }
     queue->wait_and_throw();
     sys->hintListWork_   = makeRangeHints(sys, sys->listsHost_, sys->nwork_, &DeviceList::workOffset);
     sys->hintListSlot_   = makeRangeHints(sys, sys->listsHost_, sys->nlistSlot_, &DeviceList::listSlotOffset);
@@ -3894,6 +3936,155 @@ void keepShells(System *sys, const char *use, bool restore)
     });
 }
 
+/*! \brief List the units of the slots picked, see SplitUnit, and upload them
+ * \param[in]  sys    The system
+ * \param[in]  pick   For each slot whether its particles are computed, on the host
+ * \param[in]  shells The rows of the shells (shellStart_), or else all particles (atomStart_)
+ * \param[out] nunit  The number of units
+ * \return The number of work items, 0 if there are too many to compute them side by side
+ */
+template <typename Pick>
+static uint64_t makeSplitUnits(System *sys, Pick pick, bool shells, uint32_t *nunit)
+{
+    *nunit = 0;
+    if (!sys->split_)
+    {
+        return 0;
+    }
+    SplitUnit  *units = sys->splitUnitsHost_[shells ? 0 : 1].reserve(*sys->queue_, splitMaxUnits);
+    uint64_t    nwork = 0;
+    uint32_t    n     = 0;
+    const auto &bh    = sys->blocksHost_;
+    const auto &start = shells ? sys->shellStartHost_ : sys->atomStartHost_;
+    for (uint32_t b = 0; b < bh.size(); b++)
+    {
+        const auto &db = bh[b];
+        for (uint32_t c = 0; c < db.nslot; c++)
+        {
+            if (!pick(db.slotOffset + c))
+            {
+                continue;
+            }
+            uint32_t np = shells ? db.nshellRow : db.natom;
+            for (uint32_t k = 0; k < np; k++)
+            {
+                uint32_t a  = shells ? sys->shellRowsHost_[db.firstShellRow + k] : k;
+                uint64_t e0 = start[db.entryAtomOffset + a];
+                uint64_t ne = start[db.entryAtomOffset + a + 1] - e0;
+                if (n >= splitMaxUnits || nwork + ne > splitMaxWork)
+                {
+                    return 0;
+                }
+                units[n++] = { e0, nwork, b, c, a, static_cast<uint32_t>(ne) };
+                nwork     += ne;
+            }
+        }
+    }
+    sys->upload(sys->splitUnits_[shells ? 0 : 1], units, n);
+    *nunit = n;
+    return nwork;
+}
+
+/*! \brief The forces on the particles of the units of makeSplitUnits
+ * One work item for each interaction stores its force, then one for each
+ * particle sums them in their order, as the kernels that compute them one
+ * after the other do, such that the result is the same.
+ * \param[in] sys    The system
+ * \param[in] nunit  The units
+ * \param[in] nwork  Their interactions
+ * \param[in] shells The forces on the shells: from fFixed_, of the slots not
+ *                   done only, else those on all particles and fFixed_
+ */
+static void splitForces(System *sys, uint32_t nunit, uint64_t nwork, bool shells)
+{
+    if (nunit == 0 || nwork == 0)
+    {
+        return;
+    }
+    auto *queue = sys->queue_;
+    auto  dU    = sys->splitUnits_[shells ? 0 : 1];
+    auto  dSF   = sys->splitForce_;
+    auto  dSSh  = sys->splitShells_;
+    auto  dB    = sys->blocks_;
+    auto  dX    = sys->x_;
+    auto  dF    = sys->f_;
+    auto  dFF   = sys->fFixed_;
+    auto  dDone = sys->done_;
+    auto  dEnt  = sys->entryData();
+    auto  dRec  = shells ? sys->shellRecords_ : sys->atomRecords_;
+    auto  dEn   = shells ? sys->shellEntries_ : sys->atomEntries_;
+    queue->parallel_for(sycl::range<1>(nwork), [=](sycl::id<1> id)
+    {
+        uint64_t w  = id[0];
+        uint32_t lo = 0, hi = nunit;
+        while (hi - lo > 1)
+        {
+            uint32_t mid = (lo + hi)/2;
+            if (dU[mid].workStart <= w)
+            {
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        const SplitUnit         &u = dU[lo];
+        const DeviceSystemBlock &b = dB[u.block];
+        if (shells && dDone[b.slotOffset + u.slot])
+        {
+            return;
+        }
+        uint64_t       st     = b.stride;
+        const int64_t *x      = dX + b.xOffset + u.slot;
+        const int64_t  own[3] = { x[3*u.atom*st], x[(3*u.atom+1)*st], x[(3*u.atom+2)*st] };
+        uint64_t       e      = u.entryStart + (w - u.workStart);
+        float          fe[3];
+        bool           sh = dRec ? recordForce(dRec[e], own, x, st, dEnt, b, fe)
+                                 : entryForceOn(dEn[e], own, x, st, dEnt, b.listShift, fe);
+        for (int m = 0; m < 3; m++)
+        {
+            dSF[3*w + m] = fe[m];
+        }
+        dSSh[w] = sh ? 1 : 0;
+    });
+    queue->parallel_for(sycl::range<1>(nunit), [=](sycl::id<1> id)
+    {
+        const SplitUnit         &u = dU[id[0]];
+        const DeviceSystemBlock &b = dB[u.block];
+        if (shells && dDone[b.slotOffset + u.slot])
+        {
+            return;
+        }
+        uint64_t st   = b.stride;
+        uint64_t base = b.xOffset + 3*u.atom*st + u.slot;
+        float    fall[3], ffix[3] = { 0, 0, 0 };
+        for (int m = 0; m < 3; m++)
+        {
+            fall[m] = shells ? dFF[base + m*st] : 0.0f;
+        }
+        for (uint64_t k = u.workStart; k < u.workStart + u.n; k++)
+        {
+            for (int m = 0; m < 3; m++)
+            {
+                fall[m] += dSF[3*k + m];
+                if (!dSSh[k])
+                {
+                    ffix[m] += dSF[3*k + m];
+                }
+            }
+        }
+        for (int m = 0; m < 3; m++)
+        {
+            dF[base + m*st] = fall[m];
+            if (!shells)
+            {
+                dFF[base + m*st] = ffix[m];
+            }
+        }
+    });
+}
+
 void relaxBlocks(System *sys, const char *use, const char *relax,
                  const RelaxSettings &settings, size_t *nComputed, bool *notFinite,
                  size_t *nFailed)
@@ -4076,11 +4267,19 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             }
         });
     };
+    // After a poll, the slots left, of which the interactions of each shell
+    // are computed side by side, see SplitUnit, while there are few
+    uint32_t nsplitShell    = 0;
+    uint64_t splitShellWork = 0;
     const auto shellForces = [&]()
     {
         // The forces on the shells: those of the interactions without shells
         // and those of their interactions with shells
-        if (sys->nshellRowWork_ > 0)
+        if (nsplitShell > 0)
+        {
+            splitForces(sys, nsplitShell, splitShellWork, true);
+        }
+        else if (sys->nshellRowWork_ > 0)
         {
             // The work items of a shell row are the slots of all blocks of
             // a group, see DeviceShellGroup, one block after the other. The
@@ -4490,6 +4689,14 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             queue->wait_and_throw();
             allDone = std::count(hDone, hDone + nslotAll, 0) == 0;
             uint64_t nwant = shellStart ? nslotAll - std::count(hWant, hWant + nslotAll, 0) : 0;
+            if (!allDone)
+            {
+                // Slots that are done stay done, such that the slots left now
+                // are all that the forces on the shells are needed for
+                // until the next poll
+                splitShellWork = makeSplitUnits(sys, [hDone](uint64_t s) { return hDone[s] == 0; },
+                                                true, &nsplitShell);
+            }
             if (nwant > 0 && !allDone)
             {
                 // The forces on all particles of the slots that wait for
@@ -4501,7 +4708,17 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 sys->relaxAtomForceSlots_    += nwant;
                 sys->relaxAtomForceSlotsAll_ += nwant;
                 exchangeStartShells();
-                computeBlocksLow(sys, use, false, nullptr, true, nullptr, false, dWant);
+                uint32_t nsplitAtom    = 0;
+                uint64_t splitAtomWork = makeSplitUnits(sys, [hWant](uint64_t s) { return hWant[s] != 0; },
+                                                        false, &nsplitAtom);
+                if (nsplitAtom > 0)
+                {
+                    splitForces(sys, nsplitAtom, splitAtomWork, false);
+                }
+                else
+                {
+                    computeBlocksLow(sys, use, false, nullptr, true, nullptr, false, dWant);
+                }
                 queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
                 {
                     uint64_t s = id[0];
