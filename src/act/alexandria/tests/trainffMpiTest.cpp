@@ -2082,6 +2082,30 @@ TEST_F(TrainFFMpiTest, SplitLoopsGpu)
     compareGpuTrainings(&fileManager(), "split-loops-floor", floor, floor, "ACT_NO_GPU_SPLIT");
 }
 
+// Test: A relaxation on the GPU asks whether all conformations are done
+// before their shells move, such that it moves and computes only those left,
+// and nothing if none are. A training gives the result of asking after the
+// forces (ACT_NO_GPU_EARLY_POLL), with the tolerances of StalledSlotsGpu.
+TEST_F(TrainFFMpiTest, RelaxPollGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 4, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-lockstep", "4");
+    options.emplace_back("-noshell_keep", "");
+    auto floor = options;
+    floor.emplace_back("-shellTolerance", "1e-14");
+    floor.emplace_back("-shell_max_iter", "8");
+    for (const char *sw : { "ACT_NO_GPU_EARLY_POLL" })
+    {
+        compareGpuTrainings(&fileManager(), std::string("relax-poll-") + sw, options, options, sw);
+        compareGpuTrainings(&fileManager(), std::string("relax-poll-floor-") + sw, floor, floor, sw);
+    }
+}
+
 // Test: Before the relaxation in the chain on the GPU, the lists with shells
 // whose energies before it the deviations do not use (ACT_NO_GPU_ELEC_BEFORE),
 // and the lists without shells whose parameters, charges and coordinates did

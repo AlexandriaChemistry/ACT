@@ -574,6 +574,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_DEVIATIONS   | The deviations from the reference data are computed on the     |
    |                         | processor, see above.                                          |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_EARLY_POLL   | A relaxation on the GPU asks whether all conformations are     |
+   |                         | done after the forces on their shells, instead of before the   |
+   |                         | shells move.                                                   |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_ELEC_BEFORE  | Before the relaxation in a step of a Monte Carlo chain on the  |
    |                         | GPU, the energies of all interactions with shells are          |
    |                         | computed, instead of those that the deviations use, which are  |
