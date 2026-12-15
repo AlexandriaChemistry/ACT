@@ -1958,6 +1958,30 @@ TEST_F(TrainFFMpiTest, ParamStrideGpu)
     unsetenv("ACT_GPU_PARAM_ITEMS");
 }
 
+// Test: On the GPU the virtual sites of a block are constructed again only
+// if their parameters or the coordinates of the block changed. A training
+// of the water dimer, whose virtual site parameter is trained, gives the
+// result of constructing all of them each time (ACT_NO_GPU_VSITE_SKIP).
+TEST_F(TrainFFMpiTest, VsiteSkipGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto selFile = fileManager().getTemporaryFilePath("water-dimer.dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "water#water|Train\n";
+    }
+    trainfftest::barrier();
+    auto options = polarizableOptions(12, 6, "chi eta alpha sigma epsilon vs3sa");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "vsite-skip", options, options, "ACT_NO_GPU_VSITE_SKIP",
+                        "water_hyperpol2.xml", selFile);
+}
+
 // Test: In the Monte Carlo chains on the GPU a work item for each pair of
 // weight and loss gathers it, after one for each bound of the charges. A
 // training gives the result of one work item for each molecule

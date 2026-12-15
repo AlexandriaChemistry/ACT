@@ -1276,6 +1276,16 @@ public:
      * computes them all, see createSystem.
      */
     char                           *listDirty_        = nullptr;
+    /*! \brief Whether the virtual sites of each block are to be constructed again, see constructVsites
+     * Set when their parameters change, see computeRecipeRows and
+     * updateVsites, and when the coordinates of the block are copied or
+     * restored, and cleared by constructVsites, which skips the blocks of
+     * which they are not set: their sites are where it put them, since
+     * their parents are atoms, which do not move. Not used if a site has a
+     * shell as parent, and for developers ACT_NO_GPU_VSITE_SKIP constructs
+     * them all each time, see createSystem.
+     */
+    char                           *vsiteDirty_       = nullptr;
     /*! \brief Whether the deviations use the energies of each list before the relaxation, see createDeviations
      * Only those of the electrostatic types are, see computeDeviations, so the
      * other lists with shells are not computed before the relaxation in the
@@ -1512,6 +1522,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     std::vector<uint32_t>      movingFrag, shellRows, resets;
     std::vector<uint64_t>      shellStart(1, 0), shellEntries;
     std::vector<char>          isShell;
+    // Whether a virtual site has a shell as parent, see System::vsiteDirty_
+    bool                       vsiteFromShell = false;
     // The blocks whose forces on the shells are computed side by side, see
     // DeviceShellGroup: those with the same interactions, slots and shell
     // rows. For developers, ACT_NO_GPU_PACK leaves every block by itself.
@@ -1741,6 +1753,18 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
             dv.entry      = sb.vsites[v];
             vsites.push_back(dv);
             sys->nvsiteWork_ += sb.nslot;
+            // See System::vsiteDirty_: a site with a parent that the
+            // relaxation or the reset of the shells moves
+            for (uint32_t k = 0; k < dv.entry.nparent; k++)
+            {
+                uint32_t p = dv.entry.parent[k];
+                bool moves = std::find(rows.begin(), rows.end(), p) != rows.end();
+                for (size_t r = 0; r < sb.nshellParent && !moves; r++)
+                {
+                    moves = sb.shellParents[2*r] == p;
+                }
+                vsiteFromShell = vsiteFromShell || moves;
+            }
         }
     }
     sys->nblock_ = nblock;
@@ -1943,6 +1967,11 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->vsiteBlocks_ = sys->allocate<DeviceVsiteBlock>(vsiteBlocks.size());
     sys->upload(sys->vsiteBlocks_, vsiteBlocks.data(), vsiteBlocks.size());
     sys->upload(sys->x_, x.data(), x.size());
+    if (sys->nvsite_ > 0 && !vsiteFromShell && std::getenv("ACT_NO_GPU_VSITE_SKIP") == nullptr)
+    {
+        sys->vsiteDirty_ = sys->allocate<char>(nblock);
+        sys->queue_->memset(sys->vsiteDirty_, 1, nblock);
+    }
     sys->upload(sys->pairs_, pairs.data(), pairs.size());
     sys->upload(sys->bonds_, bonds.data(), bonds.size());
     sys->upload(sys->params_, params.data(), params.size());
@@ -2234,6 +2263,22 @@ static void allListsDirty(System *sys)
     if (sys->listDirty_)
     {
         sys->queue_->memset(sys->listDirty_, 1, sys->nlist_);
+    }
+}
+
+//! The virtual sites of a block, or of all blocks with a negative block, are to be constructed again, see System::vsiteDirty_
+static void vsitesDirty(System *sys, int64_t block)
+{
+    if (sys->vsiteDirty_)
+    {
+        if (block < 0)
+        {
+            sys->queue_->memset(sys->vsiteDirty_, 1, sys->nblock_);
+        }
+        else
+        {
+            sys->queue_->memset(sys->vsiteDirty_ + block, 1, 1);
+        }
     }
 }
 
@@ -3518,6 +3563,7 @@ static void computeRecipeRows(System *sys, double coulomb)
     if (sys->nvsiteRecipe_ > 0)
     {
         auto dFL = sys->firstListDev_;
+        auto dVD = sys->vsiteDirty_;
         queue->parallel_for(sycl::range<1>(sys->nvsiteRecipe_), [=](sycl::id<1> id)
         {
             const VsiteRecipe &vr      = dVR[id[0]];
@@ -3532,6 +3578,11 @@ static void computeRecipeRows(System *sys, double coulomb)
                     changed = changed || sycl::bit_cast<uint32_t>(v) != sycl::bit_cast<uint32_t>(ve.p[k]);
                     ve.p[k] = v;
                 }
+            }
+            if (changed && dVD)
+            {
+                // The site is constructed again, see constructVsites
+                dVD[dVS[vr.vsite].block] = 1;
             }
             if (changed && dDirty)
             {
@@ -3730,6 +3781,9 @@ void updateVsites(System *sys, const VsiteEntry *vsites, size_t n)
         sys->vsitesHost_[v].entry = vsites[v];
     }
     sys->upload(sys->vsites_, sys->vsitesHost_.data(), n);
+    // Also if they did not change here, since the recipes may have changed
+    // the sites on the GPU since, see computeRecipeRows
+    vsitesDirty(sys, -1);
     if (changed)
     {
         // The virtual sites move, and with them the energies of their interactions
@@ -3747,11 +3801,17 @@ void constructVsites(System *sys)
     auto     dB   = sys->blocks_;
     auto     dX   = sys->x_;
     auto     dH   = sys->hintVsiteWork_;
+    auto     dVD  = sys->vsiteDirty_;
     uint32_t nv   = sys->nvsite_;
     sys->queue_->parallel_for(sycl::range<1>(sys->nvsiteWork_), [=](sycl::id<1> id)
     {
         uint64_t                 w = id[0];
         const DeviceVsite       &v = dV[findRangeBetween(dV, nv, w, &DeviceVsite::workOffset, dH)];
+        if (dVD && !dVD[v.block])
+        {
+            // Where the last construction put it, see System::vsiteDirty_
+            return;
+        }
         const DeviceSystemBlock &b = dB[v.block];
         uint64_t                 c = w - v.workOffset;
         uint64_t                 st = b.stride;
@@ -3773,6 +3833,10 @@ void constructVsites(System *sys)
                 static_cast<int64_t>(sycl::rint(static_cast<double>(xs[d])*coordinateScaleNm));
         }
     });
+    if (dVD)
+    {
+        sys->queue_->memset(dVD, 0, sys->nblock_);
+    }
 }
 
 void spreadVsiteForces(System *sys, const char *use)
@@ -5399,6 +5463,7 @@ void copyCoordinates(System *sys, size_t from, size_t to, const uint32_t *pairs,
         return;
     }
     allListsDirty(sys);
+    vsitesDirty(sys, to);
     // The pairs and the slots, freed at the end of the call
     auto dPairs = sycl::malloc_device<uint32_t>(2*n + bt.nslot, *sys->queue_);
     if (!dPairs)
@@ -5444,6 +5509,7 @@ void restoreCoordinates(System *sys, size_t block)
     {
         sys->queue_->memcpy(sys->x_ + b.xOffset, sys->saved_[block], 3*b.natom*b.stride*sizeof(int64_t));
         allListsDirty(sys);
+        vsitesDirty(sys, block);
     }
 }
 

@@ -673,6 +673,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | are made, instead of those of the molecules whose parameters   |
    |                         | or charges changed.                                            |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_VSITE_SKIP   | The virtual sites on the GPU are constructed again for all     |
+   |                         | molecules each time, instead of only for those whose           |
+   |                         | parameters or coordinates changed.                             |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_HOST_SKIP        | As ACT_NO_GPU_SKIP, for the molecules that the processor       |
    |                         | computes.                                                      |
    +-------------------------+----------------------------------------------------------------+
