@@ -656,6 +656,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | conformations of the molecules in use, of which the others     |
    |                         | stop, instead of over those conformations only.                |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_TERM_LOCAL   | In a Monte Carlo chain on the GPU, one work item loads and     |
+   |                         | adds the deviations of each term, instead of a work-group      |
+   |                         | that loads them into local memory.                             |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_UPDATE_SKIP  | In each step of a Monte Carlo chain on the GPU, the charges    |
    |                         | of all molecules are generated and all parameters of Coulomb   |
    |                         | are made, instead of those of the molecules whose parameters   |

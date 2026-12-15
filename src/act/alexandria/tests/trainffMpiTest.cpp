@@ -1900,6 +1900,44 @@ TEST_F(TrainFFMpiTest, KeepSplitGpu)
                         "water_hyperpol2.xml", selFile);
 }
 
+// Test: In the Monte Carlo chains on the GPU a work-group adds the pairs of
+// weight and loss of each term in order from local memory. A training
+// gives the result of one work item that loads and adds them
+// (ACT_NO_GPU_TERM_LOCAL), for the dimers of polarizableOptions and for the
+// alcohol monomers with their potential energies and forces as targets.
+TEST_F(TrainFFMpiTest, TermLocalGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "term-local", options, options, "ACT_NO_GPU_TERM_LOCAL");
+    auto forces = monomerForceOptions(12, 2);
+    forces.emplace_back("-lockstep", "6");
+    const auto first = trainfftest::runTrainFF(&fileManager(), "term-local-forces-1", "alc-pol-wbh.xml",
+                                               "booze-mono", forces);
+    setenv("ACT_NO_GPU_TERM_LOCAL", "1", 1);
+    const auto second = trainfftest::runTrainFF(&fileManager(), "term-local-forces-2", "alc-pol-wbh.xml",
+                                                "booze-mono", forces);
+    unsetenv("ACT_NO_GPU_TERM_LOCAL");
+    EXPECT_EQ(0, first.status);
+    EXPECT_EQ(0, second.status);
+    if (gmx_node_rank() == 0)
+    {
+        for (const auto *output : { &first, &second })
+        {
+            EXPECT_TRUE(logHas(*output, "GPU resident forces")) << "The GPU did not compute the forces";
+        }
+        ASSERT_GT(first.finalChi2, 0);
+        // The log has six significant digits
+        EXPECT_NEAR(first.finalChi2, second.finalChi2, 2e-5*first.finalChi2);
+    }
+    trainfftest::barrier();
+}
+
 // Test: In the Monte Carlo chains on the GPU a work item for each pair of
 // weight and loss gathers it, after one for each bound of the charges. A
 // training gives the result of one work item for each molecule

@@ -1107,6 +1107,12 @@ public:
      * ACT_NO_GPU_GATHER_SPLIT gathers with one work item for each molecule.
      */
     ChainGatherItem                *chainGatherItems_ = nullptr;
+    /*! \brief Whether a work-group sums each term of the chain, see ChainView::termSumLocal
+     * The pairs are then loaded by all work items of the group instead of
+     * by the one that adds them. For developers, ACT_NO_GPU_TERM_LOCAL sums
+     * each term with a single work item, see ChainView::termSum.
+     */
+    bool                            termLocal_        = true;
     uint64_t                        nchainGatherItem_ = 0;
     uint32_t                       *chainBoundMol_    = nullptr;
     double                         *chainBoundLoss_   = nullptr;
@@ -6280,6 +6286,7 @@ void createChain(System *sys, const ChainSystem &c)
     sys->nchainGatherItem_ = 0;
     sys->nchainBound_      = 0;
     const bool gatherSplit = std::getenv("ACT_NO_GPU_GATHER_SPLIT") == nullptr && c.nmol > 0;
+    sys->termLocal_        = std::getenv("ACT_NO_GPU_TERM_LOCAL") == nullptr;
     if (gatherSplit && c.nbound > 0)
     {
         // The molecule of each bound, none for one that no molecule has
@@ -6891,6 +6898,65 @@ struct ChainView
             sw += gather[2*k];
             sl += gather[2*k + 1];
         }
+        storeTerm(rt, sw, sl);
+    }
+
+    /*! \brief As termSum, with the pairs loaded into local memory by the work-group rt
+     * Each work item of the group loads a pair of the next chunk of pairs
+     * while the first adds those of the chunk before, in order, such that
+     * the sum is that of termSum, which waits for a few loads at a time.
+     * \param[in] it The work item, of a group of the size of lw and ll
+     * \param[in] lw The weights of a chunk, in local memory
+     * \param[in] ll The losses of a chunk, in local memory
+     */
+    void termSumLocal(sycl::nd_item<1> it, double *lw, double *ll) const
+    {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+        const size_t   rt  = it.get_group(0);
+        const uint32_t lid = it.get_local_id(0);
+        const uint32_t G   = it.get_local_range(0);
+        const uint64_t lo  = termStart[rt], hi = termStart[rt + 1];
+        double         sw  = 0, sl = 0;
+        double         w   = 0, l = 0;
+        if (lo + lid < hi)
+        {
+            w = gather[2*(lo + lid)];
+            l = gather[2*(lo + lid) + 1];
+        }
+        for (uint64_t base = lo; base < hi; base += G)
+        {
+            lw[lid] = w;
+            ll[lid] = l;
+            sycl::group_barrier(it.get_group());
+            // The pair of the next chunk, loaded while the first work item adds
+            const uint64_t next = base + G + lid;
+            if (next < hi)
+            {
+                w = gather[2*next];
+                l = gather[2*next + 1];
+            }
+            if (lid == 0)
+            {
+                const uint64_t n = sycl::min<uint64_t>(G, hi - base);
+                for (uint64_t k = 0; k < n; k++)
+                {
+                    sw += lw[k];
+                    sl += ll[k];
+                }
+            }
+            sycl::group_barrier(it.get_group());
+        }
+        if (lid == 0)
+        {
+            storeTerm(rt, sw, sl);
+        }
+    }
+
+    //! The weighted chi squared of a term of a replica from the sums of its weights and losses
+    void storeTerm(size_t rt, double sw, double sl) const
+    {
         // As FittingTarget::chiSquaredWeighted: the comparisons are false for
         // something that is not a number, which is passed on to the total
         const double tw = terms[rt % nterm].weight;
@@ -7108,6 +7174,9 @@ static ChainView chainView(System *sys)
     return v;
 }
 
+//! The work items of a group of the sums of the terms of the chain, and the pairs of a chunk, see ChainView::termSumLocal
+static constexpr uint32_t termGroupSize = 64;
+
 /*! \brief The bounds of the molecules and the weighted chi squared of each term, on the GPU
  * The values of the molecules are gathered in parallel, each term is
  * summed in the order of the molecules by a thread of its own, such that
@@ -7153,7 +7222,21 @@ static void chainSums(System *sys)
             v.gatherOf(id[0]);
         });
     }
-    if (v.nterm > 0)
+    if (v.nterm > 0 && sys->termLocal_)
+    {
+        // A work-group for each term of each replica, see ChainView::termSumLocal
+        const uint32_t G = termGroupSize;
+        sys->queue_->submit([&](sycl::handler &h)
+        {
+            sycl::local_accessor<double, 1> lw(sycl::range<1>(G), h);
+            sycl::local_accessor<double, 1> ll(sycl::range<1>(G), h);
+            h.parallel_for(sycl::nd_range<1>(v.nreplica*v.nterm*G, G), [=](sycl::nd_item<1> it)
+            {
+                v.termSumLocal(it, &lw[0], &ll[0]);
+            });
+        });
+    }
+    else if (v.nterm > 0)
     {
         sys->queue_->parallel_for(sycl::range<1>(v.nreplica*v.nterm), [=](sycl::id<1> id)
         {
