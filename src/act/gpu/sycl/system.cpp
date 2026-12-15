@@ -192,6 +192,22 @@ struct DeviceShellGroup
     uint32_t lanes;
 };
 
+//! No slot, see DeviationConf
+constexpr uint32_t noSlot = 0xffffffff;
+
+/*! \brief A conformation of a dimer with a loss, see computeDeviations
+ * What a work item would otherwise find from the dimers and the
+ * conformations of the blocks: its dimer, its number in the dimer, and
+ * its slot in the dimer and in each monomer, noSlot if the monomer has
+ * none or not that many conformations.
+ */
+struct DeviationConf
+{
+    uint32_t dimer;
+    uint32_t conf;
+    uint32_t slot[3];
+};
+
 /*! \brief The interactions of one particle in one slot, of which the forces are computed one per work item
  * See relaxBlocks: when few slots are left in a relaxation, the forces of
  * the interactions of each of their particles are computed side by side
@@ -1015,6 +1031,10 @@ public:
     double                         *devTerms_          = nullptr;
     double                         *devEpotTerms_      = nullptr;
     uint64_t                        devNDimerConf_     = 0, devNMonoConf_ = 0;
+    //! Each conformation of the dimers, and the topology and the molecule with forces of each of theirs
+    DeviationConf                  *devConfs_          = nullptr;
+    uint32_t                       *devMonoOfConf_     = nullptr;
+    uint32_t                       *devForceOfConf_    = nullptr;
     //! The molecules with reference forces and their data, see DeviationSystem
     DeviationForce                 *devForces_         = nullptr;
     float                          *devForceReference_ = nullptr;
@@ -5322,6 +5342,9 @@ void createDeviations(System *sys, const DeviationSystem &d)
     sys->release(sys->devForceAtoms_);
     sys->release(sys->devForceTerms_);
     sys->release(sys->devForceSums_);
+    sys->release(sys->devConfs_);
+    sys->release(sys->devMonoOfConf_);
+    sys->release(sys->devForceOfConf_);
     sys->dev_               = d;
     // The lists whose energies before the relaxation the deviations use:
     // those of the energy arrays of the electrostatic types of the dimers
@@ -5428,6 +5451,43 @@ void createDeviations(System *sys, const DeviationSystem &d)
     sys->upload(sys->devEpotWeights_, d.epotWeights, d.nepot);
     sys->upload(sys->devEpotEqm_, d.epotEqm, d.nepot);
     sys->upload(sys->devEpotHave_, d.epotHave, d.nepot);
+    // Where each conformation belongs, see DeviationConf
+    std::vector<DeviationConf> confs(sys->devNDimerConf_);
+    for (size_t k = 0; k < d.ndimer; k++)
+    {
+        const auto &dm = d.dimers[k];
+        for (uint32_t c = 0; c < dm.nconf; c++)
+        {
+            auto &dc   = confs[dm.confOffset + c];
+            dc.dimer   = static_cast<uint32_t>(k);
+            dc.conf    = c;
+            dc.slot[0] = d.slotOfConf[d.blockFirstConf[dm.dimer] + c];
+            for (int j = 0; j < 2; j++)
+            {
+                uint32_t m    = dm.monomer[j];
+                dc.slot[1+j] = (m != noBlock && c < d.blockFirstConf[m + 1] - d.blockFirstConf[m])
+                    ? d.slotOfConf[d.blockFirstConf[m] + c] : noSlot;
+            }
+        }
+    }
+    std::vector<uint32_t> monoOf(sys->devNMonoConf_), forceOf(sys->devNForceConf_);
+    for (size_t k = 0; k < d.nmonomer; k++)
+    {
+        std::fill(monoOf.begin() + d.monomers[k].confOffset,
+                  monoOf.begin() + d.monomers[k].confOffset + d.monomers[k].nconf, static_cast<uint32_t>(k));
+    }
+    for (size_t k = 0; k < d.nforce; k++)
+    {
+        std::fill(forceOf.begin() + d.forces[k].confOffset,
+                  forceOf.begin() + d.forces[k].confOffset + d.forces[k].nconf, static_cast<uint32_t>(k));
+    }
+    sys->devConfs_       = sys->allocate<DeviationConf>(std::max<size_t>(confs.size(), 1));
+    sys->devMonoOfConf_  = sys->allocate<uint32_t>(std::max<size_t>(monoOf.size(), 1));
+    sys->devForceOfConf_ = sys->allocate<uint32_t>(std::max<size_t>(forceOf.size(), 1));
+    sys->upload(sys->devConfs_, confs.data(), confs.size());
+    sys->upload(sys->devMonoOfConf_, monoOf.data(), monoOf.size());
+    sys->upload(sys->devForceOfConf_, forceOf.data(), forceOf.size());
+    // The local vectors are gone after this function
     sys->queue_->wait_and_throw();
 }
 
@@ -5496,11 +5556,14 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
     auto        dA      = sys->energiesAfter_;
     auto        dBe     = sys->energiesBefore_;
     uint32_t    ntarget = d.ntarget;
-    uint32_t    nmono   = d.nmonomer, ndimer = d.ndimer;
+    uint32_t    ndimer  = d.ndimer;
     uint64_t    ndc     = sys->devNDimerConf_, nmc = sys->devNMonoConf_;
     int         lf      = d.lossFunction;
     int32_t     allElecType = d.allElecType, exchIndType = d.exchIndType, inductionType = d.inductionType;
     int32_t     exchDispType = d.exchDispType;
+    auto        dDC     = sys->devConfs_;
+    auto        dMOC    = sys->devMonoOfConf_;
+    auto        dFOC    = sys->devForceOfConf_;
     // The weight and loss of each target of each conformation of each dimer,
     // with the energies made as compactInteraction makes them
     if (ndc > 0 && ntarget > 0)
@@ -5510,30 +5573,18 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-            uint64_t gc = id[0];
-            uint32_t lo = 0, hi = ndimer;
-            while (hi - lo > 1)
-            {
-                uint32_t mid = (lo + hi)/2;
-                if (dD[mid].confOffset <= gc)
-                {
-                    lo = mid;
-                }
-                else
-                {
-                    hi = mid;
-                }
-            }
-            const DeviationDimer    &dm  = dD[lo];
+            uint64_t                 gc  = id[0];
+            const DeviationConf      dc  = dDC[gc];
+            const DeviationDimer    &dm  = dD[dc.dimer];
             if (!dU[dm.dimer])
             {
                 return;
             }
-            uint64_t                 c   = gc - dm.confOffset;
+            uint64_t                 c   = dc.conf;
             const DeviceSystemBlock &bd  = dB[dm.dimer];
             uint32_t                 t0  = dBFT[dm.dimer];
             uint32_t                 nt  = dBFT[dm.dimer + 1] - t0;
-            uint32_t                 sD  = dSOC[dBFC[dm.dimer] + c];
+            uint32_t                 sD  = dc.slot[0];
             const double            *aD  = dA + dFS[dm.dimer];
             const double            *eD  = dBe + dFS[dm.dimer];
             int indEntry = -1, corrEntry = -1;
@@ -5543,30 +5594,32 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
                 corrEntry = (dT[t0 + i].role & deviationInductionCorrection) ? static_cast<int>(i) : corrEntry;
             }
             double act[maxDeviationTypes], bef[maxDeviationTypes];
-            // subtractMonomers
+            // subtractMonomers, before the relaxation only for the
+            // electrostatic types, of which calcInduction uses those
             for (uint32_t i = 0; i < nt; i++)
             {
-                const DeviationType &ty = dT[t0 + i];
+                const DeviationType &ty   = dT[t0 + i];
+                const bool           elec = (ty.role & deviationElec) != 0;
                 double edim = deviationTypeEnergy(ty, aD, bd.stride, sD, bd.nenergy);
-                double edb4 = deviationTypeEnergy(ty, eD, bd.stride, sD, bd.nenergy);
+                double edb4 = elec ? deviationTypeEnergy(ty, eD, bd.stride, sD, bd.nenergy) : 0.0;
                 for (int j = 0; j < 2; j++)
                 {
                     uint32_t m  = dm.monomer[j];
                     int32_t  mi = dM[dm.matchOffset + 2*i + j];
-                    if (m != noBlock && mi >= 0 && c < dBFC[m + 1] - dBFC[m])
+                    if (dc.slot[1+j] != noSlot && mi >= 0)
                     {
                         edim -= deviationTypeEnergy(dT[dBFT[m] + mi], dA + dFS[m], dB[m].stride,
-                                                    dSOC[dBFC[m] + c], dB[m].nenergy);
+                                                    dc.slot[1+j], dB[m].nenergy);
                     }
                 }
-                for (int j = 0; j < 2; j++)
+                for (int j = 0; elec && j < 2; j++)
                 {
                     uint32_t m  = dm.monomer[j];
                     int32_t  mi = dM[dm.matchOffset + 2*i + j];
-                    if (m != noBlock && mi >= 0 && c < dBFC[m + 1] - dBFC[m])
+                    if (dc.slot[1+j] != noSlot && mi >= 0)
                     {
                         edb4 -= deviationTypeEnergy(dT[dBFT[m] + mi], dBe + dFS[m], dB[m].stride,
-                                                    dSOC[dBFC[m] + c], dB[m].nenergy);
+                                                    dc.slot[1+j], dB[m].nenergy);
                     }
                 }
                 act[i] = edim;
@@ -5682,21 +5735,8 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-            uint64_t gc = id[0];
-            uint32_t lo = 0, hi = nmono;
-            while (hi - lo > 1)
-            {
-                uint32_t mid = (lo + hi)/2;
-                if (dMo[mid].confOffset <= gc)
-                {
-                    lo = mid;
-                }
-                else
-                {
-                    hi = mid;
-                }
-            }
-            const DeviationMonomer  &mo = dMo[lo];
+            uint64_t                 gc = id[0];
+            const DeviationMonomer  &mo = dMo[dMOC[gc]];
             if (!dU[mo.block])
             {
                 return;
@@ -5768,21 +5808,8 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-            uint64_t gc = id[0];
-            uint32_t lo = 0, hi = nfo;
-            while (hi - lo > 1)
-            {
-                uint32_t mid = (lo + hi)/2;
-                if (dFo[mid].confOffset <= gc)
-                {
-                    lo = mid;
-                }
-                else
-                {
-                    hi = mid;
-                }
-            }
-            const DeviationForce    &fo = dFo[lo];
+            uint64_t                 gc = id[0];
+            const DeviationForce    &fo = dFo[dFOC[gc]];
             if (!dU[fo.block])
             {
                 return;
