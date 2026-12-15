@@ -1811,6 +1811,95 @@ TEST_F(TrainFFMpiTest, ChangedGeneratedChargesOnlyGpu)
                         "water_hyperpol2.xml", selFile);
 }
 
+// Test: The charge generation on the GPU has a work item for each parameter
+// of the keys, each particle and each class of particles with the same
+// symmetry, the hydrogens of water. A training gives the result of a work
+// item for each molecule (ACT_NO_GPU_CHARGE_SPLIT), with the charges of the
+// molecules whose parameters changed generated only, and with all of them.
+TEST_F(TrainFFMpiTest, ChargeSplitGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto selFile = fileManager().getTemporaryFilePath("water-dimer.dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "water#water|Train\n";
+    }
+    trainfftest::barrier();
+    auto options = polarizableOptions(12, 6, "chi eta alpha sigma epsilon");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "charge-split", options, options, "ACT_NO_GPU_CHARGE_SPLIT",
+                        "water_hyperpol2.xml", selFile);
+    setenv("ACT_NO_GPU_UPDATE_SKIP", "1", 1);
+    compareGpuTrainings(&fileManager(), "charge-split-all", options, options, "ACT_NO_GPU_CHARGE_SPLIT",
+                        "water_hyperpol2.xml", selFile);
+    unsetenv("ACT_NO_GPU_UPDATE_SKIP");
+}
+
+// Test: The elimination of the SQE on the GPU, with one reduction for the
+// pivot of each step, gives the same training with the reductions in local
+// memory (the default), all in global memory (ACT_NO_GPU_SQE_LOCAL) and all
+// in local memory (ACT_GPU_SQE_LOCAL_ALL), for the polarizable water model
+// and for the molecules of polarizableOptions.
+TEST_F(TrainFFMpiTest, SqeLocalMemoryGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto selFile = fileManager().getTemporaryFilePath("water-dimer.dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "water#water|Train\n";
+    }
+    trainfftest::barrier();
+    auto water = polarizableOptions(12, 6, "chi eta alpha sigma epsilon");
+    water.emplace_back("-noshell_keep", "");
+    water.emplace_back("-lockstep", "4");
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    for (const char *sw : { "ACT_NO_GPU_SQE_LOCAL", "ACT_GPU_SQE_LOCAL_ALL" })
+    {
+        compareGpuTrainings(&fileManager(), std::string("sqe-water-") + sw, water, water, sw,
+                            "water_hyperpol2.xml", selFile);
+        compareGpuTrainings(&fileManager(), std::string("sqe-") + sw, options, options, sw);
+    }
+}
+
+// Test: After each step of the Monte Carlo chains on the GPU the deviations
+// of the molecules are kept by a work item for each value. A training gives
+// the result of a work item for each molecule (ACT_NO_GPU_KEEP_SPLIT), for
+// the molecules of polarizableOptions and the polarizable water model.
+TEST_F(TrainFFMpiTest, KeepSplitGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "keep-split", options, options, "ACT_NO_GPU_KEEP_SPLIT");
+    const auto selFile = fileManager().getTemporaryFilePath("water-dimer.dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "water#water|Train\n";
+    }
+    trainfftest::barrier();
+    auto water = polarizableOptions(12, 6, "chi eta alpha sigma epsilon");
+    water.emplace_back("-noshell_keep", "");
+    water.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "keep-split-water", water, water, "ACT_NO_GPU_KEEP_SPLIT",
+                        "water_hyperpol2.xml", selFile);
+}
+
 // Test: The force kernels on the GPU take the partner, the potential and the
 // parameters of each interaction of a particle from its record. A training
 // gives the result of taking them from the lists (ACT_NO_GPU_RECORDS).
@@ -1882,6 +1971,22 @@ TEST_F(TrainFFMpiTest, ParticleOrderGpu)
     options.emplace_back("-noshell_keep", "");
     options.emplace_back("-lockstep", "4");
     compareGpuTrainings(&fileManager(), "order", options, options, "ACT_NO_GPU_ORDER");
+}
+
+// Test: The energy and force kernels on the GPU run over the work of the
+// lists and blocks in use only, which in the chain are often few. A
+// training gives the result of running them over all (ACT_NO_GPU_COMPACT).
+TEST_F(TrainFFMpiTest, CompactWorkGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "compact", options, options, "ACT_NO_GPU_COMPACT");
 }
 
 // Test: In the steps of the Monte Carlo chains on the GPU the relaxation

@@ -546,6 +546,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_GPU_SKIP_STATS      | Reports at the end how many molecules were computed and how    |
    |                         | many skipped, since their parameters did not change.           |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_SQE_LOCAL_ALL   | The elimination of the charge generation with SQE on the GPU   |
+   |                         | is done in local memory if the largest fragment fits, instead  |
+   |                         | of in global memory with the pivots found in local memory.     |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_SYSTEM_CHECK    | Compares the first three calculations of the energies on the   |
    |                         | processor with those of the GPU, outside -gpu_resident.        |
    +-------------------------+----------------------------------------------------------------+
@@ -564,6 +568,14 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_CHAIN        | Does not run the Monte Carlo chain on the GPU: the steps are   |
    |                         | evaluations.                                                   |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_CHARGE_SPLIT | The charge generation on the GPU has one work item for each    |
+   |                         | molecule outside the solution of the equations, instead of one |
+   |                         | for each parameter, particle and class of symmetric particles. |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_COMPACT      | The energies, the forces and the parameters of Coulomb on the  |
+   |                         | GPU are computed by work items over all molecules, of which    |
+   |                         | those not in use stop, instead of over those in use only.      |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_DEVIATIONS   | The deviations from the reference data are computed on the     |
    |                         | processor, see above.                                          |
    +-------------------------+----------------------------------------------------------------+
@@ -574,6 +586,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_FORCES       | With forces as a target (-fc_force), the processor computes    |
    |                         | the molecules, instead of the GPU computing the forces on the  |
    |                         | atoms and their deviations.                                    |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_KEEP_SPLIT   | After a step of a Monte Carlo chain on the GPU, the deviations |
+   |                         | of each molecule are kept by one work item, instead of one for |
+   |                         | each value.                                                    |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_MEASURE      | train_ff -lockstep 0 plans the middlemen before the molecules  |
    |                         | are read, with an estimate of their GPU memory instead of the  |
@@ -604,6 +620,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |
    |                         | parameters did not change, see the chapter on performance.     |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_SQE_LOCAL    | The pivots of the elimination of the charge generation with    |
+   |                         | SQE on the GPU are found in global memory, instead of in local |
+   |                         | memory.                                                        |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_UPDATE_SKIP  | In each step of a Monte Carlo chain on the GPU, the charges    |
    |                         | of all molecules are generated and all parameters of Coulomb   |

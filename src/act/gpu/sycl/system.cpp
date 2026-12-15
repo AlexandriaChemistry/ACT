@@ -259,6 +259,45 @@ struct DeviceBond
     uint32_t a[4];
 };
 
+//! A parameter of the key of a molecule of the charge generation, see System::acmKeys_
+struct AcmKeyItem
+{
+    //! The molecule of the charge generation
+    uint32_t molecule;
+    //! The parameter, in the parameters the molecule depends on, see ChainMolecule
+    uint32_t dep;
+};
+
+//! A value of the set of deviations kept of a molecule of the chain, see System::chainKeepItems_
+struct ChainKeepItem
+{
+    uint32_t molecule;
+    //! The value in the set
+    uint32_t entry;
+};
+
+//! A particle of a fragment of the charge generation, see System::acmAtomItems_
+struct AcmAtomItem
+{
+    uint32_t molecule;
+    uint32_t fragment;
+    //! The particle in its fragment
+    uint32_t atom;
+};
+
+/*! \brief The particles of a molecule of the charge generation with the same symmetry, if more than one
+ * Their charges are made equal as apply_symmetrized_charges does, see
+ * generateAcmCharges.
+ */
+struct AcmSymClass
+{
+    uint32_t molecule;
+    //! The first of its particles, in order, in System::acmSymAtoms_, which are in the charges of all molecules
+    uint32_t first;
+    //! The number of its particles
+    uint32_t n;
+};
+
 /*! \brief The interactions of a system, which the blocks of the replicas share
  * The lists of each block have their own parameters: a row of their table,
  * or for Coulomb, which follows from the charges, their own for each pair.
@@ -764,6 +803,22 @@ public:
     int32_t                        *acmChainMol_ = nullptr;
     //! Whether to generate the charges of each molecule and of each fragment
     char                           *acmStale_ = nullptr, *acmStaleFragment_ = nullptr;
+    /*! \brief The work of the charge generation outside the SQE, one work item each, see generateAcmCharges
+     * Instead of a work item for each molecule, which goes over its
+     * particles and parameters one after the other: the parameters of
+     * the keys, each fragment, each particle of a fragment and each class
+     * of particles with the same symmetry. For developers,
+     * ACT_NO_GPU_CHARGE_SPLIT keeps a work item for each molecule.
+     */
+    bool                            acmSplit_            = true;
+    AcmKeyItem                     *acmKeyItems_         = nullptr;
+    uint64_t                        nacmKeyItem_         = 0;
+    uint32_t                       *acmFragmentMolecule_ = nullptr;
+    AcmAtomItem                    *acmAtomItems_        = nullptr;
+    uint64_t                        nacmAtomItem_        = 0;
+    AcmSymClass                    *acmSymClasses_       = nullptr;
+    uint32_t                       *acmSymAtoms_         = nullptr;
+    uint64_t                        nacmSymClass_        = 0;
     //! Whether the values changed through the chain only, whether the keys are those of the charges, and whether they were set up
     bool                            acmFromChain_ = false, acmKeysValid_ = false, acmKeysReady_ = false;
     //! The molecules and fragments of the charge generation and those of the chain, for the keys
@@ -777,6 +832,21 @@ public:
     double                         *acmWork_      = nullptr;
     uint64_t                       *acmWorkStart_ = nullptr;
     uint32_t                        nacmMolecule_ = 0;
+    //! The most bonds of a fragment, for the local memory of the SQE, see acmSqeMemory_
+    uint32_t                        acmMaxBond_   = 0;
+    /*! \brief Where the elimination of the SQE is: 0 all in acmWork_, 1 (the
+     * default) the reductions over the work-group in local memory, 2 also
+     * the matrix of the bonds and the vectors, if those of the largest
+     * fragment fit
+     * Local memory is shared with the L1 cache of a multiprocessor, which
+     * keeps as much of it as the kernel that runs needs. The other kernels
+     * use none, so the multiprocessors change for this kernel and back, and
+     * then the kernels of other processes on the same GPU run more slowly
+     * if it needs much: with 2 the gain of the SQE is lost that way, the
+     * few bytes of 1 cost nothing. For developers, ACT_NO_GPU_SQE_LOCAL
+     * sets 0 and ACT_GPU_SQE_LOCAL_ALL 2, see createAcm.
+     */
+    int                             acmSqeMemory_ = 1;
     //! Number of particles of the molecules
     uint64_t                        nacmAtom_ = 0;
     uint64_t                        nacm_ = 0, nacmBond_ = 0, nacmFragment_ = 0;
@@ -930,6 +1000,13 @@ public:
     //! The first value of the first set kept of each molecule, and the size of a set
     uint64_t                       *chainEntry_     = nullptr;
     std::vector<uint64_t>           chainEntryHost_;
+    /*! \brief Each value of the sets kept of each molecule, for chainStepAfter
+     * A work item for each value instead of one for each molecule, which
+     * goes over its values one after the other. For developers,
+     * ACT_NO_GPU_KEEP_SPLIT keeps one for each molecule, see createChain.
+     */
+    ChainKeepItem                  *chainKeepItems_  = nullptr;
+    uint64_t                        nchainKeepItem_  = 0;
     std::vector<uint64_t>           chainSizeHost_;
     uint64_t                        chainCacheSize_ = 0;
     double                         *chainCache_     = nullptr;
@@ -980,7 +1057,191 @@ public:
     char                           *chainAccepted_   = nullptr, *chainNewBest_ = nullptr;
     double                         *chainStepChi2_   = nullptr, *chainTrial_ = nullptr;
     double                         *chainBest_       = nullptr;
+    /*! \brief The lists and the blocks in use, one after the other, see compactRanges
+     * The energy kernel and the force kernel of computeBlocksLow run over
+     * the work items of these only, instead of over those of all lists or
+     * blocks, of which in the chain most are often not computed. For
+     * developers, ACT_NO_GPU_COMPACT runs them over all, see createSystem.
+     */
+    bool                            compact_          = true;
+    uint32_t                       *activeList_       = nullptr, *activeListHint_ = nullptr;
+    uint32_t                       *activeListCount_  = nullptr, *activeBlockCount_ = nullptr;
+    //! As activeList_, the lists of Coulomb whose parameters updateParameters makes
+    uint32_t                       *paramList_        = nullptr, *paramListHint_ = nullptr, *paramListCount_ = nullptr;
+    uint64_t                       *paramListStart_   = nullptr;
+    uint64_t                       *activeListStart_  = nullptr;
+    uint32_t                       *activeBlock_      = nullptr, *activeBlockHint_ = nullptr;
+    uint64_t                       *activeBlockStart_ = nullptr;
+    //! For developers: the calls and the work items in use of the energy and the force kernel, see destroySystem
+    uint64_t                       *compactStats_     = nullptr;
 };
+
+//! The work items of the one work-group of compactRanges
+constexpr uint32_t compactGroupSize = 1024;
+
+//! The ranges that one work item of compactRanges counts and lists
+constexpr uint32_t compactChunk = 16;
+
+/*! \brief The size of the work space of compactRanges for n ranges, in uint32_t
+ * The count of each range, then the number of ranges in use of each chunk
+ * of compactChunk ranges, then, at an even place such that they are
+ * aligned, the work items of each chunk.
+ */
+static size_t compactSpaceSize(size_t n)
+{
+    size_t m = (n + compactChunk - 1)/compactChunk;
+    return std::max<size_t>((n + m + 1)/2*2 + 2*m, 1);
+}
+
+/*! \brief List the ranges of work items in use, one after the other, on the device
+ * Nothing goes to the host. Each work item of the first kernel counts the
+ * work items of the compactChunk ranges of its chunk, one work-group
+ * sums those of all chunks in local memory, and each work item of the
+ * last kernel then lists the ranges in use of its chunk. Only the
+ * work-group uses local memory, of which there is one. A kernel then finds
+ * the range of its work item k with the hint of k/wavefrontSize and
+ * start, and stops at once if k is not below start[n].
+ * \tparam Count     Callable on the device: the work items of a range, 0 if it is not in use
+ * \param[in]  queue The queue
+ * \param[in]  n     The number of ranges
+ * \param[in]  count The work items of each range, less than 2^32
+ * \param[out] space Work space of compactSpaceSize(n)
+ * \param[out] used  The ranges in use, in order
+ * \param[out] start Where the work items of each range in used start, and
+ *                   after the last as well as in start[n] the number of all
+ * \param[out] hint  For each wavefrontSize work items the range in used of the first
+ * \param[in,out] stats If not nullptr, one more call and the work items in use are added
+ */
+template <typename Count>
+static void compactRanges(sycl::queue *queue, uint32_t n, Count count, uint32_t *space, uint32_t *used,
+                          uint64_t *start, uint32_t *hint, uint64_t *stats)
+{
+    if (n == 0)
+    {
+        return;
+    }
+    const uint32_t S           = compactChunk;
+    const uint32_t m           = (n + S - 1)/S;
+    uint32_t      *counts      = space;
+    uint32_t      *chunkRanges = space + n;
+    auto          *chunkWork   = reinterpret_cast<uint64_t *>(space + (n + m + 1)/2*2);
+    // The counts of the ranges and the sums of each chunk
+    queue->parallel_for(sycl::range<1>(m), [=](sycl::id<1> id)
+    {
+        uint32_t t  = id[0];
+        uint32_t hi = sycl::min(t*S + S, n);
+        uint64_t w  = 0;
+        uint32_t r  = 0;
+        for (uint32_t i = t*S; i < hi; i++)
+        {
+            uint64_t c = count(i);
+            counts[i]  = static_cast<uint32_t>(c);
+            w         += c;
+            r         += c > 0 ? 1 : 0;
+        }
+        chunkWork[t]   = w;
+        chunkRanges[t] = r;
+    });
+    // Where each chunk starts
+    queue->submit([&](sycl::handler &h)
+    {
+        sycl::local_accessor<uint64_t, 1> work(sycl::range<1>(compactGroupSize), h);
+        sycl::local_accessor<uint32_t, 1> ranges(sycl::range<1>(compactGroupSize), h);
+        h.parallel_for(sycl::nd_range<1>(compactGroupSize, compactGroupSize), [=](sycl::nd_item<1> it)
+        {
+            const uint32_t G   = compactGroupSize;
+            uint32_t       lid = it.get_local_id(0);
+            uint32_t       per = (m + G - 1)/G;
+            uint32_t       lo  = sycl::min(lid*per, m);
+            uint32_t       hi  = sycl::min(lo + per, m);
+            uint64_t       myWork   = 0;
+            uint32_t       myRanges = 0;
+            for (uint32_t t = lo; t < hi; t++)
+            {
+                myWork   += chunkWork[t];
+                myRanges += chunkRanges[t];
+            }
+            work[lid]   = myWork;
+            ranges[lid] = myRanges;
+            sycl::group_barrier(it.get_group());
+            // The sums up to and including each work item, in log2(G)
+            // steps: integers, so the order of the additions does not matter
+            for (uint32_t off = 1; off < G; off *= 2)
+            {
+                uint64_t aw = lid >= off ? work[lid - off] : 0;
+                uint32_t ar = lid >= off ? ranges[lid - off] : 0;
+                sycl::group_barrier(it.get_group());
+                work[lid]   += aw;
+                ranges[lid] += ar;
+                sycl::group_barrier(it.get_group());
+            }
+            if (lid == G - 1)
+            {
+                uint64_t w = work[lid];
+                start[ranges[lid]] = w;
+                start[n]           = w;
+                if (stats)
+                {
+                    stats[0] += 1;
+                    stats[1] += w;
+                }
+            }
+            uint64_t w = work[lid] - myWork;
+            uint32_t k = ranges[lid] - myRanges;
+            for (uint32_t t = lo; t < hi; t++)
+            {
+                uint64_t tw = chunkWork[t];
+                uint32_t tr = chunkRanges[t];
+                chunkWork[t]   = w;
+                chunkRanges[t] = k;
+                w += tw;
+                k += tr;
+            }
+        });
+    });
+    // The ranges in use of each chunk
+    queue->parallel_for(sycl::range<1>(m), [=](sycl::id<1> id)
+    {
+        uint32_t t  = id[0];
+        uint32_t hi = sycl::min(t*S + S, n);
+        uint64_t w  = chunkWork[t];
+        uint32_t k  = chunkRanges[t];
+        for (uint32_t i = t*S; i < hi; i++)
+        {
+            uint64_t c = counts[i];
+            if (c == 0)
+            {
+                continue;
+            }
+            used[k]  = i;
+            start[k] = w;
+            // The wavefronts whose first work item is in this range
+            for (uint64_t g = (w + wavefrontSize - 1)/wavefrontSize; g*wavefrontSize < w + c; g++)
+            {
+                hint[g] = k;
+            }
+            w += c;
+            k++;
+        }
+    });
+}
+
+/*! \brief The range in use of a work item, see compactRanges
+ * \param[in]     start As compactRanges made it
+ * \param[in]     hint  As compactRanges made it
+ * \param[in,out] w     The work item, on return its number within the range
+ * \return The index of the range in used
+ */
+inline uint32_t compactRange(const uint64_t *start, const uint32_t *hint, uint64_t *w)
+{
+    uint32_t k = hint[*w/wavefrontSize];
+    while (start[k + 1] <= *w)
+    {
+        k++;
+    }
+    *w -= start[k];
+    return k;
+}
 
 /*! \brief The range of the first of each wavefrontSize work items, for findRangeFrom
  * \param[in] sys   The system, which owns the device memory
@@ -1490,6 +1751,27 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->hintMovingPart_ = makeRangeHints(sys, sys->blocksHost_, sys->nmovingPart_, &DeviceSystemBlock::movingShellPartOffset);
     sys->hintShellRow_   = makeRangeHints(sys, shellGroups, sys->nshellRowWork_, &DeviceShellGroup::workOffset);
     sys->hintParam_      = makeRangeHints(sys, sys->listsHost_, sys->nparam_, &DeviceList::paramOffset);
+    sys->compact_        = std::getenv("ACT_NO_GPU_COMPACT") == nullptr;
+    if (sys->compact_)
+    {
+        sys->activeList_       = sys->allocate<uint32_t>(std::max<size_t>(sys->nlist_, 1));
+        sys->activeListCount_  = sys->allocate<uint32_t>(compactSpaceSize(sys->nlist_));
+        sys->activeBlockCount_ = sys->allocate<uint32_t>(compactSpaceSize(nblock));
+        sys->paramList_        = sys->allocate<uint32_t>(std::max<size_t>(sys->nlist_, 1));
+        sys->paramListCount_   = sys->allocate<uint32_t>(compactSpaceSize(sys->nlist_));
+        sys->paramListStart_   = sys->allocate<uint64_t>(sys->nlist_ + 1);
+        sys->paramListHint_    = sys->allocate<uint32_t>(sys->nparam_/wavefrontSize + 1);
+        sys->activeListStart_  = sys->allocate<uint64_t>(sys->nlist_ + 1);
+        sys->activeListHint_   = sys->allocate<uint32_t>(sys->nwork_/wavefrontSize + 1);
+        sys->activeBlock_      = sys->allocate<uint32_t>(std::max<size_t>(nblock, 1));
+        sys->activeBlockStart_ = sys->allocate<uint64_t>(nblock + 1);
+        sys->activeBlockHint_  = sys->allocate<uint32_t>(sys->natomWork_/wavefrontSize + 1);
+    }
+    if (std::getenv("ACT_GPU_SYSTEM_INFO"))
+    {
+        sys->compactStats_ = sys->allocate<uint64_t>(4);
+        queue->memset(sys->compactStats_, 0, 4*sizeof(uint64_t));
+    }
     // The parameters of Coulomb of all blocks are made in the first update
     sys->chargesChanged_ = sys->allocate<char>(std::max<size_t>(nblock, 1));
     queue->memset(sys->chargesChanged_, 1, std::max<size_t>(nblock, 1));
@@ -1543,6 +1825,16 @@ void destroySystem(System *system)
         // For developers, see RelaxSettings::shellStart
         fprintf(stderr, "GPU system: forces on the atoms of %lu slots whose relaxation stalled\n",
                 system->relaxAtomForceSlotsAll_);
+    }
+    if (system && system->compactStats_)
+    {
+        // For developers, see compactRanges
+        uint64_t s[4];
+        system->queue_->memcpy(s, system->compactStats_, sizeof(s)).wait();
+        fprintf(stderr, "GPU system: energy kernel %lu calls, %.0f of %lu work items in use per call; "
+                "force kernel %lu calls, %.0f of %lu\n",
+                s[0], s[0] ? 1.0*s[1]/s[0] : 0.0, system->nwork_,
+                s[2], s[2] ? 1.0*s[3]/s[2] : 0.0, system->natomWork_);
     }
     delete system;
 }
@@ -1678,6 +1970,9 @@ inline double coulombGG(double r, double zi, double zj)
 //! The work-group size of the charge generation of a fragment
 constexpr uint32_t acmGroupSize = 64;
 
+//! The most local memory of the elimination of the SQE of a fragment, see System::acmSqeMemory_
+constexpr size_t acmSqeLocalBytes = 32768;
+
 //! The charges of all blocks changed, see System::chargesChanged_
 static void allChargesChanged(System *sys)
 {
@@ -1708,6 +2003,8 @@ static bool prepareAcmKeys(System *sys)
     sys->release(sys->acmKeys_);
     sys->release(sys->acmKeyStart_);
     sys->release(sys->acmChainMol_);
+    sys->release(sys->acmKeyItems_);
+    sys->nacmKeyItem_ = 0;
     if (sys->updateAll_ || sys->chainMolsHost_.empty() || sys->nchainParam_ == 0 ||
         sys->acmMoleculesHost_.empty())
     {
@@ -1752,6 +2049,22 @@ static bool prepareAcmKeys(System *sys)
     sys->acmChainMol_ = sys->allocate<int32_t>(chainMol.size());
     sys->upload(sys->acmKeyStart_, start.data(), start.size());
     sys->upload(sys->acmChainMol_, chainMol.data(), chainMol.size());
+    if (sys->acmSplit_)
+    {
+        // Each parameter of each key, see generateAcmCharges
+        std::vector<AcmKeyItem> items;
+        items.reserve(total);
+        for (size_t i = 0; i < chainMol.size(); i++)
+        {
+            for (uint32_t d = 0; chainMol[i] >= 0 && d < sys->chainMolsHost_[chainMol[i]].ndep; d++)
+            {
+                items.push_back({ static_cast<uint32_t>(i), d });
+            }
+        }
+        sys->nacmKeyItem_ = items.size();
+        sys->acmKeyItems_ = sys->allocate<AcmKeyItem>(items.size());
+        sys->upload(sys->acmKeyItems_, items.data(), items.size());
+    }
     sys->queue_->wait_and_throw();
     return true;
 }
@@ -1796,31 +2109,65 @@ void generateAcmCharges(System *sys)
         auto       cD    = sys->chainDeps_;
         auto       cP    = sys->chainParams_;
         size_t     np    = sys->nchainParam_;
-        queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+        if (sys->acmSplit_)
         {
-            const AcmMolecule &m     = kM[id[0]];
-            int32_t            cmi   = dCMi[id[0]];
-            char               stale = 1;
-            if (cmi >= 0)
+            // Stale if the keys are not valid or the molecule has none,
+            // then if a parameter of its key changed, then its fragments
+            queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
             {
-                const ChainMolecule &cm   = cM[cmi];
-                double              *key  = dKey + dKS[id[0]];
-                const double        *p    = cP + cm.replica*np;
-                bool                 same = valid;
-                for (uint32_t i = 0; i < cm.ndep; i++)
+                dStale[id[0]] = (!valid || dCMi[id[0]] < 0) ? 1 : 0;
+            });
+            if (sys->nacmKeyItem_ > 0)
+            {
+                auto dKI = sys->acmKeyItems_;
+                queue->parallel_for(sycl::range<1>(sys->nacmKeyItem_), [=](sycl::id<1> id)
                 {
-                    double pv = p[cD[cm.depOffset + i]];
-                    same      = same && key[i] == pv;
-                    key[i]    = pv;
-                }
-                stale = same ? 0 : 1;
+                    const AcmKeyItem    &it  = dKI[id[0]];
+                    const ChainMolecule &cm  = cM[dCMi[it.molecule]];
+                    double              *key = dKey + dKS[it.molecule] + it.dep;
+                    double               pv  = cP[cm.replica*np + cD[cm.depOffset + it.dep]];
+                    if (!(*key == pv))
+                    {
+                        // Each work item that writes, writes the same
+                        dStale[it.molecule] = 1;
+                    }
+                    *key = pv;
+                });
             }
-            dStale[id[0]] = stale;
-            for (uint32_t fi = 0; fi < m.nfragment; fi++)
+            auto dFM = sys->acmFragmentMolecule_;
+            queue->parallel_for(sycl::range<1>(sys->nacmFragment_), [=](sycl::id<1> id)
             {
-                dStaleF[m.firstFragment + fi] = stale;
-            }
-        });
+                dStaleF[id[0]] = dStale[dFM[id[0]]];
+            });
+        }
+        else
+        {
+            queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+            {
+                const AcmMolecule &m     = kM[id[0]];
+                int32_t            cmi   = dCMi[id[0]];
+                char               stale = 1;
+                if (cmi >= 0)
+                {
+                    const ChainMolecule &cm   = cM[cmi];
+                    double              *key  = dKey + dKS[id[0]];
+                    const double        *p    = cP + cm.replica*np;
+                    bool                 same = valid;
+                    for (uint32_t i = 0; i < cm.ndep; i++)
+                    {
+                        double pv = p[cD[cm.depOffset + i]];
+                        same      = same && key[i] == pv;
+                        key[i]    = pv;
+                    }
+                    stale = same ? 0 : 1;
+                }
+                dStale[id[0]] = stale;
+                for (uint32_t fi = 0; fi < m.nfragment; fi++)
+                {
+                    dStaleF[m.firstFragment + fi] = stale;
+                }
+            });
+        }
         sys->acmKeysValid_ = true;
     }
     else
@@ -1853,30 +2200,55 @@ void generateAcmCharges(System *sys)
     double   coul  = sys->acmCoulomb_;
     double   ev    = sys->acmElectronVolt_;
     // The charges as uploaded
-    queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+    auto dAI = sys->acmAtomItems_;
+    if (sys->acmSplit_)
     {
-        const AcmMolecule &m  = dM[id[0]];
-        if (!dStale[id[0]])
+        queue->parallel_for(sycl::range<1>(sys->nacmAtomItem_), [=](sycl::id<1> id)
         {
-            return;
-        }
-        for (uint32_t fi = 0; fi < m.nfragment; fi++)
-        {
-            const AcmFragment &f   = dF[m.firstFragment + fi];
-            uint64_t           off = dB[f.block].atomOffset;
-            for (uint32_t a = 0; a < f.natom; a++)
+            const AcmAtomItem &it = dAI[id[0]];
+            if (!dStale[it.molecule])
             {
-                dQm[m.firstAtom + f.atomStart + a] = dQ[4*(off + a)];
+                return;
             }
-        }
-    });
-    queue->parallel_for(sycl::nd_range<1>(sys->nacmFragment_*acmGroupSize, acmGroupSize),
-                        [=](sycl::nd_item<1> it)
+            const AcmFragment &f = dF[it.fragment];
+            dQm[dM[it.molecule].firstAtom + f.atomStart + it.atom] = dQ[4*(dB[f.block].atomOffset + it.atom)];
+        });
+    }
+    else
+    {
+        queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+        {
+            const AcmMolecule &m  = dM[id[0]];
+            if (!dStale[id[0]])
+            {
+                return;
+            }
+            for (uint32_t fi = 0; fi < m.nfragment; fi++)
+            {
+                const AcmFragment &f   = dF[m.firstFragment + fi];
+                uint64_t           off = dB[f.block].atomOffset;
+                for (uint32_t a = 0; a < f.natom; a++)
+                {
+                    dQm[m.firstAtom + f.atomStart + a] = dQ[4*(off + a)];
+                }
+            }
+        });
+    }
+    // Where the elimination is, see System::acmSqeMemory_
+    const uint32_t maxNb  = sys->acmMaxBond_;
+    const int      sqeMem = sys->acmSqeMemory_;
+    const size_t   nlocal = static_cast<size_t>(maxNb)*maxNb + 4*maxNb;
+    const auto     nfrag  = static_cast<uint32_t>(sys->nacmFragment_);
+    // The elimination of each stale fragment, with the matrix of the bonds
+    // and the vectors in lmemP if not nullptr, otherwise in the work space,
+    // and the reductions over the work-group in redV and redI if not
+    // nullptr, otherwise after the work space of the fragment
+    auto sqe = [=](sycl::nd_item<1> it, double *lmemP, double *redV, uint32_t *redI)
     {
         auto               g   = it.get_group();
-        uint32_t           fg  = it.get_group(0);
         uint32_t           lid = it.get_local_id(0);
         const uint32_t     G   = acmGroupSize;
+        uint32_t           fg  = it.get_group(0);
         const AcmFragment &f   = dF[fg];
         uint32_t           n   = f.nacm, nb = f.nbond;
         if (n == 0 || !dStaleF[fg])
@@ -1897,30 +2269,43 @@ void generateAcmCharges(System *sys)
         double         *prm = sol + nb;
         double         *fac = prm + nb;
         double         *cc  = fac + nb;
-        // For the reductions over the work-group, without local memory
-        double         *red = cc + n;
-        auto groupMax = [&](double v)
+        if (lmemP)
         {
-            red[lid] = v;
+            L   = lmemP;
+            rhs = L + nb*nb;
+            sol = rhs + nb;
+            prm = sol + nb;
+            fac = prm + nb;
+        }
+        /* The largest of the values of the work items, and of the work
+         * items with that value the lowest index, which is that of the
+         * largest of the values of all if each work item gives its first
+         * largest in the order of the indices. Equal values give the
+         * lowest index, and none of the values is NaN, as fmax and the
+         * comparisons that give them skip those.
+         */
+        // In local memory, or after the work space of the fragment
+        double   *rv = redV ? redV : cc + n;
+        uint32_t *ri = redI ? redI : reinterpret_cast<uint32_t *>(cc + n + G);
+        auto groupPick = [&](double v, uint32_t index, uint32_t *pick)
+        {
+            rv[lid] = v;
+            ri[lid] = index;
             sycl::group_barrier(g);
-            double r = red[0];
+            double   r = rv[0];
+            uint32_t p = ri[0];
             for (uint32_t t = 1; t < G; t++)
             {
-                r = sycl::fmax(r, red[t]);
+                double   vt = rv[t];
+                uint32_t pt = ri[t];
+                if (vt > r || (vt == r && pt < p))
+                {
+                    r = vt;
+                    p = pt;
+                }
             }
             sycl::group_barrier(g);
-            return r;
-        };
-        auto groupMinIndex = [&](uint32_t v)
-        {
-            red[lid] = v;
-            sycl::group_barrier(g);
-            uint32_t r = static_cast<uint32_t>(red[0]);
-            for (uint32_t t = 1; t < G; t++)
-            {
-                r = sycl::min(r, static_cast<uint32_t>(red[t]));
-            }
-            sycl::group_barrier(g);
+            *pick = p;
             return r;
         };
         // As solveSQE
@@ -2013,7 +2398,8 @@ void generateAcmCharges(System *sys)
         {
             lmax = sycl::fmax(lmax, sycl::fabs(L[idx]));
         }
-        double   amax = groupMax(lmax);
+        uint32_t unused = 0;
+        double   amax   = groupPick(lmax, 0, &unused);
         uint32_t rank = nb;
         for (uint32_t k = 0; k < nb; k++)
         {
@@ -2031,9 +2417,8 @@ void generateAcmCharges(System *sys)
                     bi   = i*nb + j;
                 }
             }
-            double   gbest = groupMax(best);
-            uint32_t cand  = (best == gbest && gbest > 0) ? bi : 0xffffffff;
-            uint32_t pick  = groupMinIndex(cand);
+            uint32_t pick  = 0xffffffff;
+            double   gbest = groupPick(best, bi, &pick);
             if (gbest <= 1e-13*amax || gbest == 0)
             {
                 rank = k;
@@ -2127,80 +2512,168 @@ void generateAcmCharges(System *sys)
             }
             dQm[f.moleculeAtom + f.atomStart + dA[f.firstAcm + i]] = q + qshift - qa;
         }
-    });
-    queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+    };
+    const sycl::nd_range<1> sqeRange(static_cast<size_t>(nfrag)*acmGroupSize, acmGroupSize);
+    if (sqeMem == 0)
     {
-        const AcmMolecule &m  = dM[id[0]];
-        double            *qm = dQm + m.firstAtom;
-        if (!dStale[id[0]])
+        // No local memory, see System::acmSqeMemory_
+        queue->parallel_for(sqeRange, [=](sycl::nd_item<1> it)
         {
-            return;
-        }
-        // As apply_symmetrized_charges
-        const int32_t *sym  = dS + m.firstAtom;
-        char          *done = dDn + m.firstAtom;
-        for (uint32_t i = 0; i < m.natom; i++)
+            sqe(it, nullptr, nullptr, nullptr);
+        });
+    }
+    else
+    {
+        queue->submit([&](sycl::handler &h)
         {
-            done[i] = 0;
-        }
-        for (uint32_t i = 0; i < m.natom; i++)
-        {
-            if (done[i])
+            sycl::local_accessor<double, 1>   lmem(sycl::range<1>(sqeMem == 2 ? nlocal : 1), h);
+            sycl::local_accessor<double, 1>   lred(sycl::range<1>(acmGroupSize), h);
+            sycl::local_accessor<uint32_t, 1> lpick(sycl::range<1>(acmGroupSize), h);
+            const bool                        all = sqeMem == 2;
+            h.parallel_for(sqeRange, [=](sycl::nd_item<1> it)
             {
-                continue;
-            }
-            double qsum = qm[i];
-            int    nrq  = 1;
-            for (uint32_t j = i+1; j < m.natom; j++)
+                sqe(it, all ? &lmem[0] : nullptr, &lred[0], &lpick[0]);
+            });
+        });
+    }
+    if (sys->acmSplit_)
+    {
+        // As apply_symmetrized_charges: the average of each class, summed
+        // in the order of its particles
+        auto dSC = sys->acmSymClasses_;
+        auto dSA = sys->acmSymAtoms_;
+        if (sys->nacmSymClass_ > 0)
+        {
+            queue->parallel_for(sycl::range<1>(sys->nacmSymClass_), [=](sycl::id<1> id)
             {
-                if (sym[j] == sym[i])
+                const AcmSymClass &c = dSC[id[0]];
+                if (!dStale[c.molecule])
                 {
-                    qsum += qm[j];
-                    nrq++;
+                    return;
                 }
-            }
-            if (nrq > 1)
-            {
+                const uint32_t *atoms = dSA + c.first;
+                double          qsum  = dQm[atoms[0]];
+                for (uint32_t k = 1; k < c.n; k++)
+                {
+                    qsum += dQm[atoms[k]];
+                }
+                int    nrq   = c.n;
                 double qaver = qsum/nrq;
-                for (uint32_t j = 0; j < m.natom; j++)
+                for (uint32_t k = 0; k < c.n; k++)
                 {
-                    if (sym[j] == sym[i])
-                    {
-                        qm[j]   = qaver;
-                        done[j] = 1;
-                    }
+                    dQm[atoms[k]] = qaver;
                 }
-            }
-            done[i] = 1;
+            });
         }
-        for (uint32_t fi = 0; fi < m.nfragment; fi++)
+        // The charges to the blocks whose charges are not those from
+        // before, see System::chargesChanged_
+        queue->parallel_for(sycl::range<1>(sys->nacmAtomItem_), [=](sycl::id<1> id)
         {
-            const AcmFragment &f   = dF[m.firstFragment + fi];
-            // The blocks whose charges are not those from before, see System::chargesChanged_
-            const auto store = [dQ, dB, dCh](uint32_t block, uint32_t atom, double q)
+            const AcmAtomItem &it = dAI[id[0]];
+            if (!dStale[it.molecule])
+            {
+                return;
+            }
+            const AcmMolecule &m     = dM[it.molecule];
+            const AcmFragment &f     = dF[it.fragment];
+            double             q     = dQm[m.firstAtom + f.atomStart + it.atom];
+            const auto         store = [dQ, dB, dCh](uint32_t block, uint32_t atom, double q)
             {
                 double &old = dQ[4*(dB[block].atomOffset + atom)];
                 if (old != q)
                 {
+                    // Each work item that writes, writes the same
                     dCh[block] = 1;
                 }
                 old = q;
             };
-            for (uint32_t a = 0; a < f.natom; a++)
+            store(f.block, it.atom, q);
+            if (m.dimerBlock != noBlock)
             {
-                double q = qm[f.atomStart + a];
-                store(f.block, a, q);
-                if (m.dimerBlock != noBlock)
+                store(m.dimerBlock, f.atomStart + it.atom, q);
+            }
+            if (m.multipoleBlock != noBlock)
+            {
+                store(m.multipoleBlock, f.atomStart + it.atom, q);
+            }
+        });
+    }
+    else
+    {
+        queue->parallel_for(sycl::range<1>(sys->nacmMolecule_), [=](sycl::id<1> id)
+        {
+            const AcmMolecule &m  = dM[id[0]];
+            double            *qm = dQm + m.firstAtom;
+            if (!dStale[id[0]])
+            {
+                return;
+            }
+            // As apply_symmetrized_charges
+            const int32_t *sym  = dS + m.firstAtom;
+            char          *done = dDn + m.firstAtom;
+            for (uint32_t i = 0; i < m.natom; i++)
+            {
+                done[i] = 0;
+            }
+            for (uint32_t i = 0; i < m.natom; i++)
+            {
+                if (done[i])
                 {
-                    store(m.dimerBlock, f.atomStart + a, q);
+                    continue;
                 }
-                if (m.multipoleBlock != noBlock)
+                double qsum = qm[i];
+                int    nrq  = 1;
+                for (uint32_t j = i+1; j < m.natom; j++)
                 {
-                    store(m.multipoleBlock, f.atomStart + a, q);
+                    if (sym[j] == sym[i])
+                    {
+                        qsum += qm[j];
+                        nrq++;
+                    }
+                }
+                if (nrq > 1)
+                {
+                    double qaver = qsum/nrq;
+                    for (uint32_t j = 0; j < m.natom; j++)
+                    {
+                        if (sym[j] == sym[i])
+                        {
+                            qm[j]   = qaver;
+                            done[j] = 1;
+                        }
+                    }
+                }
+                done[i] = 1;
+            }
+            for (uint32_t fi = 0; fi < m.nfragment; fi++)
+            {
+                const AcmFragment &f   = dF[m.firstFragment + fi];
+                // The blocks whose charges are not those from before, see System::chargesChanged_
+                const auto store = [dQ, dB, dCh](uint32_t block, uint32_t atom, double q)
+                {
+                    double &old = dQ[4*(dB[block].atomOffset + atom)];
+                    if (old != q)
+                    {
+                        dCh[block] = 1;
+                    }
+                    old = q;
+                };
+                for (uint32_t a = 0; a < f.natom; a++)
+                {
+                    double q = qm[f.atomStart + a];
+                    store(f.block, a, q);
+                    if (m.dimerBlock != noBlock)
+                    {
+                        store(m.dimerBlock, f.atomStart + a, q);
+                    }
+                    if (m.multipoleBlock != noBlock)
+                    {
+                        store(m.multipoleBlock, f.atomStart + a, q);
+                    }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 void createAcm(System *sys, const AcmSystem &acm)
@@ -2227,11 +2700,38 @@ void createAcm(System *sys, const AcmSystem &acm)
     sys->nacmAtom_ = natom;
     std::vector<uint64_t> workStart;
     uint64_t              nwork = 0;
+    sys->acmMaxBond_ = 0;
     for (size_t f = 0; f < acm.nfragment; f++)
     {
         const auto &fr = acm.fragments[f];
+        sys->acmMaxBond_ = std::max(sys->acmMaxBond_, fr.nbond);
         workStart.push_back(nwork);
-        nwork += fr.nacm*fr.nacm + fr.nbond*fr.nbond + 4*fr.nbond + fr.nacm + acmGroupSize;
+        // The matrices and vectors, and the reductions over the work-group
+        // if they are not in local memory, see System::acmSqeMemory_
+        nwork += fr.nacm*fr.nacm + fr.nbond*fr.nbond + 4*fr.nbond + fr.nacm + 2*acmGroupSize;
+    }
+    sys->acmSqeMemory_ = 1;
+    if (std::getenv("ACT_NO_GPU_SQE_LOCAL"))
+    {
+        sys->acmSqeMemory_ = 0;
+    }
+    if (std::getenv("ACT_GPU_SQE_LOCAL_ALL"))
+    {
+        bool fits = (static_cast<size_t>(sys->acmMaxBond_)*sys->acmMaxBond_ + 4*sys->acmMaxBond_)*sizeof(double) <=
+            acmSqeLocalBytes;
+        sys->acmSqeMemory_ = fits ? 2 : 1;
+    }
+    if (std::getenv("ACT_GPU_SYSTEM_INFO"))
+    {
+        uint32_t maxAcm = 0;
+        for (size_t f = 0; f < acm.nfragment; f++)
+        {
+            maxAcm = std::max(maxAcm, acm.fragments[f].nacm);
+        }
+        fprintf(stderr, "GPU system: charge generation of %zu molecules, %zu fragments, at most %u particles and "
+                "%u bonds, elimination in %s\n", acm.nmolecule, acm.nfragment, maxAcm, sys->acmMaxBond_,
+                sys->acmSqeMemory_ == 2 ? "local memory" :
+                (sys->acmSqeMemory_ == 1 ? "global memory, reductions in local memory" : "global memory"));
     }
     sys->acmMolecules_ = sys->allocate<AcmMolecule>(acm.nmolecule);
     sys->acmFragments_ = sys->allocate<AcmFragment>(acm.nfragment);
@@ -2265,6 +2765,65 @@ void createAcm(System *sys, const AcmSystem &acm)
     sys->upload(sys->acmBonds_, acm.bonds, 2*acm.nbond);
     sys->upload(sys->acmSymmetry_, acm.symmetry, natom);
     sys->upload(sys->acmWorkStart_, workStart.data(), workStart.size());
+    // The work items outside the SQE, see System::acmSplit_
+    sys->release(sys->acmFragmentMolecule_);
+    sys->release(sys->acmAtomItems_);
+    sys->release(sys->acmSymClasses_);
+    sys->release(sys->acmSymAtoms_);
+    sys->acmSplit_ = std::getenv("ACT_NO_GPU_CHARGE_SPLIT") == nullptr;
+    if (sys->acmSplit_)
+    {
+        std::vector<uint32_t>    fragmentMolecule(acm.nfragment, 0);
+        std::vector<AcmAtomItem> atomItems;
+        std::vector<AcmSymClass> symClasses;
+        std::vector<uint32_t>    symAtoms;
+        for (uint32_t m = 0; m < acm.nmolecule; m++)
+        {
+            const auto &mol = acm.molecules[m];
+            for (uint32_t fi = 0; fi < mol.nfragment; fi++)
+            {
+                uint32_t f = mol.firstFragment + fi;
+                fragmentMolecule[f] = m;
+                for (uint32_t a = 0; a < acm.fragments[f].natom; a++)
+                {
+                    atomItems.push_back({ m, f, a });
+                }
+            }
+            // The classes in the order of their first particle, each with
+            // its particles in order, as apply_symmetrized_charges sums them
+            std::map<int32_t, std::vector<uint32_t>> classes;
+            std::vector<int32_t>                     order;
+            for (uint32_t i = 0; i < mol.natom; i++)
+            {
+                int32_t s = acm.symmetry[mol.firstAtom + i];
+                if (classes.find(s) == classes.end())
+                {
+                    order.push_back(s);
+                }
+                classes[s].push_back(mol.firstAtom + i);
+            }
+            for (int32_t s : order)
+            {
+                const auto &members = classes[s];
+                if (members.size() > 1)
+                {
+                    symClasses.push_back({ m, static_cast<uint32_t>(symAtoms.size()),
+                                           static_cast<uint32_t>(members.size()) });
+                    symAtoms.insert(symAtoms.end(), members.begin(), members.end());
+                }
+            }
+        }
+        sys->nacmAtomItem_        = atomItems.size();
+        sys->nacmSymClass_        = symClasses.size();
+        sys->acmFragmentMolecule_ = sys->allocate<uint32_t>(fragmentMolecule.size());
+        sys->acmAtomItems_        = sys->allocate<AcmAtomItem>(atomItems.size());
+        sys->acmSymClasses_       = sys->allocate<AcmSymClass>(symClasses.size());
+        sys->acmSymAtoms_         = sys->allocate<uint32_t>(symAtoms.size());
+        sys->upload(sys->acmFragmentMolecule_, fragmentMolecule.data(), fragmentMolecule.size());
+        sys->upload(sys->acmAtomItems_, atomItems.data(), atomItems.size());
+        sys->upload(sys->acmSymClasses_, symClasses.data(), symClasses.size());
+        sys->upload(sys->acmSymAtoms_, symAtoms.data(), symAtoms.size());
+    }
     sys->queue_->wait_and_throw();
 }
 
@@ -2650,12 +3209,42 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     auto     dR  = sys->chargeRows_;
     auto     dCh = sys->chargesChanged_;
     auto     dHP = sys->hintParam_;
+    // Only the lists of Coulomb of the blocks whose charges changed, see compactRanges
+    auto     dPL  = sys->paramList_;
+    auto     dPLS = sys->paramListStart_;
+    auto     dPLH = sys->paramListHint_;
+    if (sys->compact_)
+    {
+        compactRanges(queue, nl, [=](uint32_t i) -> uint64_t
+        {
+            const DeviceList &l = dL[i];
+            if (!l.ownParams || l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)) || !dCh[l.block])
+            {
+                return 0;
+            }
+            return l.n;
+        }, sys->paramListCount_, dPL, dPLS, dPLH, nullptr);
+    }
     queue->parallel_for(sycl::range<1>(nparam), [=](sycl::id<1> id)
     {
         uint64_t w = id[0];
-        // The last list whose parameters start at or before w is that with
-        // them, the lists without own parameters before it start there too
-        const DeviceList &l = dL[findRangeFrom(dL, nl, w, &DeviceList::paramOffset, dHP)];
+        uint32_t li;
+        if (dPL)
+        {
+            if (w >= dPLS[nl])
+            {
+                return;
+            }
+            li = dPL[compactRange(dPLS, dPLH, &w)];
+            w += dL[li].paramOffset;
+        }
+        else
+        {
+            // The last list whose parameters start at or before w is that with
+            // them, the lists without own parameters before it start there too
+            li = findRangeFrom(dL, nl, w, &DeviceList::paramOffset, dHP);
+        }
+        const DeviceList &l = dL[li];
         if (l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)) || !dCh[l.block])
         {
             return;
@@ -2926,17 +3515,47 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
         // The energy sums of each chunk of interactions in each slot
         if (nwork > 0)
         {
+            // The sums of the lists without shells are still there if
+            // nothing but shells moved, they are summed again below
+            auto     dAL  = sys->activeList_;
+            auto     dALS = sys->activeListStart_;
+            auto     dALH = sys->activeListHint_;
+            if (sys->compact_)
+            {
+                compactRanges(queue, nl, [=](uint32_t i) -> uint64_t
+                {
+                    const DeviceList &l = dL[i];
+                    if (!dU[l.block] || (shellsOnly && !l.shells))
+                    {
+                        return 0;
+                    }
+                    return (l.n + energyChunk - 1)/energyChunk*dB[l.block].nslot;
+                }, sys->activeListCount_, dAL, dALS, dALH, sys->compactStats_);
+            }
             queue->parallel_for(sycl::range<1>(nwork), [=](sycl::id<1> id)
             {
-                uint64_t                 w  = id[0];
-                const DeviceList        &l  = dL[findRangeFrom(dL, nl, w, &DeviceList::workOffset, dHLW)];
-                const DeviceSystemBlock &b  = dB[l.block];
-                // The sums of the lists without shells are still there if
-                // nothing but shells moved, they are summed again below
-                if (!dU[l.block] || (shellsOnly && !l.shells))
+                uint64_t w = id[0];
+                uint32_t li;
+                if (dAL)
                 {
-                    return;
+                    // Only the lists in use, see compactRanges
+                    if (w >= dALS[nl])
+                    {
+                        return;
+                    }
+                    li = dAL[compactRange(dALS, dALH, &w)];
+                    w += dL[li].workOffset;
                 }
+                else
+                {
+                    li = findRangeFrom(dL, nl, w, &DeviceList::workOffset, dHLW);
+                    if (!dU[dL[li].block] || (shellsOnly && !dL[li].shells))
+                    {
+                        return;
+                    }
+                }
+                const DeviceList        &l  = dL[li];
+                const DeviceSystemBlock &b  = dB[l.block];
                 uint64_t                 local = w - l.workOffset;
                 uint64_t                 first = local / b.nslot * energyChunk;
                 uint64_t                 last  = sycl::min<uint64_t>(first + energyChunk, l.n);
@@ -3057,10 +3676,34 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
     // in order, those of the interactions without shells also separately
     if (forces && sys->natomWork_ > 0)
     {
+        auto dAB  = sys->activeBlock_;
+        auto dABS = sys->activeBlockStart_;
+        auto dABH = sys->activeBlockHint_;
+        if (sys->compact_)
+        {
+            compactRanges(queue, nb, [=](uint32_t i) -> uint64_t
+            {
+                return dU[i] ? static_cast<uint64_t>(dB[i].natom)*dB[i].nslot : 0;
+            }, sys->activeBlockCount_, dAB, dABS, dABH, sys->compactStats_ ? sys->compactStats_ + 2 : nullptr);
+        }
         queue->parallel_for(sycl::range<1>(sys->natomWork_), [=](sycl::id<1> id)
         {
-            uint64_t                 w  = id[0];
-            uint32_t                 bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::atomWorkOffset, dHAW);
+            uint64_t w = id[0];
+            uint32_t bi;
+            if (dAB)
+            {
+                // Only the blocks in use, see compactRanges
+                if (w >= dABS[nb])
+                {
+                    return;
+                }
+                bi = dAB[compactRange(dABS, dABH, &w)];
+                w += dB[bi].atomWorkOffset;
+            }
+            else
+            {
+                bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::atomWorkOffset, dHAW);
+            }
             const DeviceSystemBlock &b  = dB[bi];
             uint64_t                 local = w - b.atomWorkOffset;
             uint64_t                 c  = local % b.nslot;
@@ -4845,6 +5488,22 @@ void createChain(System *sys, const ChainSystem &c)
         total += 2*size;
     }
     sys->chainCacheSize_ = total;
+    sys->release(sys->chainKeepItems_);
+    sys->nchainKeepItem_ = 0;
+    if (std::getenv("ACT_NO_GPU_KEEP_SPLIT") == nullptr && c.nmol > 0)
+    {
+        std::vector<ChainKeepItem> items;
+        for (size_t m = 0; m < c.nmol; m++)
+        {
+            for (uint64_t i = 0; i < sys->chainSizeHost_[m]; i++)
+            {
+                items.push_back({ static_cast<uint32_t>(m), static_cast<uint32_t>(i) });
+            }
+        }
+        sys->nchainKeepItem_ = items.size();
+        sys->chainKeepItems_ = sys->allocate<ChainKeepItem>(items.size());
+        sys->upload(sys->chainKeepItems_, items.data(), items.size());
+    }
     sys->chainMols_      = sys->allocate<ChainMolecule>(c.nmol);
     sys->chainDeps_      = sys->allocate<uint32_t>(c.ndep);
     sys->chainBounds_    = sys->allocate<ChainBound>(c.nbound);
@@ -5393,6 +6052,89 @@ struct ChainView
         e0[k]      = boundNow[m];
         valid[2*m] = 1;
     }
+
+    /*! \brief Keep one value of the deviations of a molecule, as keep does for all
+     * The values of a molecule are independent, so a work item each gives
+     * what keep gives.
+     * \param[in] m     The molecule
+     * \param[in] i     The value in the set kept, below size(m)
+     * \param[in] param As keep
+     * \param[in] value As keep
+     */
+    void keepEntry(size_t m, uint64_t i, int64_t param, double value) const
+    {
+        const ChainMolecule &cm = mols[m];
+        uint64_t             sz = size(m);
+        double              *e0 = cache + entry[m];
+        double              *e1 = e0 + sz;
+        if (!active[m])
+        {
+            if (hit[m] == 1)
+            {
+                double t = e0[i];
+                e0[i]    = e1[i];
+                e1[i]    = t;
+                if (i == 0)
+                {
+                    char v          = valid[2*m];
+                    valid[2*m]      = valid[2*m + 1];
+                    valid[2*m + 1]  = v;
+                }
+            }
+            return;
+        }
+        e1[i] = e0[i];
+        if (i == 0)
+        {
+            valid[2*m + 1] = valid[2*m];
+            valid[2*m]     = 1;
+        }
+        // The value at i of the set that keep makes
+        uint64_t k = i;
+        if (k < cm.ndep)
+        {
+            uint32_t d = deps[cm.depOffset + k];
+            e0[i] = (static_cast<int64_t>(d) == param) ? value : params[cm.replica*nparam + d];
+            return;
+        }
+        k -= cm.ndep;
+        if (cm.dimer >= 0)
+        {
+            if (k < 2*ntarget)
+            {
+                e0[i] = dimerSums[2*static_cast<uint64_t>(cm.dimer)*ntarget + k];
+                return;
+            }
+            k -= 2*ntarget;
+        }
+        if (cm.monomer >= 0)
+        {
+            if (k < 2*cm.nepot)
+            {
+                e0[i] = epotTerms[2*cm.epotOffset + k];
+                return;
+            }
+            k -= 2*cm.nepot;
+        }
+        if (cm.multipole)
+        {
+            if (k < 4)
+            {
+                e0[i] = multipoles[4*m + k];
+                return;
+            }
+            k -= 4;
+        }
+        if (cm.force >= 0)
+        {
+            if (k < 2)
+            {
+                e0[i] = forceSums[2*static_cast<uint64_t>(cm.force) + k];
+                return;
+            }
+        }
+        e0[i] = boundNow[m];
+    }
 };
 
 //! The view of the chain of a system
@@ -5721,13 +6463,27 @@ void chainStepAfter(System *sys, size_t step, bool failed)
     if (v.nmol > 0 && !failed)
     {
         // The keys are those of the values tried, also if the step was rejected
-        sys->queue_->parallel_for(sycl::range<1>(v.nmol), [=](sycl::id<1> id)
+        if (sys->chainKeepItems_)
         {
-            size_t   m  = id[0];
-            size_t   rs = v.mols[m].replica*nstep + step;
-            uint32_t j  = dS[rs].param;
-            v.keep(m, j, dTr[rs]);
-        });
+            // A work item for each value of each molecule, see System::chainKeepItems_
+            auto dKI = sys->chainKeepItems_;
+            sys->queue_->parallel_for(sycl::range<1>(sys->nchainKeepItem_), [=](sycl::id<1> id)
+            {
+                const ChainKeepItem &it = dKI[id[0]];
+                size_t               rs = v.mols[it.molecule].replica*nstep + step;
+                v.keepEntry(it.molecule, it.entry, dS[rs].param, dTr[rs]);
+            });
+        }
+        else
+        {
+            sys->queue_->parallel_for(sycl::range<1>(v.nmol), [=](sycl::id<1> id)
+            {
+                size_t   m  = id[0];
+                size_t   rs = v.mols[m].replica*nstep + step;
+                uint32_t j  = dS[rs].param;
+                v.keep(m, j, dTr[rs]);
+            });
+        }
     }
 }
 
