@@ -766,6 +766,27 @@ public:
     //! The parameters of the sets of each replica, maxSetParameters each
     double                         *setValues_     = nullptr;
     uint64_t                        nset_ = 0, nrowRecipe_ = 0, nrecipeValue_ = 0, nrecipeReplica_ = 0;
+    /*! \brief Where the row recipes of each set of each replica start, see computeRecipeRows
+     * createRowRecipes sorts the recipes by set, those of replica 0 first,
+     * and puts those of Polarization last, in one more range: these rows
+     * also follow the charges of the shells. nset_*nrecipeReplica_ + 2
+     * values, nullptr if all rows are made in each update.
+     */
+    uint64_t                       *setRowStart_ = nullptr;
+    /*! \brief Whether the values of each set of each replica changed, see computeRecipeSets
+     * A step of a chain changes one parameter of each replica, and with it
+     * the values of the few sets that use it. computeRecipeRows then makes
+     * only the rows of those sets and of Polarization: the others hold what
+     * it would write. For developers, ACT_NO_GPU_ROW_SKIP makes all rows,
+     * see createRowRecipes.
+     */
+    char                           *setChanged_  = nullptr;
+    //! Whether the next computeRecipeRows makes all rows: the first, and after the host uploaded tables
+    bool                            rowsAll_     = true;
+    //! The sets whose rows are made, see compactRanges
+    uint32_t                       *changedSets_     = nullptr, *changedSetHint_ = nullptr;
+    uint32_t                       *changedSetCount_ = nullptr;
+    uint64_t                       *changedSetStart_ = nullptr;
     //! The recipes of the moving shells and the virtual sites, see createShellVsiteRecipes
     ShellRecipe                    *shellRecipes_  = nullptr;
     VsiteRecipe                    *vsiteRecipes_  = nullptr;
@@ -1859,8 +1880,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     }
     if (std::getenv("ACT_GPU_SYSTEM_INFO"))
     {
-        sys->compactStats_ = sys->allocate<uint64_t>(4);
-        queue->memset(sys->compactStats_, 0, 4*sizeof(uint64_t));
+        sys->compactStats_ = sys->allocate<uint64_t>(6);
+        queue->memset(sys->compactStats_, 0, 6*sizeof(uint64_t));
     }
     // The parameters of Coulomb of all blocks are made in the first update
     sys->chargesChanged_ = sys->allocate<char>(std::max<size_t>(nblock, 1));
@@ -1919,12 +1940,13 @@ void destroySystem(System *system)
     if (system && system->compactStats_)
     {
         // For developers, see compactRanges
-        uint64_t s[4];
+        uint64_t s[6];
         system->queue_->memcpy(s, system->compactStats_, sizeof(s)).wait();
         fprintf(stderr, "GPU system: energy kernel %lu calls, %.0f of %lu work items in use per call; "
-                "force kernel %lu calls, %.0f of %lu\n",
+                "force kernel %lu calls, %.0f of %lu; row kernel %lu calls, %.0f of %lu rows\n",
                 s[0], s[0] ? 1.0*s[1]/s[0] : 0.0, system->nwork_,
-                s[2], s[2] ? 1.0*s[3]/s[2] : 0.0, system->natomWork_);
+                s[2], s[2] ? 1.0*s[3]/s[2] : 0.0, system->natomWork_,
+                s[4], s[4] ? 1.0*s[5]/s[4] : 0.0, system->nrowRecipe_);
     }
     delete system;
 }
@@ -3038,6 +3060,12 @@ void createRowRecipes(System *sys, const SetRecipe *recipes, size_t nset, const 
     sys->release(sys->recipeFactors_);
     sys->release(sys->recipeValues_);
     sys->release(sys->setValues_);
+    sys->release(sys->setRowStart_);
+    sys->release(sys->setChanged_);
+    sys->release(sys->changedSets_);
+    sys->release(sys->changedSetHint_);
+    sys->release(sys->changedSetCount_);
+    sys->release(sys->changedSetStart_);
     sys->nset_           = nset;
     sys->nrowRecipe_     = nrow;
     sys->nrecipeValue_   = nvalue;
@@ -3048,10 +3076,51 @@ void createRowRecipes(System *sys, const SetRecipe *recipes, size_t nset, const 
     sys->recipeValues_   = sys->allocate<double>(std::max<size_t>(nvalue*nreplica, 1));
     sys->setValues_      = sys->allocate<double>(std::max<size_t>(maxSetParameters*nset*nreplica, 1));
     sys->upload(sys->recipes_, recipes, nset);
-    sys->upload(sys->rowRecipes_, rows, nrow);
     sys->upload(sys->recipeFactors_, factors, nvalue);
+    // The recipes by set, those of Polarization last, see System::setRowStart_;
+    // the ranges are counted with 32 bits, see compactRanges
+    const uint64_t nsr  = static_cast<uint64_t>(nset)*nreplica;
+    const bool     skip = nrow > 0 && nsr + 1 < std::numeric_limits<uint32_t>::max() &&
+        !std::getenv("ACT_NO_GPU_ROW_SKIP");
+    if (skip)
+    {
+        const auto range = [nset, nsr](const RowRecipe &r) -> uint64_t
+        {
+            return r.charge >= 0 ? nsr : r.replica*static_cast<uint64_t>(nset) + r.set;
+        };
+        std::vector<uint64_t> start(nsr + 2, 0);
+        for (size_t i = 0; i < nrow; i++)
+        {
+            start[range(rows[i]) + 1]++;
+        }
+        for (uint64_t k = 0; k < nsr + 1; k++)
+        {
+            start[k + 1] += start[k];
+        }
+        std::vector<uint64_t>  next(start.begin(), start.end() - 1);
+        std::vector<RowRecipe> sorted(nrow);
+        for (size_t i = 0; i < nrow; i++)
+        {
+            sorted[next[range(rows[i])]++] = rows[i];
+        }
+        sys->setRowStart_     = sys->allocate<uint64_t>(nsr + 2);
+        sys->setChanged_      = sys->allocate<char>(std::max<uint64_t>(nsr, 1));
+        sys->changedSets_     = sys->allocate<uint32_t>(nsr + 1);
+        sys->changedSetHint_  = sys->allocate<uint32_t>(nrow/wavefrontSize + 1);
+        sys->changedSetCount_ = sys->allocate<uint32_t>(compactSpaceSize(nsr + 1));
+        sys->changedSetStart_ = sys->allocate<uint64_t>(nsr + 2);
+        sys->upload(sys->rowRecipes_, sorted.data(), nrow);
+        sys->upload(sys->setRowStart_, start.data(), nsr + 2);
+        // The local vectors are gone after this function
+        sys->queue_->wait_and_throw();
+    }
+    else
+    {
+        sys->upload(sys->rowRecipes_, rows, nrow);
+    }
     sys->queue_->wait_and_throw();
     sys->recipeValuesChanged_ = false;
+    sys->rowsAll_             = true;
 }
 
 void createShellVsiteRecipes(System *sys, const ShellRecipe *shells, size_t nshell,
@@ -3090,13 +3159,30 @@ static void computeRecipeSets(System *sys)
     auto     dF   = sys->recipeFactors_;
     auto     dV   = sys->recipeValues_;
     auto     dS   = sys->setValues_;
+    auto     dCh  = sys->setChanged_;
     if (nset > 0)
     {
         sys->queue_->parallel_for(sycl::range<1>(nset*sys->nrecipeReplica_), [=](sycl::id<1> id)
         {
             uint64_t w = id[0];
             uint64_t r = w / nset;
-            (void) evaluateRecipe<SyclMath>(dR[w - r*nset], dV + r*nv, dF, dS + maxSetParameters*w);
+            double  *v = dS + maxSetParameters*w;
+            double   old[maxSetParameters];
+            for (uint32_t k = 0; k < maxSetParameters; k++)
+            {
+                old[k] = v[k];
+            }
+            (void) evaluateRecipe<SyclMath>(dR[w - r*nset], dV + r*nv, dF, v);
+            if (dCh)
+            {
+                // Bit by bit, see System::setChanged_
+                bool same = true;
+                for (uint32_t k = 0; k < maxSetParameters; k++)
+                {
+                    same = same && sycl::bit_cast<uint64_t>(old[k]) == sycl::bit_cast<uint64_t>(v[k]);
+                }
+                dCh[w] = same ? 0 : 1;
+            }
         });
     }
 }
@@ -3188,9 +3274,35 @@ static void computeRecipeRows(System *sys, double coulomb)
     uint32_t nl     = sys->nlist_;
     if (sys->nrowRecipe_ > 0)
     {
+        // Only the rows of the sets that changed and those of Polarization,
+        // see System::setChanged_, after all rows once
+        const bool     skip = sys->setChanged_ && !sys->rowsAll_;
+        const auto     nsr  = static_cast<uint32_t>(nset*sys->nrecipeReplica_);
+        auto           dRS  = sys->setRowStart_;
+        auto           dCS  = skip ? sys->changedSets_ : nullptr;
+        auto           dCSS = sys->changedSetStart_;
+        auto           dCSH = sys->changedSetHint_;
+        if (skip)
+        {
+            auto dCh = sys->setChanged_;
+            compactRanges(queue, nsr + 1, [=](uint32_t k) -> uint64_t
+            {
+                return k == nsr || dCh[k] ? dRS[k + 1] - dRS[k] : 0;
+            }, sys->changedSetCount_, dCS, dCSS, dCSH, sys->compactStats_ ? sys->compactStats_ + 4 : nullptr);
+        }
         queue->parallel_for(sycl::range<1>(sys->nrowRecipe_), [=](sycl::id<1> id)
         {
-            const RowRecipe &rr = dRR[id[0]];
+            uint64_t w = id[0];
+            if (dCS)
+            {
+                if (w >= dCSS[nsr + 1])
+                {
+                    return;
+                }
+                uint32_t k = compactRange(dCSS, dCSH, &w);
+                w += dRS[dCS[k]];
+            }
+            const RowRecipe &rr = dRR[w];
             const double    *p  = dS + maxSetParameters*(rr.replica*nset + rr.set);
             float           *t  = dT + 8*rr.row;
             float            old[8];
@@ -3226,6 +3338,7 @@ static void computeRecipeRows(System *sys, double coulomb)
                 }
             }
         });
+        sys->rowsAll_ = false;
     }
     // The force constants of the moving shells, as addShellFragment in forces_simd.cpp
     auto dSR = sys->shellRecipes_;
@@ -3297,6 +3410,8 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     {
         sys->upload(sys->tables_, tables, 8*sys->ntable_);
         allListsDirty(sys);
+        // The rows of the recipes too, see System::rowsAll_
+        sys->rowsAll_ = true;
     }
     if (charges)
     {

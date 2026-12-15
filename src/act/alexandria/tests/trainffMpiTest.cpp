@@ -2100,6 +2100,22 @@ TEST_F(TrainFFMpiTest, ListReuseGpu)
     compareGpuTrainings(&fileManager(), "elec-before", options, options, "ACT_NO_GPU_ELEC_BEFORE");
 }
 
+// Test: In the chain on the GPU, only the rows of the parameter tables whose
+// parameters changed and those of the shells, which follow the charges, are
+// made again (ACT_NO_GPU_ROW_SKIP makes all). A training gives the result of
+// making them all.
+TEST_F(TrainFFMpiTest, RowSkipGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "row-skip", options, options, "ACT_NO_GPU_ROW_SKIP");
+}
+
 // Test: With the forces on the atoms as a target, the GPU trains alcohol
 // monomers on their potential energies and forces: it computes the
 // deviations of the forces, and molecules whose parameters did not change
