@@ -50,6 +50,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1110,6 +1111,23 @@ public:
     HostArray<SplitUnit>            splitUnitsHost_[2];
     //! For developers: the calls and the work items in use of the energy and the force kernel, see destroySystem
     uint64_t                       *compactStats_     = nullptr;
+    /*! \brief Whether the energy sums of each list must be made again, see computeBlocksLow
+     * A list whose parameters, charges and coordinates did not change since
+     * its sums were made keeps those. A table row that computeRecipeRows
+     * changes, a change of the charges of a list with its own parameters and
+     * a change of a virtual site of its block set it, as does anything the
+     * host uploads; the sums of the list clear it. Lists without shells that
+     * did not change are then not computed before the relaxation in the
+     * chain, see computeBlocksKeep. For developers, ACT_NO_GPU_LIST_REUSE
+     * computes them all, see createSystem.
+     */
+    char                           *listDirty_        = nullptr;
+    /*! \brief Whether the deviations use the energies of each list before the relaxation, see createDeviations
+     * Only those of the electrostatic types are, see computeDeviations, so the
+     * other lists with shells are not computed before the relaxation in the
+     * chain. For developers, ACT_NO_GPU_ELEC_BEFORE computes them all.
+     */
+    char                           *listBefore_       = nullptr;
 };
 
 //! The most interactions and particles of the slots left in a relaxation computed side by side, see SplitUnit
@@ -1783,6 +1801,11 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->upload(sys->atomStart_, atomStart.data(), atomStart.size());
     sys->upload(sys->atomEntries_, atomEntries.data(), atomEntries.size());
     sys->split_ = std::getenv("ACT_NO_GPU_SPLIT") == nullptr;
+    if (std::getenv("ACT_NO_GPU_LIST_REUSE") == nullptr && sys->nlist_ > 0)
+    {
+        sys->listDirty_ = sys->allocate<char>(sys->nlist_);
+        sys->queue_->memset(sys->listDirty_, 1, sys->nlist_);
+    }
     if (sys->split_)
     {
         sys->shellRowsHost_  = shellRows;
@@ -2033,6 +2056,15 @@ constexpr uint32_t acmGroupSize = 64;
 
 //! The most local memory of the elimination of the SQE of a fragment, see System::acmSqeMemory_
 constexpr size_t acmSqeLocalBytes = 32768;
+
+//! The energy sums of all lists must be made again, see System::listDirty_
+static void allListsDirty(System *sys)
+{
+    if (sys->listDirty_)
+    {
+        sys->queue_->memset(sys->listDirty_, 1, sys->nlist_);
+    }
+}
 
 //! The charges of all blocks changed, see System::chargesChanged_
 static void allChargesChanged(System *sys)
@@ -3142,6 +3174,10 @@ static void computeRecipeRows(System *sys, double coulomb)
     auto dRR = sys->rowRecipes_;
     auto dT  = sys->tables_;
     auto dQ  = sys->charges_;
+    // The lists whose rows change, see System::listDirty_
+    auto     dDirty = sys->listDirty_;
+    auto     dL     = sys->lists_;
+    uint32_t nl     = sys->nlist_;
     if (sys->nrowRecipe_ > 0)
     {
         queue->parallel_for(sycl::range<1>(sys->nrowRecipe_), [=](sycl::id<1> id)
@@ -3149,6 +3185,11 @@ static void computeRecipeRows(System *sys, double coulomb)
             const RowRecipe &rr = dRR[id[0]];
             const double    *p  = dS + maxSetParameters*(rr.replica*nset + rr.set);
             float           *t  = dT + 8*rr.row;
+            float            old[8];
+            for (int k = 0; k < 8; k++)
+            {
+                old[k] = t[k];
+            }
             if (rr.bonded)
             {
                 rows::bondedRow(static_cast<BondedKernel>(rr.kernel), p, dR[rr.set].n, t);
@@ -3160,6 +3201,20 @@ static void computeRecipeRows(System *sys, double coulomb)
                 {
                     // As stageRows
                     t[7] = 1;
+                }
+            }
+            if (dDirty)
+            {
+                // Bit by bit, such that a row that stays NaN is not a change
+                bool same = true;
+                for (int k = 0; k < 8; k++)
+                {
+                    same = same && sycl::bit_cast<uint32_t>(old[k]) == sycl::bit_cast<uint32_t>(t[k]);
+                }
+                if (!same)
+                {
+                    // The list whose table holds the row: the last that starts at or before it
+                    dDirty[findRange(dL, nl, rr.row, &DeviceList::tableOffset)] = 1;
                 }
             }
         });
@@ -3186,16 +3241,29 @@ static void computeRecipeRows(System *sys, double coulomb)
     auto dVS = sys->vsites_;
     if (sys->nvsiteRecipe_ > 0)
     {
+        auto dFL = sys->firstListDev_;
         queue->parallel_for(sycl::range<1>(sys->nvsiteRecipe_), [=](sycl::id<1> id)
         {
-            const VsiteRecipe &vr = dVR[id[0]];
-            const double      *p  = dS + maxSetParameters*(vr.replica*nset + vr.set);
-            VsiteEntry        &ve = dVS[vr.vsite].entry;
+            const VsiteRecipe &vr      = dVR[id[0]];
+            const double      *p       = dS + maxSetParameters*(vr.replica*nset + vr.set);
+            VsiteEntry        &ve      = dVS[vr.vsite].entry;
+            bool               changed = false;
             for (int k = 0; k < 3; k++)
             {
                 if (vr.index[k] >= 0)
                 {
-                    ve.p[k] = static_cast<float>(vr.factor[k]*p[vr.index[k]]);
+                    float v = static_cast<float>(vr.factor[k]*p[vr.index[k]]);
+                    changed = changed || sycl::bit_cast<uint32_t>(v) != sycl::bit_cast<uint32_t>(ve.p[k]);
+                    ve.p[k] = v;
+                }
+            }
+            if (changed && dDirty)
+            {
+                // The site moves, and with it the energies of all lists of its block
+                uint32_t b = dVS[vr.vsite].block;
+                for (uint32_t li = dFL[b]; li < dFL[b+1]; li++)
+                {
+                    dDirty[li] = 1;
                 }
             }
         });
@@ -3209,6 +3277,7 @@ void setChargeRows(System *sys, const unsigned char *rows)
     sys->chargeRows_ = sys->allocate<unsigned char>(2*sys->ncharge_);
     sys->upload(sys->chargeRows_, rows, 2*sys->ncharge_);
     allChargesChanged(sys);
+    allListsDirty(sys);
     sys->queue_->wait_and_throw();
 }
 
@@ -3219,12 +3288,14 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     if (tables)
     {
         sys->upload(sys->tables_, tables, 8*sys->ntable_);
+        allListsDirty(sys);
     }
     if (charges)
     {
         sys->upload(sys->charges_, charges, 4*sys->ncharge_);
         allChargesChanged(sys);
         acmInputChanged(sys);
+        allListsDirty(sys);
     }
     // The sets of the recipes, of which the coordinates of the charge
     // generation may follow, and the rows after the charges of the shells
@@ -3270,6 +3341,7 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     auto     dR  = sys->chargeRows_;
     auto     dCh = sys->chargesChanged_;
     auto     dHP = sys->hintParam_;
+    auto     dDirty = sys->listDirty_;
     // Only the lists of Coulomb of the blocks whose charges changed, see compactRanges
     auto     dPL  = sys->paramList_;
     auto     dPLS = sys->paramListStart_;
@@ -3309,6 +3381,11 @@ void updateParameters(System *sys, const float *tables, const double *charges,
         if (l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)) || !dCh[l.block])
         {
             return;
+        }
+        if (dDirty)
+        {
+            // Its charges changed, see System::listDirty_
+            dDirty[li] = 1;
         }
         // As gpuPairEntry
         const DevicePair &pe  = dP[l.entryOffset + w - l.paramOffset];
@@ -3361,11 +3438,18 @@ void updateVsites(System *sys, const VsiteEntry *vsites, size_t n)
     {
         throw std::runtime_error("updateVsites: the number of virtual sites changed");
     }
+    bool changed = false;
     for (size_t v = 0; v < n; v++)
     {
+        changed = changed || std::memcmp(&sys->vsitesHost_[v].entry, &vsites[v], sizeof(VsiteEntry)) != 0;
         sys->vsitesHost_[v].entry = vsites[v];
     }
     sys->upload(sys->vsites_, sys->vsitesHost_.data(), n);
+    if (changed)
+    {
+        // The virtual sites move, and with them the energies of their interactions
+        allListsDirty(sys);
+    }
 }
 
 void constructVsites(System *sys)
@@ -3572,6 +3656,22 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
             sys->upload(sys->energyStart_, eStart.data(), nb);
         }
         auto dES = keep ? sys->fixedStart_ : sys->energyStart_;
+        // The lists computed: before the relaxation in the chain, see
+        // computeBlocksKeep, only those with shells whose energies before it
+        // the deviations use, see System::listBefore_, and those without
+        // shells whose sums must be made again, see System::listDirty_
+        const bool before   = keep && keep == sys->energiesBefore_ && !shellsOnly;
+        auto       dLB      = before ? sys->listBefore_ : nullptr;
+        auto       dDirty   = sys->listDirty_;
+        auto       dReuse   = before ? dDirty : nullptr;
+        const auto computed = [=](const DeviceList &l, uint32_t li) -> bool
+        {
+            if (!dU[l.block] || (shellsOnly && !l.shells))
+            {
+                return false;
+            }
+            return l.shells ? (!dLB || dLB[li]) : (!dReuse || dReuse[li]);
+        };
         uint64_t nwork = sys->nwork_, nlistSlot = sys->nlistSlot_;
         // The energy sums of each chunk of interactions in each slot
         if (nwork > 0)
@@ -3586,7 +3686,7 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                 compactRanges(queue, nl, [=](uint32_t i) -> uint64_t
                 {
                     const DeviceList &l = dL[i];
-                    if (!dU[l.block] || (shellsOnly && !l.shells))
+                    if (!computed(l, i))
                     {
                         return 0;
                     }
@@ -3610,7 +3710,7 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                 else
                 {
                     li = findRangeFrom(dL, nl, w, &DeviceList::workOffset, dHLW);
-                    if (!dU[dL[li].block] || (shellsOnly && !dL[li].shells))
+                    if (!computed(dL[li], li))
                     {
                         return;
                     }
@@ -3669,13 +3769,19 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
         {
             queue->parallel_for(sycl::range<1>(nlistSlot), [=](sycl::id<1> id)
             {
-                uint64_t                 s = id[0];
-                const DeviceList        &l = dL[findRangeFrom(dL, nl, s, &DeviceList::listSlotOffset, dHLS)];
-                const DeviceSystemBlock &b = dB[l.block];
-                uint64_t                 c = s - l.listSlotOffset;
+                uint64_t                 s  = id[0];
+                uint32_t                 li = findRangeFrom(dL, nl, s, &DeviceList::listSlotOffset, dHLS);
+                const DeviceList        &l  = dL[li];
+                const DeviceSystemBlock &b  = dB[l.block];
+                uint64_t                 c  = s - l.listSlotOffset;
                 if (!dU[l.block])
                 {
                     return;
+                }
+                if (c == 0 && dDirty && computed(l, li))
+                {
+                    // Its sums are made now
+                    dDirty[li] = 0;
                 }
                 for (uint32_t t = 0; t < pairEnergyTerms; t++)
                 {
@@ -4890,6 +4996,7 @@ void copyCoordinates(System *sys, size_t from, size_t to, const uint32_t *pairs,
     {
         return;
     }
+    allListsDirty(sys);
     // The pairs and the slots, freed at the end of the call
     auto dPairs = sycl::malloc_device<uint32_t>(2*n + bt.nslot, *sys->queue_);
     if (!dPairs)
@@ -4934,6 +5041,7 @@ void restoreCoordinates(System *sys, size_t block)
     if (sys->saved_[block])
     {
         sys->queue_->memcpy(sys->x_ + b.xOffset, sys->saved_[block], 3*b.natom*b.stride*sizeof(int64_t));
+        allListsDirty(sys);
     }
 }
 
@@ -5080,6 +5188,67 @@ void createDeviations(System *sys, const DeviationSystem &d)
     sys->release(sys->devForceTerms_);
     sys->release(sys->devForceSums_);
     sys->dev_               = d;
+    // The lists whose energies before the relaxation the deviations use:
+    // those of the energy arrays of the electrostatic types of the dimers
+    // and of the types of their monomers that match those, see computeDeviations
+    sys->release(sys->listBefore_);
+    if (std::getenv("ACT_NO_GPU_ELEC_BEFORE") == nullptr && sys->nlist_ > 0)
+    {
+        std::vector<std::vector<char>> need(nb);
+        for (uint32_t b = 0; b < nb; b++)
+        {
+            need[b].assign(sys->blocksHost_[b].nenergy, 0);
+        }
+        auto mark = [&need](uint32_t b, const DeviationType &t)
+        {
+            auto &n = need[b];
+            if (t.kind == deviationEpot)
+            {
+                std::fill(n.begin(), n.end(), 1);
+                return;
+            }
+            for (int32_t src : { t.source, t.kind == deviationExchange ? t.source2 : -1 })
+            {
+                if (src >= 0 && static_cast<size_t>(src)/pairEnergyTerms < n.size())
+                {
+                    n[src/pairEnergyTerms] = 1;
+                }
+            }
+        };
+        for (size_t k = 0; k < d.ndimer; k++)
+        {
+            const auto &dm = d.dimers[k];
+            uint32_t    t0 = d.blockFirstType[dm.dimer];
+            uint32_t    nt = d.blockFirstType[dm.dimer + 1] - t0;
+            for (uint32_t i = 0; i < nt; i++)
+            {
+                if (!(d.types[t0 + i].role & deviationElec))
+                {
+                    continue;
+                }
+                mark(dm.dimer, d.types[t0 + i]);
+                for (int j = 0; j < 2; j++)
+                {
+                    uint32_t m  = dm.monomer[j];
+                    int32_t  mi = d.matches[dm.matchOffset + 2*i + j];
+                    if (m != noBlock && mi >= 0)
+                    {
+                        mark(m, d.types[d.blockFirstType[m] + mi]);
+                    }
+                }
+            }
+        }
+        std::vector<char> before(sys->nlist_, 0);
+        for (uint32_t li = 0; li < sys->nlist_; li++)
+        {
+            const auto &l = sys->listsHost_[li];
+            const auto &n = need[l.block];
+            before[li]    = l.energyIndex < n.size() ? n[l.energyIndex] : 1;
+        }
+        sys->listBefore_ = sys->allocate<char>(sys->nlist_);
+        sys->upload(sys->listBefore_, before.data(), sys->nlist_);
+        sys->queue_->wait_and_throw();
+    }
     sys->devTypes_          = sys->allocate<DeviationType>(d.blockFirstType[nb]);
     sys->devBlockFirstType_ = sys->allocate<uint32_t>(nb + 1);
     sys->devSlotOfConf_     = sys->allocate<uint32_t>(nconf);

@@ -2082,6 +2082,24 @@ TEST_F(TrainFFMpiTest, SplitLoopsGpu)
     compareGpuTrainings(&fileManager(), "split-loops-floor", floor, floor, "ACT_NO_GPU_SPLIT");
 }
 
+// Test: Before the relaxation in the chain on the GPU, the lists with shells
+// whose energies before it the deviations do not use (ACT_NO_GPU_ELEC_BEFORE),
+// and the lists without shells whose parameters, charges and coordinates did
+// not change since their energies were computed (ACT_NO_GPU_LIST_REUSE), are
+// not computed. A training gives the result of computing them all.
+TEST_F(TrainFFMpiTest, ListReuseGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "list-reuse", options, options, "ACT_NO_GPU_LIST_REUSE");
+    compareGpuTrainings(&fileManager(), "elec-before", options, options, "ACT_NO_GPU_ELEC_BEFORE");
+}
+
 // Test: With the forces on the atoms as a target, the GPU trains alcohol
 // monomers on their potential energies and forces: it computes the
 // deviations of the forces, and molecules whose parameters did not change
