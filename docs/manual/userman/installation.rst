@@ -618,6 +618,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | parameters of each interaction of a particle from the lists    |
    |                         | of the interactions, instead of from a record of each.         |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_RELAX_ACTIVE | The kernels of each iteration of a relaxation on the GPU run   |
+   |                         | over all conformations, instead of over those left at the      |
+   |                         | last poll.                                                     |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_RELAX_ONCE   | In a step of a Monte Carlo chain on the GPU, the shells of     |
    |                         | the monomers are relaxed and then those of the dimers,         |
    |                         | instead of all in one pass.                                    |

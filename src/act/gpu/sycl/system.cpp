@@ -192,6 +192,18 @@ struct DeviceShellGroup
     uint32_t lanes;
 };
 
+/*! \brief A slot left in a relaxation, see relaxBlocks
+ * After a poll, the kernels of an iteration run over these slots only:
+ * the slots that are done stay done. Where the work items of the squared
+ * forces and step products and of the moves of each start, one after the
+ * other.
+ */
+struct ActiveSlot
+{
+    uint32_t block, slot;
+    uint64_t shellWork, moveWork;
+};
+
 //! No slot, see DeviationConf
 constexpr uint32_t noSlot = 0xffffffff;
 
@@ -1155,6 +1167,13 @@ public:
      * ACT_NO_GPU_EARLY_POLL asks after the forces, see relaxBlocks.
      */
     bool                            earlyPoll_       = true;
+    /*! \brief The slots left at the last poll of a relaxation, see ActiveSlot
+     * For developers, ACT_NO_GPU_RELAX_ACTIVE runs the kernels of each
+     * iteration over all slots, see relaxBlocks.
+     */
+    bool                            relaxActive_     = true;
+    ActiveSlot                     *activeSlots_     = nullptr;
+    HostArray<ActiveSlot>           activeSlotsHost_;
     std::vector<uint32_t>           shellRowsHost_;
     std::vector<uint64_t>           shellStartHost_, atomStartHost_;
     //! The units of the shells and of the atoms, see makeSplitUnits
@@ -1854,7 +1873,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->upload(sys->atomStart_, atomStart.data(), atomStart.size());
     sys->upload(sys->atomEntries_, atomEntries.data(), atomEntries.size());
     sys->split_     = std::getenv("ACT_NO_GPU_SPLIT") == nullptr;
-    sys->earlyPoll_ = std::getenv("ACT_NO_GPU_EARLY_POLL") == nullptr;
+    sys->earlyPoll_    = std::getenv("ACT_NO_GPU_EARLY_POLL") == nullptr;
+    sys->relaxActive_  = std::getenv("ACT_NO_GPU_RELAX_ACTIVE") == nullptr;
     if (std::getenv("ACT_NO_GPU_LIST_REUSE") == nullptr && sys->nlist_ > 0)
     {
         sys->listDirty_ = sys->allocate<char>(sys->nlist_);
@@ -4353,6 +4373,38 @@ static void splitForces(System *sys, uint32_t nunit, uint64_t nwork, bool shells
     });
 }
 
+/*! \brief List the slots that are not done and upload them, see ActiveSlot
+ * \param[in]  sys        The system
+ * \param[in]  done       Whether each slot is done, on the host
+ * \param[out] shellWork  The work items of the squared forces and step products
+ * \param[out] moveWork   The work items of the moves
+ * \return the number of slots
+ */
+static uint32_t makeActiveSlots(System *sys, const char *done, uint64_t *shellWork, uint64_t *moveWork)
+{
+    const auto &bh    = sys->blocksHost_;
+    ActiveSlot *slots = sys->activeSlotsHost_.reserve(*sys->queue_, sys->nslotAll_);
+    uint32_t    n     = 0;
+    *shellWork = 0;
+    *moveWork  = 0;
+    for (uint32_t b = 0; b < bh.size(); b++)
+    {
+        const auto &db = bh[b];
+        for (uint32_t c = 0; c < db.nslot; c++)
+        {
+            if (done[db.slotOffset + c])
+            {
+                continue;
+            }
+            slots[n++]  = { b, c, *shellWork, *moveWork };
+            *shellWork += db.nforceShell + db.nmovingShell;
+            *moveWork  += db.nmovingShell;
+        }
+    }
+    sys->upload(sys->activeSlots_, slots, n);
+    return n;
+}
+
 void relaxBlocks(System *sys, const char *use, const char *relax,
                  const RelaxSettings &settings, size_t *nComputed, bool *notFinite,
                  size_t *nFailed)
@@ -4611,6 +4663,15 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
         shellForces();
     }
     char *hWant = shellStart ? sys->wantHost_.reserve(*queue, nslotAll) : nullptr;
+    // After a poll, the slots left, over which the kernels of an iteration
+    // run until the next, see ActiveSlot
+    if (sys->relaxActive_ && !sys->activeSlots_)
+    {
+        sys->activeSlots_ = sys->allocate<ActiveSlot>(nslotAll);
+    }
+    auto     dAct            = sys->relaxActive_ ? sys->activeSlots_ : nullptr;
+    uint32_t nactive         = 0;
+    uint64_t activeShellWork = 0, activeMoveWork = 0;
     int  iter       = 1;
     bool allDone    = false;
     int  nsubmitted = 0;
@@ -4621,62 +4682,77 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     while (iter < settings.maxIter + (anyWaited ? checkEvery : 0) && !allDone)
     {
         // The squared forces of the shells and the step products, see relaxation.cpp
-        if (sys->nshellWork_ > 0)
+        // Of part k of slot c of block bi, see ActiveSlot
+        const auto shellItem = [=](uint32_t bi, uint64_t c, uint64_t k)
+        {
+            const DeviceSystemBlock &b = dB[bi];
+            if (dDone[b.slotOffset + c])
+            {
+                return;
+            }
+            uint64_t     st = b.stride;
+            const float *f  = dF + b.xOffset + c;
+            if (k < b.nforceShell)
+            {
+                const ForceShell &fs = dFS[b.firstForceShell + k];
+                float  fv[3] = { f[(3*fs.shell)*st], f[(3*fs.shell+1)*st], f[(3*fs.shell+2)*st] };
+                double f2    = fv[0]*fv[0] + fv[1]*fv[1] + fv[2]*fv[2];
+                if (fs.wall)
+                {
+                    const int64_t *x = dX + b.xOffset + c;
+                    float d[3];
+                    for (int m = 0; m < 3; m++)
+                    {
+                        d[m] = toNm(difference(x[(3*fs.shell+m)*st], x[(3*fs.parent+m)*st]));
+                    }
+                    double dx2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+                    double fdx = fv[0]*d[0] + fv[1]*d[1] + fv[2]*d[2];
+                    if (dx2 >= atWall && fdx > 0)
+                    {
+                        // Converged if small compared to the force, from
+                        // the cross product, see shellForce2
+                        double c0 = static_cast<double>(fv[1])*d[2] - static_cast<double>(fv[2])*d[1];
+                        double c1 = static_cast<double>(fv[2])*d[0] - static_cast<double>(fv[0])*d[2];
+                        double c2 = static_cast<double>(fv[0])*d[1] - static_cast<double>(fv[1])*d[0];
+                        double fperp2 = (c0*c0 + c1*c1 + c2*c2)/dx2;
+                        f2 = (fperp2 <= wallAngle2*f2) ? 0.0 : fperp2;
+                    }
+                }
+                dPF2[b.forceShellPartOffset + k*b.nslot + c] = f2;
+            }
+            else
+            {
+                uint64_t     km = k - b.nforceShell;
+                uint32_t     a  = dMS[b.firstMovingShell + km].shell;
+                const float *dx = dDx + b.xOffset + c;
+                float        p  = 0;
+                for (int m = 0; m < 3; m++)
+                {
+                    p += dx[(3*a+m)*st]*f[(3*a+m)*st];
+                }
+                dPA[b.movingShellPartOffset + km*b.nslot + c] = p;
+            }
+        };
+        if (nactive > 0)
+        {
+            if (activeShellWork > 0)
+            {
+                queue->parallel_for(sycl::range<1>(activeShellWork), [=](sycl::id<1> id)
+                {
+                    const ActiveSlot &as = dAct[findRange(dAct, nactive, id[0], &ActiveSlot::shellWork)];
+                    shellItem(as.block, as.slot, id[0] - as.shellWork);
+                });
+            }
+        }
+        else if (sys->nshellWork_ > 0)
         {
             queue->parallel_for(sycl::range<1>(sys->nshellWork_), [=](sycl::id<1> id)
             {
-                uint64_t                 w  = id[0];
-                uint32_t                 bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::shellWorkOffset, dHSW);
-                const DeviceSystemBlock &b  = dB[bi];
-                uint64_t local = w - b.shellWorkOffset;
-                uint64_t c     = local % b.nslot;
-                uint64_t k     = local / b.nslot;
-                if (dDone[b.slotOffset + c])
-                {
-                    return;
-                }
-                uint64_t     st = b.stride;
-                const float *f  = dF + b.xOffset + c;
-                if (k < b.nforceShell)
-                {
-                    const ForceShell &fs = dFS[b.firstForceShell + k];
-                    float  fv[3] = { f[(3*fs.shell)*st], f[(3*fs.shell+1)*st], f[(3*fs.shell+2)*st] };
-                    double f2    = fv[0]*fv[0] + fv[1]*fv[1] + fv[2]*fv[2];
-                    if (fs.wall)
-                    {
-                        const int64_t *x = dX + b.xOffset + c;
-                        float d[3];
-                        for (int m = 0; m < 3; m++)
-                        {
-                            d[m] = toNm(difference(x[(3*fs.shell+m)*st], x[(3*fs.parent+m)*st]));
-                        }
-                        double dx2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
-                        double fdx = fv[0]*d[0] + fv[1]*d[1] + fv[2]*d[2];
-                        if (dx2 >= atWall && fdx > 0)
-                        {
-                            // Converged if small compared to the force, from
-                            // the cross product, see shellForce2
-                            double c0 = static_cast<double>(fv[1])*d[2] - static_cast<double>(fv[2])*d[1];
-                            double c1 = static_cast<double>(fv[2])*d[0] - static_cast<double>(fv[0])*d[2];
-                            double c2 = static_cast<double>(fv[0])*d[1] - static_cast<double>(fv[1])*d[0];
-                            double fperp2 = (c0*c0 + c1*c1 + c2*c2)/dx2;
-                            f2 = (fperp2 <= wallAngle2*f2) ? 0.0 : fperp2;
-                        }
-                    }
-                    dPF2[b.forceShellPartOffset + k*b.nslot + c] = f2;
-                }
-                else
-                {
-                    uint64_t     km = k - b.nforceShell;
-                    uint32_t     a  = dMS[b.firstMovingShell + km].shell;
-                    const float *dx = dDx + b.xOffset + c;
-                    float        p  = 0;
-                    for (int m = 0; m < 3; m++)
-                    {
-                        p += dx[(3*a+m)*st]*f[(3*a+m)*st];
-                    }
-                    dPA[b.movingShellPartOffset + km*b.nslot + c] = p;
-                }
+                uint64_t                 w     = id[0];
+                uint32_t                 bi    = findRangeFrom(dB, nb, w, &DeviceSystemBlock::shellWorkOffset, dHSW);
+                const DeviceSystemBlock &b     = dB[bi];
+                uint64_t                 local = w - b.shellWorkOffset;
+                shellItem(bi, local % b.nslot, local / b.nslot);
             });
         }
         // The convergence and the step of each fragment in each slot, and
@@ -4686,15 +4762,14 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
         // The iterations of a slot, without those it waited
         const int nsub   = nsubmitted;
         const int budget = settings.maxIter - 1;
-        queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
+        // Of slot s of block bi
+        const auto slotItem = [=](uint64_t s, uint32_t bi)
         {
-            uint64_t s = id[0];
             if (dDone[s])
             {
                 dH[s] = dDone[s];
                 return;
             }
-            uint32_t                 bi = findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS);
             const DeviceSystemBlock &b  = dB[bi];
             uint64_t                 c  = s - b.slotOffset;
             uint64_t                 st = b.stride;
@@ -4822,7 +4897,25 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             }
             dDone[s] = converged ? 1 : 0;
             dH[s]    = dDone[s];
-        });
+        };
+        if (nactive > 0)
+        {
+            // The slots that are not listed are done
+            queue->memset(dH, 1, nslotAll);
+            queue->parallel_for(sycl::range<1>(nactive), [=](sycl::id<1> id)
+            {
+                const ActiveSlot &as = dAct[id[0]];
+                slotItem(dB[as.block].slotOffset + as.slot, as.block);
+            });
+        }
+        else
+        {
+            queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
+            {
+                uint64_t s = id[0];
+                slotItem(s, dDone[s] ? 0 : findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS));
+            });
+        }
         nsubmitted++;
         // Whether the GPU is asked after this iteration whether all slots are
         // done. It is asked before the shells move, see System::earlyPoll_:
@@ -4848,6 +4941,11 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 // until the next poll
                 splitShellWork = makeSplitUnits(sys, [hDone](uint64_t s) { return hDone[s] == 0; },
                                                 true, &nsplitShell);
+                // and all that the other kernels of an iteration need
+                if (dAct)
+                {
+                    nactive = makeActiveSlots(sys, hDone, &activeShellWork, &activeMoveWork);
+                }
             }
         };
         const bool early = pollNow && sys->earlyPoll_;
@@ -4858,124 +4956,139 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
         if (!(early && allDone))
         {
             // Move the shells of the fragments that did not converge
-            if (sys->nmovingPart_ > 0)
+            // Of moving shell k of slot c of block bi
+            const auto moveItem = [=](uint32_t bi, uint64_t c, uint64_t k)
+            {
+                const DeviceSystemBlock &b = dB[bi];
+                uint64_t s     = b.slotOffset + c;
+                const FragmentState &state = dSt[2*s + dMF[b.firstMovingShell + k]];
+                if (dDone[s] || !state.moving)
+                {
+                    return;
+                }
+                uint64_t           st   = b.stride;
+                int64_t           *x    = dX + b.xOffset + c;
+                const float       *f    = dF + b.xOffset + c;
+                float             *dx   = dDx + b.xOffset + c;
+                const MovingShell &ms   = dMS[b.firstMovingShell + k];
+                double             step = state.step;
+                bool               valid = true;
+                int64_t *xs = x + 3*ms.shell*st;
+                float    fs[3];
+                int64_t  xold[3];
+                for (int m = 0; m < 3; m++)
+                {
+                    fs[m]   = f[(3*ms.shell+m)*st];
+                    xold[m] = xs[m*st];
+                }
+                double disp[3];
+                double rcs = 0;
+                if (ms.fcHyper == 0)
+                {
+                    double scale = step*(1/ms.fcShell);
+                    for (int m = 0; m < 3; m++)
+                    {
+                        disp[m] = scale*fs[m];
+                    }
+                }
+                else
+                {
+                    float r[3];
+                    for (int m = 0; m < 3; m++)
+                    {
+                        r[m] = toNm(difference(xs[m*st], x[(3*ms.core+m)*st]));
+                    }
+                    double d      = sycl::sqrt(r[0]*r[0] + r[1]*r[1] + r[2]*r[2]);
+                    rcs           = d;
+                    double invd   = 1/((d == 0) ? 1 : d);
+                    double drh    = d - ms.rHyper;
+                    bool   hyper  = d > ms.rHyper;
+                    double kperp  = hyper ? ms.fcShell + 4*ms.fcHyper*drh*drh*drh*invd : ms.fcShell;
+                    double kpar   = hyper ? ms.fcShell + 12*ms.fcHyper*drh*drh : ms.fcShell;
+                    double ikperp = 1/kperp;
+                    float  fr2    = fs[0]*r[0] + fs[1]*r[1] + fs[2]*r[2];
+                    double fpar   = fr2*invd*invd*(1/kpar - ikperp);
+                    for (int m = 0; m < 3; m++)
+                    {
+                        disp[m] = step*(fs[m]*ikperp + fpar*r[m]);
+                    }
+                }
+                if (ms.fcHyper > 0 && rcs == 0)
+                {
+                    float  fnorm = sycl::sqrt(fs[0]*fs[0] + fs[1]*fs[1] + fs[2]*fs[2]);
+                    double scale = step*fscale(ms.fcShell, ms.rHyper > 0 ? 0 : ms.fcHyper, fnorm);
+                    for (int m = 0; m < 3; m++)
+                    {
+                        xs[m*st] = move(xs[m*st], -(fs[m]*scale), &valid);
+                    }
+                }
+                else
+                {
+                    for (int m = 0; m < 3; m++)
+                    {
+                        xs[m*st] = move(xs[m*st], disp[m], &valid);
+                    }
+                }
+                bool clipped = false;
+                if (ms.wall)
+                {
+                    float d[3];
+                    for (int m = 0; m < 3; m++)
+                    {
+                        d[m] = toNm(difference(xs[m*st], x[(3*ms.parent+m)*st]));
+                    }
+                    float dx2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+                    if (dx2 > maxDist2)
+                    {
+                        float scale = sycl::sqrt(static_cast<float>(maxDist2/dx2));
+                        for (int m = 0; m < 3; m++)
+                        {
+                            double xp = static_cast<double>(x[(3*ms.parent+m)*st])*coordinateUnitNm;
+                            xs[m*st] = toUnits(xp + scale*d[m]);
+                        }
+                        clipped = true;
+                    }
+                }
+                float  dxj[3]  = { 0, 0, 0 };
+                double dxForce = 0;
+                if (!clipped)
+                {
+                    for (int m = 0; m < 3; m++)
+                    {
+                        dxj[m] = toNm(difference(xs[m*st], xold[m]));
+                    }
+                    dxForce = dxj[0]*fs[0] + dxj[1]*fs[1] + dxj[2]*fs[2];
+                }
+                for (int m = 0; m < 3; m++)
+                {
+                    dx[(3*ms.shell+m)*st] = dxj[m];
+                }
+                dPD[b.movingShellPartOffset + k*b.nslot + c] = dxForce;
+                if (!valid)
+                {
+                    *dVal = 1;
+                }
+            };
+            if (nactive > 0)
+            {
+                if (activeMoveWork > 0)
+                {
+                    queue->parallel_for(sycl::range<1>(activeMoveWork), [=](sycl::id<1> id)
+                    {
+                        const ActiveSlot &as = dAct[findRange(dAct, nactive, id[0], &ActiveSlot::moveWork)];
+                        moveItem(as.block, as.slot, id[0] - as.moveWork);
+                    });
+                }
+            }
+            else if (sys->nmovingPart_ > 0)
             {
                 queue->parallel_for(sycl::range<1>(sys->nmovingPart_), [=](sycl::id<1> id)
                 {
-                    uint64_t                 w  = id[0];
-                    uint32_t                 bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::movingShellPartOffset, dHMP);
-                    const DeviceSystemBlock &b  = dB[bi];
-                    uint64_t local = w - b.movingShellPartOffset;
-                    uint64_t c     = local % b.nslot;
-                    uint64_t k     = local / b.nslot;
-                    uint64_t s     = b.slotOffset + c;
-                    const FragmentState &state = dSt[2*s + dMF[b.firstMovingShell + k]];
-                    if (dDone[s] || !state.moving)
-                    {
-                        return;
-                    }
-                    uint64_t           st   = b.stride;
-                    int64_t           *x    = dX + b.xOffset + c;
-                    const float       *f    = dF + b.xOffset + c;
-                    float             *dx   = dDx + b.xOffset + c;
-                    const MovingShell &ms   = dMS[b.firstMovingShell + k];
-                    double             step = state.step;
-                    bool               valid = true;
-                    int64_t *xs = x + 3*ms.shell*st;
-                    float    fs[3];
-                    int64_t  xold[3];
-                    for (int m = 0; m < 3; m++)
-                    {
-                        fs[m]   = f[(3*ms.shell+m)*st];
-                        xold[m] = xs[m*st];
-                    }
-                    double disp[3];
-                    double rcs = 0;
-                    if (ms.fcHyper == 0)
-                    {
-                        double scale = step*(1/ms.fcShell);
-                        for (int m = 0; m < 3; m++)
-                        {
-                            disp[m] = scale*fs[m];
-                        }
-                    }
-                    else
-                    {
-                        float r[3];
-                        for (int m = 0; m < 3; m++)
-                        {
-                            r[m] = toNm(difference(xs[m*st], x[(3*ms.core+m)*st]));
-                        }
-                        double d      = sycl::sqrt(r[0]*r[0] + r[1]*r[1] + r[2]*r[2]);
-                        rcs           = d;
-                        double invd   = 1/((d == 0) ? 1 : d);
-                        double drh    = d - ms.rHyper;
-                        bool   hyper  = d > ms.rHyper;
-                        double kperp  = hyper ? ms.fcShell + 4*ms.fcHyper*drh*drh*drh*invd : ms.fcShell;
-                        double kpar   = hyper ? ms.fcShell + 12*ms.fcHyper*drh*drh : ms.fcShell;
-                        double ikperp = 1/kperp;
-                        float  fr2    = fs[0]*r[0] + fs[1]*r[1] + fs[2]*r[2];
-                        double fpar   = fr2*invd*invd*(1/kpar - ikperp);
-                        for (int m = 0; m < 3; m++)
-                        {
-                            disp[m] = step*(fs[m]*ikperp + fpar*r[m]);
-                        }
-                    }
-                    if (ms.fcHyper > 0 && rcs == 0)
-                    {
-                        float  fnorm = sycl::sqrt(fs[0]*fs[0] + fs[1]*fs[1] + fs[2]*fs[2]);
-                        double scale = step*fscale(ms.fcShell, ms.rHyper > 0 ? 0 : ms.fcHyper, fnorm);
-                        for (int m = 0; m < 3; m++)
-                        {
-                            xs[m*st] = move(xs[m*st], -(fs[m]*scale), &valid);
-                        }
-                    }
-                    else
-                    {
-                        for (int m = 0; m < 3; m++)
-                        {
-                            xs[m*st] = move(xs[m*st], disp[m], &valid);
-                        }
-                    }
-                    bool clipped = false;
-                    if (ms.wall)
-                    {
-                        float d[3];
-                        for (int m = 0; m < 3; m++)
-                        {
-                            d[m] = toNm(difference(xs[m*st], x[(3*ms.parent+m)*st]));
-                        }
-                        float dx2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
-                        if (dx2 > maxDist2)
-                        {
-                            float scale = sycl::sqrt(static_cast<float>(maxDist2/dx2));
-                            for (int m = 0; m < 3; m++)
-                            {
-                                double xp = static_cast<double>(x[(3*ms.parent+m)*st])*coordinateUnitNm;
-                                xs[m*st] = toUnits(xp + scale*d[m]);
-                            }
-                            clipped = true;
-                        }
-                    }
-                    float  dxj[3]  = { 0, 0, 0 };
-                    double dxForce = 0;
-                    if (!clipped)
-                    {
-                        for (int m = 0; m < 3; m++)
-                        {
-                            dxj[m] = toNm(difference(xs[m*st], xold[m]));
-                        }
-                        dxForce = dxj[0]*fs[0] + dxj[1]*fs[1] + dxj[2]*fs[2];
-                    }
-                    for (int m = 0; m < 3; m++)
-                    {
-                        dx[(3*ms.shell+m)*st] = dxj[m];
-                    }
-                    dPD[b.movingShellPartOffset + k*b.nslot + c] = dxForce;
-                    if (!valid)
-                    {
-                        *dVal = 1;
-                    }
+                    uint64_t                 w     = id[0];
+                    uint32_t                 bi    = findRangeFrom(dB, nb, w, &DeviceSystemBlock::movingShellPartOffset, dHMP);
+                    const DeviceSystemBlock &b     = dB[bi];
+                    uint64_t                 local = w - b.movingShellPartOffset;
+                    moveItem(bi, local % b.nslot, local / b.nslot);
                 });
             }
             shellForces();

@@ -2084,8 +2084,10 @@ TEST_F(TrainFFMpiTest, SplitLoopsGpu)
 
 // Test: A relaxation on the GPU asks whether all conformations are done
 // before their shells move, such that it moves and computes only those left,
-// and nothing if none are. A training gives the result of asking after the
-// forces (ACT_NO_GPU_EARLY_POLL), with the tolerances of StalledSlotsGpu.
+// and nothing if none are, and after a poll the kernels of an iteration run
+// over the conformations left only. A training gives the result of asking
+// after the forces (ACT_NO_GPU_EARLY_POLL) and of running them over all
+// (ACT_NO_GPU_RELAX_ACTIVE), with the tolerances of StalledSlotsGpu.
 TEST_F(TrainFFMpiTest, RelaxPollGpu)
 {
     if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
@@ -2099,7 +2101,7 @@ TEST_F(TrainFFMpiTest, RelaxPollGpu)
     auto floor = options;
     floor.emplace_back("-shellTolerance", "1e-14");
     floor.emplace_back("-shell_max_iter", "8");
-    for (const char *sw : { "ACT_NO_GPU_EARLY_POLL" })
+    for (const char *sw : { "ACT_NO_GPU_EARLY_POLL", "ACT_NO_GPU_RELAX_ACTIVE" })
     {
         compareGpuTrainings(&fileManager(), std::string("relax-poll-") + sw, options, options, sw);
         compareGpuTrainings(&fileManager(), std::string("relax-poll-floor-") + sw, floor, floor, sw);
