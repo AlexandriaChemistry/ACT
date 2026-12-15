@@ -591,6 +591,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | the molecules, instead of the GPU computing the forces on the  |
    |                         | atoms and their deviations.                                    |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_GATHER_SPLIT | In a Monte Carlo chain on the GPU, one work item gathers the   |
+   |                         | deviations and the bound of the charges of each molecule,      |
+   |                         | instead of one for each deviation and each bound.              |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_KEEP_SPLIT   | After a step of a Monte Carlo chain on the GPU, the deviations |
    |                         | of each molecule are kept by one work item, instead of one for |
    |                         | each value.                                                    |

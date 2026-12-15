@@ -311,6 +311,18 @@ struct AcmKeyItem
     uint32_t dep;
 };
 
+//! No molecule, see System::chainBoundMol_
+static constexpr uint32_t chainNoMolecule = 0xffffffff;
+
+//! A pair of weight and loss of the chain, see System::chainGatherItems_
+struct ChainGatherItem
+{
+    uint32_t molecule;
+    uint32_t term;
+    //! The pair among those of the molecule for the term
+    uint32_t index;
+};
+
 //! A value of the set of deviations kept of a molecule of the chain, see System::chainKeepItems_
 struct ChainKeepItem
 {
@@ -1088,6 +1100,17 @@ public:
     ChainKeepItem                  *chainDepItems_   = nullptr;
     uint64_t                        nchainDepItem_   = 0;
     char                           *chainDiffer_     = nullptr;
+    /*! \brief Each pair of weight and loss of chainGather_, for chainSums
+     * A work item for each pair gathers it, after a work item for each
+     * bound of the charges (chainBoundLoss_, of the molecule chainBoundMol_)
+     * and one for each molecule that adds those. For developers,
+     * ACT_NO_GPU_GATHER_SPLIT gathers with one work item for each molecule.
+     */
+    ChainGatherItem                *chainGatherItems_ = nullptr;
+    uint64_t                        nchainGatherItem_ = 0;
+    uint32_t                       *chainBoundMol_    = nullptr;
+    double                         *chainBoundLoss_   = nullptr;
+    uint64_t                        nchainBound_      = 0;
     std::vector<uint64_t>           chainSizeHost_;
     uint64_t                        chainCacheSize_ = 0;
     double                         *chainCache_     = nullptr;
@@ -6251,6 +6274,28 @@ void createChain(System *sys, const ChainSystem &c)
     sys->release(sys->chainDepItems_);
     sys->release(sys->chainDiffer_);
     sys->nchainDepItem_ = 0;
+    sys->release(sys->chainGatherItems_);
+    sys->release(sys->chainBoundMol_);
+    sys->release(sys->chainBoundLoss_);
+    sys->nchainGatherItem_ = 0;
+    sys->nchainBound_      = 0;
+    const bool gatherSplit = std::getenv("ACT_NO_GPU_GATHER_SPLIT") == nullptr && c.nmol > 0;
+    if (gatherSplit && c.nbound > 0)
+    {
+        // The molecule of each bound, none for one that no molecule has
+        std::vector<uint32_t> boundMol(c.nbound, chainNoMolecule);
+        for (size_t m = 0; m < c.nmol; m++)
+        {
+            for (uint32_t k = 0; k < c.mols[m].nbound; k++)
+            {
+                boundMol[c.mols[m].boundOffset + k] = static_cast<uint32_t>(m);
+            }
+        }
+        sys->nchainBound_    = c.nbound;
+        sys->chainBoundMol_  = sys->allocate<uint32_t>(c.nbound);
+        sys->chainBoundLoss_ = sys->allocate<double>(c.nbound);
+        sys->upload(sys->chainBoundMol_, boundMol.data(), c.nbound);
+    }
     {
         std::vector<ChainKeepItem> items;
         for (size_t m = 0; m < c.nmol; m++)
@@ -6304,6 +6349,7 @@ void createChain(System *sys, const ChainSystem &c)
         // For each replica each term, of its molecules only
         std::vector<uint64_t> pos(c.nterm*c.nmol, 0), start(nrep*c.nterm + 1, 0);
         uint64_t              cursor = 0;
+        std::vector<ChainGatherItem> items;
         for (size_t rt = 0; rt < nrep*c.nterm; rt++)
         {
             size_t r = rt / c.nterm, t = rt % c.nterm;
@@ -6326,6 +6372,10 @@ void createChain(System *sys, const ChainSystem &c)
                 }
                 pos[t*c.nmol + m] = cursor;
                 cursor           += n;
+                for (uint64_t k = 0; k < n && gatherSplit; k++)
+                {
+                    items.push_back({ static_cast<uint32_t>(m), static_cast<uint32_t>(t), static_cast<uint32_t>(k) });
+                }
             }
         }
         start[nrep*c.nterm] = cursor;
@@ -6335,6 +6385,12 @@ void createChain(System *sys, const ChainSystem &c)
         sys->chainTermChi2_  = sys->allocate<double>(nrep*c.nterm);
         sys->upload(sys->chainPos_, pos.data(), pos.size());
         sys->upload(sys->chainTermStart_, start.data(), start.size());
+        if (gatherSplit && !items.empty())
+        {
+            sys->nchainGatherItem_ = items.size();
+            sys->chainGatherItems_ = sys->allocate<ChainGatherItem>(items.size());
+            sys->upload(sys->chainGatherItems_, items.data(), items.size());
+        }
         sys->queue_->wait_and_throw();
     }
     sys->chainRecipeSlot_ = sys->allocate<int32_t>(c.nparam);
@@ -6575,6 +6631,8 @@ struct ChainView
     int32_t             *hit;
     char                *active;
     double              *boundNow;
+    //! The loss of each bound of the charges, see boundLossOf, nullptr without the split gather
+    double              *boundLoss;
     const double        *acmCharges;
     const double        *charges;
     const double        *dimerSums;
@@ -6692,51 +6750,133 @@ struct ChainView
      */
     void gatherOf(size_t m) const
     {
+        const ChainMolecule &cm = mols[m];
+        boundNow[m] = active[m] != 0 ? boundOf(m) : 0.0;
+        for (uint32_t t = 0; t < nterm; t++)
+        {
+            const int32_t  kind = terms[t].kind;
+            uint32_t       n    = 0;
+            if (kind == chainTermDimer)
+            {
+                n = cm.dimer >= 0 ? 1 : 0;
+            }
+            else if (kind == chainTermEpot)
+            {
+                n = cm.monomer >= 0 ? cm.nepot : 0;
+            }
+            else if (kind == chainTermBounds)
+            {
+                n = 1;
+            }
+            else if (kind == chainTermMultipole)
+            {
+                n = cm.multipole ? 1 : 0;
+            }
+            else if (kind == chainTermForce)
+            {
+                n = cm.force >= 0 ? 1 : 0;
+            }
+            for (uint32_t c = 0; c < n; c++)
+            {
+                gatherPair(m, t, c);
+            }
+        }
+    }
+
+    /*! \brief Pair c of weight and loss of a molecule for a term, as finishDeviation
+     * The values are those computed now or those kept, the bound that of
+     * boundNow, see chainSums.
+     */
+    void gatherPair(size_t m, uint32_t t, uint32_t c) const
+    {
         const ChainMolecule &cm    = mols[m];
+        const ChainTerm     &term  = terms[t];
         uint64_t             sz    = size(m);
         const double        *kept  = cache + entry[m] + (hit[m] > 0 ? sz : 0);
         bool                 fresh = active[m] != 0;
-        double               b     = fresh ? boundOf(m) : 0.0;
-        boundNow[m] = b;
-        for (uint32_t t = 0; t < nterm; t++)
+        double              *g     = gather + 2*(pos[t*nmol + m] + c);
+        if (term.kind == chainTermDimer)
         {
-            const ChainTerm &term = terms[t];
-            double          *g    = gather + 2*pos[t*nmol + m];
-            if (term.kind == chainTermDimer && cm.dimer >= 0)
-            {
-                const double *v = fresh ? dimerSums + 2*(static_cast<uint64_t>(cm.dimer)*ntarget + term.index)
-                                        : kept + cm.ndep + 2*term.index;
-                g[0] = v[0];
-                g[1] = v[1];
-            }
-            else if (term.kind == chainTermEpot && cm.monomer >= 0)
-            {
-                const double *v = fresh ? epotTerms + 2*cm.epotOffset
-                                        : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0);
-                for (uint32_t c = 0; c < 2*cm.nepot; c++)
-                {
-                    g[c] = v[c];
-                }
-            }
-            else if (term.kind == chainTermBounds)
-            {
-                g[0] = 1;
-                g[1] = fresh ? b : kept[sz - 1];
-            }
-            else if (term.kind == chainTermMultipole && cm.multipole)
-            {
-                const double *v = fresh ? multipoles + 4*m
-                                        : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0) + (cm.monomer >= 0 ? 2*cm.nepot : 0);
-                g[0] = v[2*term.index];
-                g[1] = v[2*term.index + 1];
-            }
-            else if (term.kind == chainTermForce && cm.force >= 0)
-            {
-                const double *v = fresh ? forceSums + 2*static_cast<uint64_t>(cm.force) : kept + forceAt(m);
-                g[0] = v[0];
-                g[1] = v[1];
-            }
+            const double *v = fresh ? dimerSums + 2*(static_cast<uint64_t>(cm.dimer)*ntarget + term.index)
+                                    : kept + cm.ndep + 2*term.index;
+            g[0] = v[0];
+            g[1] = v[1];
         }
+        else if (term.kind == chainTermEpot)
+        {
+            const double *v = fresh ? epotTerms + 2*cm.epotOffset
+                                    : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0);
+            g[0] = v[2*c];
+            g[1] = v[2*c + 1];
+        }
+        else if (term.kind == chainTermBounds)
+        {
+            g[0] = 1;
+            g[1] = fresh ? boundNow[m] : kept[sz - 1];
+        }
+        else if (term.kind == chainTermMultipole)
+        {
+            const double *v = fresh ? multipoles + 4*m
+                                    : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0) + (cm.monomer >= 0 ? 2*cm.nepot : 0);
+            g[0] = v[2*term.index];
+            g[1] = v[2*term.index + 1];
+        }
+        else if (term.kind == chainTermForce)
+        {
+            const double *v = fresh ? forceSums + 2*static_cast<uint64_t>(cm.force) : kept + forceAt(m);
+            g[0] = v[0];
+            g[1] = v[1];
+        }
+    }
+
+    //! The loss of bound b of the charges of a molecule, zero within the bound, as boundOf adds it
+    double boundLossOf(uint64_t b) const
+    {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+        if (!acmCharges)
+        {
+            return 0.0;
+        }
+        const ChainBound &cb = bounds[b];
+        double q = acmCharges[cb.charge] + (cb.secondCharge >= 0 ? charges[cb.secondCharge] : 0.0);
+        for (uint32_t e = 0; e < cb.nextra; e++)
+        {
+            q += acmCharges[extras[cb.extraOffset + e]];
+        }
+        if (q < cb.minimum)
+        {
+            return deviationLoss(lossFunction, cb.minimum - q);
+        }
+        else if (q > cb.maximum)
+        {
+            return deviationLoss(lossFunction, q - cb.maximum);
+        }
+        return 0.0;
+    }
+
+    /*! \brief The bound of a molecule from the losses of boundLossOf, as boundOf
+     * The losses are added in the order of boundOf: one within its bound
+     * adds zero, which does not change the sum.
+     */
+    double boundFromLosses(size_t m) const
+    {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+        const ChainMolecule &cm    = mols[m];
+        double               bound = 0;
+        for (uint32_t k = 0; k < cm.nbound; k++)
+        {
+            bound += boundLoss[cm.boundOffset + k];
+        }
+        uint32_t failed = 0;
+        for (int w = 0; w < 3; w++)
+        {
+            failed += (cm.shellBlocks[w] >= 0 && blockFailed) ? blockFailed[cm.shellBlocks[w]] : 0;
+        }
+        return bound + shellPenalty*failed;
     }
 
     //! The weighted chi squared of a term of a replica, rt = replica*nterm + term, the pairs summed in order, as FittingTarget
@@ -6947,6 +7087,7 @@ static ChainView chainView(System *sys)
     v.multipoles   = sys->mpSums_;
     v.forceSums    = sys->devForceSums_;
     v.differ       = sys->chainDiffer_;
+    v.boundLoss    = sys->chainBoundLoss_;
     v.chi2         = sys->chainChi2_;
     v.pos          = sys->chainPos_;
     v.termStart    = sys->chainTermStart_;
@@ -6976,7 +7117,36 @@ static ChainView chainView(System *sys)
 static void chainSums(System *sys)
 {
     auto v = chainView(sys);
-    if (v.nmol > 0)
+    if (v.nmol > 0 && sys->chainGatherItems_)
+    {
+        // The losses of the bounds of the molecules computed, their sums, and
+        // each pair, see System::chainGatherItems_
+        if (sys->nchainBound_ > 0)
+        {
+            auto dBM = sys->chainBoundMol_;
+            sys->queue_->parallel_for(sycl::range<1>(sys->nchainBound_), [=](sycl::id<1> id)
+            {
+                uint32_t m = dBM[id[0]];
+                if (m != chainNoMolecule && v.active[m])
+                {
+                    v.boundLoss[id[0]] = v.boundLossOf(id[0]);
+                }
+            });
+        }
+        const bool losses = sys->nchainBound_ > 0;
+        sys->queue_->parallel_for(sycl::range<1>(v.nmol), [=](sycl::id<1> id)
+        {
+            size_t m      = id[0];
+            v.boundNow[m] = v.active[m] == 0 ? 0.0 : (losses ? v.boundFromLosses(m) : v.boundOf(m));
+        });
+        auto dGI = sys->chainGatherItems_;
+        sys->queue_->parallel_for(sycl::range<1>(sys->nchainGatherItem_), [=](sycl::id<1> id)
+        {
+            const ChainGatherItem &it = dGI[id[0]];
+            v.gatherPair(it.molecule, it.term, it.index);
+        });
+    }
+    else if (v.nmol > 0)
     {
         sys->queue_->parallel_for(sycl::range<1>(v.nmol), [=](sycl::id<1> id)
         {
