@@ -1181,7 +1181,7 @@ public:
     float                          *splitForce_      = nullptr;
     char                           *splitShells_     = nullptr;
     HostArray<SplitUnit>            splitUnitsHost_[2];
-    //! For developers: the calls and the work items in use of the energy and the force kernel, see destroySystem
+    //! For developers: the calls and the work items in use of the energy, force, row and Coulomb parameter kernels, see destroySystem
     uint64_t                       *compactStats_     = nullptr;
     /*! \brief Whether the energy sums of each list must be made again, see computeBlocksLow
      * A list whose parameters, charges and coordinates did not change since
@@ -1927,8 +1927,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     }
     if (std::getenv("ACT_GPU_SYSTEM_INFO"))
     {
-        sys->compactStats_ = sys->allocate<uint64_t>(6);
-        queue->memset(sys->compactStats_, 0, 6*sizeof(uint64_t));
+        sys->compactStats_ = sys->allocate<uint64_t>(8);
+        queue->memset(sys->compactStats_, 0, 8*sizeof(uint64_t));
     }
     // The parameters of Coulomb of all blocks are made in the first update
     sys->chargesChanged_ = sys->allocate<char>(std::max<size_t>(nblock, 1));
@@ -1987,13 +1987,15 @@ void destroySystem(System *system)
     if (system && system->compactStats_)
     {
         // For developers, see compactRanges
-        uint64_t s[6];
+        uint64_t s[8];
         system->queue_->memcpy(s, system->compactStats_, sizeof(s)).wait();
         fprintf(stderr, "GPU system: energy kernel %lu calls, %.0f of %lu work items in use per call; "
-                "force kernel %lu calls, %.0f of %lu; row kernel %lu calls, %.0f of %lu rows\n",
+                "force kernel %lu calls, %.0f of %lu; row kernel %lu calls, %.0f of %lu rows; "
+                "Coulomb parameter kernel %lu calls, %.0f of %lu own parameters\n",
                 s[0], s[0] ? 1.0*s[1]/s[0] : 0.0, system->nwork_,
                 s[2], s[2] ? 1.0*s[3]/s[2] : 0.0, system->natomWork_,
-                s[4], s[4] ? 1.0*s[5]/s[4] : 0.0, system->nrowRecipe_);
+                s[4], s[4] ? 1.0*s[5]/s[4] : 0.0, system->nrowRecipe_,
+                s[6], s[6] ? 1.0*s[7]/s[6] : 0.0, system->nparam_);
     }
     delete system;
 }
@@ -3538,7 +3540,7 @@ void updateParameters(System *sys, const float *tables, const double *charges,
                 return 0;
             }
             return l.n;
-        }, sys->paramListCount_, dPL, dPLS, dPLH, nullptr);
+        }, sys->paramListCount_, dPL, dPLS, dPLH, sys->compactStats_ ? sys->compactStats_ + 6 : nullptr);
     }
     queue->parallel_for(sycl::range<1>(nparam), [=](sycl::id<1> id)
     {
@@ -3564,9 +3566,9 @@ void updateParameters(System *sys, const float *tables, const double *charges,
         {
             return;
         }
-        if (dDirty)
+        if (dDirty && w == l.paramOffset)
         {
-            // Its charges changed, see System::listDirty_
+            // Its charges changed, see System::listDirty_: one store per list
             dDirty[li] = 1;
         }
         // As gpuPairEntry
