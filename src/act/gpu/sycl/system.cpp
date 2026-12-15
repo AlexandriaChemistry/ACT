@@ -423,6 +423,40 @@ inline uint32_t findRangeFrom(const T *a, uint32_t n, uint64_t index, uint64_t T
     return lo;
 }
 
+/*! \brief As findRangeFrom, by bisection between the hints of two neighbouring groups of work items
+ * For ranges that may be shorter than wavefrontSize, such as those of the
+ * virtual sites of blocks with few slots, where findRangeFrom would step
+ * through up to wavefrontSize ranges: the range of index is at or after
+ * that of the first work item of its group and at or before that of the
+ * first of the next group, which makeRangeHints also holds for the last.
+ * \param[in] a     The ranges
+ * \param[in] n     Their number
+ * \param[in] index The work item
+ * \param[in] start The start of each range
+ * \param[in] hint  The range of the first of each wavefrontSize work items
+ * \return The last range that starts at or before index
+ */
+template <typename T>
+inline uint32_t findRangeBetween(const T *a, uint32_t n, uint64_t index, uint64_t T::*start, const uint32_t *hint)
+{
+    uint64_t g  = index/wavefrontSize;
+    uint32_t lo = hint[g];
+    uint32_t hi = sycl::min(hint[g + 1] + 1, n);
+    while (hi - lo > 1)
+    {
+        uint32_t mid = (lo + hi)/2;
+        if (a[mid].*start <= index)
+        {
+            lo = mid;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
 //! A coordinate difference in nm, the exact difference of the integers rounded once
 inline float differenceNm(int64_t a, int64_t b)
 {
@@ -979,6 +1013,8 @@ public:
     uint32_t                       *hintParam_ = nullptr;
     uint32_t                       *hintSlot_ = nullptr, *hintShellWork_ = nullptr, *hintMovingPart_ = nullptr;
     uint32_t                       *hintShellRow_ = nullptr;
+    //! As hintListWork_ for the virtual sites and their blocks, see constructVsites and spreadVsiteForces
+    uint32_t                       *hintVsiteWork_ = nullptr, *hintVsiteBlockWork_ = nullptr;
     //! The shell-parent pairs
     uint32_t                       *resets_       = nullptr;
     //! The interactions with shells of each particle, as atomStart_ and atomEntries_
@@ -1429,7 +1465,8 @@ inline uint32_t compactRange(const uint64_t *start, const uint32_t *hint, uint64
 template <typename T>
 static uint32_t *makeRangeHints(System *sys, const std::vector<T> &a, uint64_t total, uint64_t T::*start)
 {
-    std::vector<uint32_t> hint(total/wavefrontSize + 1, 0);
+    // One more than the groups, as findRangeBetween reads that of the next group
+    std::vector<uint32_t> hint(total/wavefrontSize + 2, 0);
     for (size_t g = 0; g < hint.size() && !a.empty(); g++)
     {
         hint[g] = findRange(a.data(), a.size(), g*wavefrontSize, start);
@@ -1945,6 +1982,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->hintMovingPart_ = makeRangeHints(sys, sys->blocksHost_, sys->nmovingPart_, &DeviceSystemBlock::movingShellPartOffset);
     sys->hintShellRow_   = makeRangeHints(sys, shellGroups, sys->nshellRowWork_, &DeviceShellGroup::workOffset);
     sys->hintParam_      = makeRangeHints(sys, sys->listsHost_, sys->nparam_, &DeviceList::paramOffset);
+    sys->hintVsiteWork_  = makeRangeHints(sys, vsites, sys->nvsiteWork_, &DeviceVsite::workOffset);
+    sys->hintVsiteBlockWork_ = makeRangeHints(sys, vsiteBlocks, sys->nvsiteBlockWork_, &DeviceVsiteBlock::workOffset);
     sys->compact_        = std::getenv("ACT_NO_GPU_COMPACT") == nullptr;
     if (sys->compact_)
     {
@@ -3707,11 +3746,12 @@ void constructVsites(System *sys)
     auto     dV   = sys->vsites_;
     auto     dB   = sys->blocks_;
     auto     dX   = sys->x_;
+    auto     dH   = sys->hintVsiteWork_;
     uint32_t nv   = sys->nvsite_;
     sys->queue_->parallel_for(sycl::range<1>(sys->nvsiteWork_), [=](sycl::id<1> id)
     {
         uint64_t                 w = id[0];
-        const DeviceVsite       &v = dV[findRange(dV, nv, w, &DeviceVsite::workOffset)];
+        const DeviceVsite       &v = dV[findRangeBetween(dV, nv, w, &DeviceVsite::workOffset, dH)];
         const DeviceSystemBlock &b = dB[v.block];
         uint64_t                 c = w - v.workOffset;
         uint64_t                 st = b.stride;
@@ -3747,12 +3787,13 @@ void spreadVsiteForces(System *sys, const char *use)
     auto     dB  = sys->blocks_;
     auto     dX  = sys->x_;
     auto     dF  = sys->f_;
+    auto     dH  = sys->hintVsiteBlockWork_;
     uint32_t nvb = sys->nvsiteBlock_;
     // Each slot of each block by itself, since sites share parents
     sys->queue_->parallel_for(sycl::range<1>(sys->nvsiteBlockWork_), [=](sycl::id<1> id)
     {
         uint64_t                 w  = id[0];
-        const DeviceVsiteBlock  &vb = dVB[findRange(dVB, nvb, w, &DeviceVsiteBlock::workOffset)];
+        const DeviceVsiteBlock  &vb = dVB[findRangeBetween(dVB, nvb, w, &DeviceVsiteBlock::workOffset, dH)];
         if (!dU[vb.block])
         {
             return;
