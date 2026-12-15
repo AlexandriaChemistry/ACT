@@ -578,6 +578,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_DEVIATIONS   | The deviations from the reference data are computed on the     |
    |                         | processor, see above.                                          |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_DIMER_LOCAL  | The weights and losses of the conformations of each target of  |
+   |                         | each dimer are added on the GPU by one work item, instead of   |
+   |                         | by a work-group that loads them into local memory.             |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_EARLY_POLL   | A relaxation on the GPU asks whether all conformations are     |
    |                         | done after the forces on their shells, instead of before the   |
    |                         | shells move.                                                   |

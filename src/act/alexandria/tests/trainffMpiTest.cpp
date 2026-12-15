@@ -1982,6 +1982,22 @@ TEST_F(TrainFFMpiTest, VsiteSkipGpu)
                         "water_hyperpol2.xml", selFile);
 }
 
+// Test: On the GPU a work-group adds the weights and losses of the
+// conformations of each target of each dimer in order, from local memory.
+// A training gives the result of a work item for each target of each dimer
+// (ACT_NO_GPU_DIMER_LOCAL), for the dimers of polarizableOptions.
+TEST_F(TrainFFMpiTest, DimerLocalGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "dimer-local", options, options, "ACT_NO_GPU_DIMER_LOCAL");
+}
+
 // Test: In the Monte Carlo chains on the GPU a work item for each pair of
 // weight and loss gathers it, after one for each bound of the charges. A
 // training gives the result of one work item for each molecule

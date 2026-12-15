@@ -1106,6 +1106,13 @@ public:
     uint64_t                        devNForceConf_     = 0;
     //! The sums of each dimer, and the results of computeDeviations
     double                         *devDimerSums_      = nullptr;
+    /*! \brief Whether a work-group sums the conformations of each target of each dimer, see computeDeviations
+     * The pairs of weight and loss are then loaded into local memory by all
+     * work items of the group, and added in order by the first. For
+     * developers, ACT_NO_GPU_DIMER_LOCAL sums them with a work item each,
+     * see createDeviations.
+     */
+    bool                            dimerLocal_        = true;
     HostArray<double>               devSumsHost_;
     int                             maxIterAllocated_ = 0;
     //! The Monte Carlo chain, see createChain
@@ -5547,6 +5554,61 @@ void downloadForces(System *sys, float *const *f)
 //! The largest number of energy types of a block in computeDeviations
 constexpr uint32_t maxDeviationTypes = 32;
 
+//! The work items of a group that sums the conformations of a target of a dimer, and the pairs of a chunk, see computeDeviations
+constexpr uint32_t deviationGroupSize = 64;
+
+/*! \brief Add pairs of weight and loss in order, with a work-group that loads them into local memory
+ * Each work item of the group loads a pair of the next chunk while the
+ * first adds those of the chunk before, in order, such that the sums are
+ * those of adding them one after the other.
+ * \param[in]  it     The work item
+ * \param[in]  lw     The weights of a chunk, in local memory of the size of the group
+ * \param[in]  ll     The losses of a chunk, as lw
+ * \param[in]  n      The number of pairs
+ * \param[in]  pair   Returns the weight and the loss of pair k
+ * \param[out] sw     The sum of the weights, in the first work item
+ * \param[out] sl     The sum of the losses, in the first work item
+ */
+template <typename Pair>
+static inline void sumPairsLocal(sycl::nd_item<1> it, double *lw, double *ll, uint64_t n, Pair pair,
+                                 double *sw, double *sl)
+{
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    const uint32_t lid = it.get_local_id(0);
+    const uint32_t G   = it.get_local_range(0);
+    double         w   = 0, l = 0;
+    *sw = 0;
+    *sl = 0;
+    if (lid < n)
+    {
+        pair(lid, &w, &l);
+    }
+    for (uint64_t base = 0; base < n; base += G)
+    {
+        lw[lid] = w;
+        ll[lid] = l;
+        sycl::group_barrier(it.get_group());
+        // The pair of the next chunk, loaded while the first work item adds
+        const uint64_t next = base + G + lid;
+        if (next < n)
+        {
+            pair(next, &w, &l);
+        }
+        if (lid == 0)
+        {
+            const uint64_t m = sycl::min<uint64_t>(G, n - base);
+            for (uint64_t k = 0; k < m; k++)
+            {
+                *sw += lw[k];
+                *sl += ll[k];
+            }
+        }
+        sycl::group_barrier(it.get_group());
+    }
+}
+
 /*! \brief The loss of a deviation, as loss in loss_function.h with a scaling factor of one
  * \param[in] lf     The loss function, see DeviationSystem::lossFunction
  * \param[in] deltaE The deviation
@@ -5659,6 +5721,7 @@ void createDeviations(System *sys, const DeviationSystem &d)
     sys->release(sys->devMonoOfConf_);
     sys->release(sys->devForceOfConf_);
     sys->dev_               = d;
+    sys->dimerLocal_        = std::getenv("ACT_NO_GPU_DIMER_LOCAL") == nullptr;
     // The lists whose energies before the relaxation the deviations use:
     // those of the energy arrays of the electrostatic types of the dimers
     // and of the types of their monomers that match those, see computeDeviations
@@ -6078,7 +6141,41 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
         });
     }
     // The sum over the conformations of each dimer in order, as addLosses
-    if (ndimer > 0 && ntarget > 0)
+    if (ndimer > 0 && ntarget > 0 && sys->dimerLocal_)
+    {
+        // A work-group for each target of each dimer, see System::dimerLocal_
+        const uint32_t G = deviationGroupSize;
+        queue->submit([&](sycl::handler &h)
+        {
+            sycl::local_accessor<double, 1> lw(sycl::range<1>(G), h);
+            sycl::local_accessor<double, 1> ll(sycl::range<1>(G), h);
+            h.parallel_for(sycl::nd_range<1>(static_cast<size_t>(ndimer)*ntarget*G, G), [=](sycl::nd_item<1> it)
+            {
+                uint32_t              kj = it.get_group(0);
+                uint32_t              k  = kj/ntarget;
+                uint32_t              j  = kj%ntarget;
+                const DeviationDimer &dm = dD[k];
+                if (!dU[dm.dimer])
+                {
+                    // The same for all work items of the group
+                    return;
+                }
+                const double *te = dTe + 2*(dm.confOffset*ntarget + j);
+                double        sw, sl;
+                sumPairsLocal(it, &lw[0], &ll[0], dm.nconf, [=](uint64_t c, double *w, double *l)
+                {
+                    *w = te[2*c*ntarget];
+                    *l = te[2*c*ntarget + 1];
+                }, &sw, &sl);
+                if (it.get_local_id(0) == 0)
+                {
+                    dDS[2*(k*ntarget + j)]     = sw;
+                    dDS[2*(k*ntarget + j) + 1] = sl;
+                }
+            });
+        });
+    }
+    else if (ndimer > 0 && ntarget > 0)
     {
         queue->parallel_for(sycl::range<1>(ndimer*ntarget), [=](sycl::id<1> id)
         {
