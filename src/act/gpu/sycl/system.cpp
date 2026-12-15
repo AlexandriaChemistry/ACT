@@ -2358,7 +2358,7 @@ void generateAcmCharges(System *sys)
     // Where the elimination is, see System::acmSqeMemory_
     const uint32_t maxNb  = sys->acmMaxBond_;
     const int      sqeMem = sys->acmSqeMemory_;
-    const size_t   nlocal = static_cast<size_t>(maxNb)*maxNb + 4*maxNb;
+    const size_t   nlocal = static_cast<size_t>(maxNb)*maxNb + 3*maxNb;
     const auto     nfrag  = static_cast<uint32_t>(sys->nacmFragment_);
     const uint32_t group  = sys->acmGroup_;
     // The elimination of each stale fragment, with the matrix of the bonds
@@ -2389,15 +2389,13 @@ void generateAcmCharges(System *sys)
         double         *rhs = L + nb*nb;
         double         *sol = rhs + nb;
         double         *prm = sol + nb;
-        double         *fac = prm + nb;
-        double         *cc  = fac + nb;
+        double         *cc  = prm + nb;
         if (lmemP)
         {
             L   = lmemP;
             rhs = L + nb*nb;
             sol = rhs + nb;
             prm = sol + nb;
-            fac = prm + nb;
         }
         /* The largest of the values of the work items, and of the work
          * items with that value the lowest index, which is that of the
@@ -2409,25 +2407,30 @@ void generateAcmCharges(System *sys)
         // In local memory, or after the work space of the fragment
         double   *rv = redV ? redV : cc + n;
         uint32_t *ri = redI ? redI : reinterpret_cast<uint32_t *>(cc + n + G);
+        // As a tree: the pick does not depend on the order of the pairs
         auto groupPick = [&](double v, uint32_t index, uint32_t *pick)
         {
             rv[lid] = v;
             ri[lid] = index;
             sycl::group_barrier(g);
-            double   r = rv[0];
-            uint32_t p = ri[0];
-            for (uint32_t t = 1; t < G; t++)
+            for (uint32_t s = 1; s < G; s *= 2)
             {
-                double   vt = rv[t];
-                uint32_t pt = ri[t];
-                if (vt > r || (vt == r && pt < p))
+                if (lid % (2*s) == 0 && lid + s < G)
                 {
-                    r = vt;
-                    p = pt;
+                    double   vt = rv[lid + s];
+                    uint32_t pt = ri[lid + s];
+                    if (vt > rv[lid] || (vt == rv[lid] && pt < ri[lid]))
+                    {
+                        rv[lid] = vt;
+                        ri[lid] = pt;
+                    }
                 }
+                sycl::group_barrier(g);
             }
+            double r = rv[0];
+            *pick    = ri[0];
+            // Before rv and ri are written again
             sycl::group_barrier(g);
-            *pick = p;
             return r;
         };
         // As solveSQE
@@ -2514,33 +2517,31 @@ void generateAcmCharges(System *sys)
             rhs[b] = cc[bd[2*b+1]] - cc[bd[2*b]];
             prm[b] = b;
         }
-        // Gaussian elimination with complete pivoting, as solveLinear
-        double lmax = 0;
+        // Gaussian elimination with complete pivoting, as solveLinear. The
+        // largest element of the matrix left, the first in the order of the
+        // rows if equal, is searched for while it is made, and that of the
+        // whole matrix is the largest of all
+        double   best = 0;
+        uint32_t bi   = 0xffffffff;
         for (uint32_t idx = lid; idx < nb*nb; idx += G)
         {
-            lmax = sycl::fmax(lmax, sycl::fabs(L[idx]));
+            double v = sycl::fabs(L[idx]);
+            if (v > best)
+            {
+                best = v;
+                bi   = idx;
+            }
         }
-        uint32_t unused = 0;
-        double   amax   = groupPick(lmax, 0, &unused);
+        double   amax = 0;
         uint32_t rank = nb;
         for (uint32_t k = 0; k < nb; k++)
         {
-            // The largest element, the first in the order of the rows if equal
-            uint32_t m    = nb - k;
-            double   best = 0;
-            uint32_t bi   = 0xffffffff;
-            for (uint32_t idx = lid; idx < m*m; idx += G)
-            {
-                uint32_t i = k + idx/m, j = k + idx % m;
-                double   v = sycl::fabs(L[i*nb+j]);
-                if (v > best)
-                {
-                    best = v;
-                    bi   = i*nb + j;
-                }
-            }
             uint32_t pick  = 0xffffffff;
             double   gbest = groupPick(best, bi, &pick);
+            if (k == 0)
+            {
+                amax = gbest;
+            }
             if (gbest <= 1e-13*amax || gbest == 0)
             {
                 rank = k;
@@ -2571,22 +2572,33 @@ void generateAcmCharges(System *sys)
                 }
             }
             sycl::group_barrier(g);
+            // The rows below the pivot, without its column, which is not
+            // used again, and the search of the next pivot; the factor of a
+            // row as it would be stored
+            const double   piv = L[k*nb+k];
+            const uint32_t m   = nb - k - 1;
+            best = 0;
+            bi   = 0xffffffff;
+            for (uint32_t idx = lid; idx < m*m; idx += G)
+            {
+                uint32_t i   = k + 1 + idx/m, j = k + 1 + idx % m;
+                double   fac = L[i*nb+k]/piv;
+                L[i*nb+j]   -= fac*L[k*nb+j];
+                double   v   = sycl::fabs(L[i*nb+j]);
+                if (v > best)
+                {
+                    best = v;
+                    bi   = i*nb + j;
+                }
+            }
             for (uint32_t i = k+1+lid; i < nb; i += G)
             {
-                fac[i] = L[i*nb+k]/L[k*nb+k];
+                double fac = L[i*nb+k]/piv;
+                rhs[i]    -= fac*rhs[k];
             }
-            sycl::group_barrier(g);
-            for (uint32_t idx = lid; idx < (m-1)*m; idx += G)
-            {
-                uint32_t i = k + 1 + idx/m, j = k + idx % m;
-                L[i*nb+j] -= fac[i]*L[k*nb+j];
-            }
-            for (uint32_t i = k+1+lid; i < nb; i += G)
-            {
-                rhs[i] -= fac[i]*rhs[k];
-            }
-            sycl::group_barrier(g);
+            // groupPick waits for all work items before the next step
         }
+        sycl::group_barrier(g);
         if (lid == 0)
         {
             for (uint32_t k = rank; k < nb; k++)
@@ -2830,7 +2842,7 @@ void createAcm(System *sys, const AcmSystem &acm)
         workStart.push_back(nwork);
         // The matrices and vectors, and the reductions over the work-group
         // if they are not in local memory, see System::acmSqeMemory_ and acmGroup_
-        nwork += fr.nacm*fr.nacm + fr.nbond*fr.nbond + 4*fr.nbond + fr.nacm + 2*acmGroupSize;
+        nwork += fr.nacm*fr.nacm + fr.nbond*fr.nbond + 3*fr.nbond + fr.nacm + 2*acmGroupSize;
     }
     sys->acmGroup_     = std::min(sys->shellGroup_, acmGroupSize);
     sys->acmSqeMemory_ = 1;
@@ -2840,7 +2852,7 @@ void createAcm(System *sys, const AcmSystem &acm)
     }
     if (std::getenv("ACT_GPU_SQE_LOCAL_ALL"))
     {
-        bool fits = (static_cast<size_t>(sys->acmMaxBond_)*sys->acmMaxBond_ + 4*sys->acmMaxBond_)*sizeof(double) <=
+        bool fits = (static_cast<size_t>(sys->acmMaxBond_)*sys->acmMaxBond_ + 3*sys->acmMaxBond_)*sizeof(double) <=
             acmSqeLocalBytes;
         sys->acmSqeMemory_ = fits ? 2 : 1;
     }
