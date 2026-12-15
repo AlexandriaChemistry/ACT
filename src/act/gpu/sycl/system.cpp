@@ -1081,6 +1081,13 @@ public:
      */
     ChainKeepItem                  *chainKeepItems_  = nullptr;
     uint64_t                        nchainKeepItem_  = 0;
+    /*! \brief Each parameter that each molecule depends on, for chainSkip
+     * A work item for each compares it with both sets kept and marks those
+     * it differs from in chainDiffer_, two for each molecule.
+     */
+    ChainKeepItem                  *chainDepItems_   = nullptr;
+    uint64_t                        nchainDepItem_   = 0;
+    char                           *chainDiffer_     = nullptr;
     std::vector<uint64_t>           chainSizeHost_;
     uint64_t                        chainCacheSize_ = 0;
     double                         *chainCache_     = nullptr;
@@ -6241,6 +6248,26 @@ void createChain(System *sys, const ChainSystem &c)
     sys->chainCacheSize_ = total;
     sys->release(sys->chainKeepItems_);
     sys->nchainKeepItem_ = 0;
+    sys->release(sys->chainDepItems_);
+    sys->release(sys->chainDiffer_);
+    sys->nchainDepItem_ = 0;
+    {
+        std::vector<ChainKeepItem> items;
+        for (size_t m = 0; m < c.nmol; m++)
+        {
+            for (uint32_t i = 0; i < c.mols[m].ndep; i++)
+            {
+                items.push_back({ static_cast<uint32_t>(m), i });
+            }
+        }
+        sys->nchainDepItem_ = items.size();
+        if (!items.empty())
+        {
+            sys->chainDepItems_ = sys->allocate<ChainKeepItem>(items.size());
+            sys->upload(sys->chainDepItems_, items.data(), items.size());
+        }
+        sys->chainDiffer_ = sys->allocate<char>(std::max<size_t>(2*c.nmol, 1));
+    }
     if (std::getenv("ACT_NO_GPU_KEEP_SPLIT") == nullptr && c.nmol > 0)
     {
         std::vector<ChainKeepItem> items;
@@ -6554,6 +6581,8 @@ struct ChainView
     const double        *epotTerms;
     const double        *multipoles;
     const double        *forceSums;
+    //! Whether each set kept differs from the parameters of its molecule, see compareDep
+    char                *differ;
     double              *chi2;
     const uint64_t      *pos;
     const uint64_t      *termStart;
@@ -6589,22 +6618,29 @@ struct ChainView
         return cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0) + (cm.monomer >= 0 ? 2*cm.nepot : 0) + (cm.multipole ? 4 : 0);
     }
 
-    //! The last set kept with the values of the parameters of a molecule, -1 if none, as prepareDeviation
-    int hitOf(size_t m) const
+    //! Mark the sets kept of molecule m whose value i differs from that of its parameter, see System::chainDepItems_
+    void compareDep(size_t m, uint32_t i) const
     {
-        const ChainMolecule &cm   = mols[m];
-        uint64_t             sz   = size(m);
-        int                  h    = -1;
+        const ChainMolecule &cm  = mols[m];
+        uint64_t             sz  = size(m);
+        const double        *key = cache + entry[m];
+        double               p   = params[cm.replica*nparam + deps[cm.depOffset + i]];
         for (int e = 0; e < 2; e++)
         {
-            const double *key = cache + entry[m] + e*sz;
-            bool same = valid[2*m + e] != 0;
-            const double *p = params + cm.replica*nparam;
-            for (uint32_t i = 0; i < cm.ndep && same; i++)
+            if (!(key[e*sz + i] == p))
             {
-                same = key[i] == p[deps[cm.depOffset + i]];
+                differ[2*m + e] = 1;
             }
-            h = same ? e : h;
+        }
+    }
+
+    //! The last set kept with the values of the parameters of a molecule, -1 if none, as prepareDeviation, after compareDep
+    int hitOf(size_t m) const
+    {
+        int h = -1;
+        for (int e = 0; e < 2; e++)
+        {
+            h = (valid[2*m + e] != 0 && differ[2*m + e] == 0) ? e : h;
         }
         return h;
     }
@@ -6910,6 +6946,7 @@ static ChainView chainView(System *sys)
     v.epotTerms    = sys->devEpotTerms_;
     v.multipoles   = sys->mpSums_;
     v.forceSums    = sys->devForceSums_;
+    v.differ       = sys->chainDiffer_;
     v.chi2         = sys->chainChi2_;
     v.pos          = sys->chainPos_;
     v.termStart    = sys->chainTermStart_;
@@ -6962,6 +6999,19 @@ void chainSkip(System *sys, bool canSkip)
     if (total == 0)
     {
         return;
+    }
+    // The sets kept that differ from the parameters, see System::chainDepItems_
+    if (v.differ)
+    {
+        sys->queue_->memset(v.differ, 0, std::max<size_t>(2*v.nmol, 1));
+    }
+    if (sys->nchainDepItem_ > 0)
+    {
+        auto dDI = sys->chainDepItems_;
+        sys->queue_->parallel_for(sycl::range<1>(sys->nchainDepItem_), [=](sycl::id<1> id)
+        {
+            v.compareDep(dDI[id[0]].molecule, dDI[id[0]].entry);
+        });
     }
     // One kernel for the molecules and the masks of the blocks, each block
     // decides for its molecule again
