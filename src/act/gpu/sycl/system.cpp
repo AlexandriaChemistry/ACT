@@ -54,6 +54,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <sycl/sycl.hpp>
@@ -941,6 +942,13 @@ public:
     char                           *acmDone_      = nullptr;
     double                         *acmWork_      = nullptr;
     uint64_t                       *acmWorkStart_ = nullptr;
+    /*! \brief The fragments in the order of the work-groups of the elimination of the SQE
+     * The costliest fragments come first, so that they do not start last
+     * and leave a multiprocessor working alone at the end. Only the order in
+     * which the work-groups start changes, not the results. For developers,
+     * ACT_NO_GPU_SQE_ORDER keeps the order of the fragments, see createAcm.
+     */
+    uint32_t                       *acmOrder_     = nullptr;
     uint32_t                        nacmMolecule_ = 0;
     //! The most bonds of a fragment, for the local memory of the SQE, see acmSqeMemory_
     uint32_t                        acmMaxBond_   = 0;
@@ -2509,6 +2517,7 @@ void generateAcmCharges(System *sys)
     auto     dDn  = sys->acmDone_;
     auto     dW   = sys->acmWork_;
     auto     dWS  = sys->acmWorkStart_;
+    auto     dOrd = sys->acmOrder_;
     auto     dB   = sys->blocks_;
     auto     dQ   = sys->charges_;
     bool     gauss = sys->acmGaussian_;
@@ -2565,7 +2574,7 @@ void generateAcmCharges(System *sys)
         auto               g   = it.get_group();
         uint32_t           lid = it.get_local_id(0);
         const uint32_t     G   = group;
-        uint32_t           fg  = it.get_group(0);
+        uint32_t           fg  = dOrd[it.get_group(0)];
         const AcmFragment &f   = dF[fg];
         uint32_t           n   = f.nacm, nb = f.nbond;
         if (n == 0 || !dStaleF[fg])
@@ -3040,6 +3049,19 @@ void createAcm(System *sys, const AcmSystem &acm)
         nwork += fr.nacm*fr.nacm + fr.nbond*fr.nbond + 3*fr.nbond + fr.nacm + 2*acmGroupSize;
     }
     sys->acmGroup_     = std::min(sys->shellGroup_, acmGroupSize);
+    // The costliest fragments first, about the elimination and the matrix of
+    // the particles, equal ones in their order, see System::acmOrder_
+    std::vector<uint32_t> order(acm.nfragment);
+    std::iota(order.begin(), order.end(), 0);
+    if (std::getenv("ACT_NO_GPU_SQE_ORDER") == nullptr)
+    {
+        auto cost = [&acm](uint32_t f)
+        {
+            const auto &fr = acm.fragments[f];
+            return static_cast<uint64_t>(fr.nbond)*fr.nbond*fr.nbond + 3*static_cast<uint64_t>(fr.nacm)*fr.nacm;
+        };
+        std::stable_sort(order.begin(), order.end(), [&cost](uint32_t a, uint32_t b) { return cost(a) > cost(b); });
+    }
     sys->acmSqeMemory_ = 1;
     if (std::getenv("ACT_NO_GPU_SQE_LOCAL"))
     {
@@ -3062,6 +3084,18 @@ void createAcm(System *sys, const AcmSystem &acm)
                 "%u bonds, elimination in %s\n", acm.nmolecule, acm.nfragment, maxAcm, sys->acmMaxBond_,
                 sys->acmSqeMemory_ == 2 ? "local memory" :
                 (sys->acmSqeMemory_ == 1 ? "global memory, reductions in local memory" : "global memory"));
+        if (acm.nfragment > 0)
+        {
+            std::vector<uint32_t> nbond;
+            for (size_t f = 0; f < acm.nfragment; f++)
+            {
+                nbond.push_back(acm.fragments[f].nbond);
+            }
+            std::sort(nbond.begin(), nbond.end());
+            fprintf(stderr, "GPU system: bonds per fragment median %u, 90%% %u, max %u, %s\n",
+                    nbond[nbond.size()/2], nbond[(nbond.size()*9)/10], nbond.back(),
+                    std::getenv("ACT_NO_GPU_SQE_ORDER") ? "in their order" : "the costliest first");
+        }
     }
     sys->acmMolecules_ = sys->allocate<AcmMolecule>(acm.nmolecule);
     sys->acmFragments_ = sys->allocate<AcmFragment>(acm.nfragment);
@@ -3095,6 +3129,12 @@ void createAcm(System *sys, const AcmSystem &acm)
     sys->upload(sys->acmBonds_, acm.bonds, 2*acm.nbond);
     sys->upload(sys->acmSymmetry_, acm.symmetry, natom);
     sys->upload(sys->acmWorkStart_, workStart.data(), workStart.size());
+    sys->release(sys->acmOrder_);
+    sys->acmOrder_ = sys->allocate<uint32_t>(acm.nfragment);
+    if (acm.nfragment > 0)
+    {
+        sys->upload(sys->acmOrder_, order.data(), acm.nfragment);
+    }
     // The work items outside the SQE, see System::acmSplit_
     sys->release(sys->acmFragmentMolecule_);
     sys->release(sys->acmAtomItems_);

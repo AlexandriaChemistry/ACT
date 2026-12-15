@@ -663,6 +663,9 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | SQE on the GPU are found in global memory, instead of in local |
    |                         | memory.                                                        |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_SQE_ORDER    | The fragments of the charge generation with SQE on the GPU are |
+   |                         | eliminated in their order, instead of the costliest first.     |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_STALLED      | In the relaxation on the GPU, the forces on the atoms of the   |
    |                         | conformations that stall are computed by work items over all   |
    |                         | conformations of the molecules in use, of which the others     |

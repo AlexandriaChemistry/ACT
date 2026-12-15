@@ -1872,6 +1872,22 @@ TEST_F(TrainFFMpiTest, SqeLocalMemoryGpu)
     }
 }
 
+// Test: The work-groups of the elimination of the SQE on the GPU take the
+// costliest fragments first. A training gives the same result with the
+// fragments in their order (ACT_NO_GPU_SQE_ORDER), for the molecules of
+// polarizableOptions, whose fragments differ in size.
+TEST_F(TrainFFMpiTest, SqeOrderGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "sqe-order", options, options, "ACT_NO_GPU_SQE_ORDER");
+}
+
 // Test: After each step of the Monte Carlo chains on the GPU the deviations
 // of the molecules are kept by a work item for each value. A training gives
 // the result of a work item for each molecule (ACT_NO_GPU_KEEP_SPLIT), for
