@@ -1072,6 +1072,15 @@ public:
     uint64_t                       *activeListStart_  = nullptr;
     uint32_t                       *activeBlock_      = nullptr, *activeBlockHint_ = nullptr;
     uint64_t                       *activeBlockStart_ = nullptr;
+    /*! \brief As activeBlock_, the slots whose relaxation stalled, see relaxBlocks
+     * The force kernel then runs over the particles of these slots only,
+     * not over all slots of the blocks in use. For developers,
+     * ACT_NO_GPU_STALLED runs it over the blocks in use, see createSystem.
+     */
+    bool                            stalledSlots_     = true;
+    uint32_t                       *stalledSlot_      = nullptr, *stalledSlotHint_ = nullptr;
+    uint32_t                       *stalledSlotCount_ = nullptr;
+    uint64_t                       *stalledSlotStart_ = nullptr;
     //! For developers: the calls and the work items in use of the energy and the force kernel, see destroySystem
     uint64_t                       *compactStats_     = nullptr;
 };
@@ -1766,6 +1775,16 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
         sys->activeBlock_      = sys->allocate<uint32_t>(std::max<size_t>(nblock, 1));
         sys->activeBlockStart_ = sys->allocate<uint64_t>(nblock + 1);
         sys->activeBlockHint_  = sys->allocate<uint32_t>(sys->natomWork_/wavefrontSize + 1);
+    }
+    // The slots are counted with 32 bits, see compactRanges
+    sys->stalledSlots_ = sys->compact_ && std::getenv("ACT_NO_GPU_STALLED") == nullptr &&
+        sys->nslotAll_ <= std::numeric_limits<uint32_t>::max();
+    if (sys->stalledSlots_)
+    {
+        sys->stalledSlot_      = sys->allocate<uint32_t>(std::max<size_t>(sys->nslotAll_, 1));
+        sys->stalledSlotCount_ = sys->allocate<uint32_t>(compactSpaceSize(sys->nslotAll_));
+        sys->stalledSlotStart_ = sys->allocate<uint64_t>(sys->nslotAll_ + 1);
+        sys->stalledSlotHint_  = sys->allocate<uint32_t>(sys->natomWork_/wavefrontSize + 1);
     }
     if (std::getenv("ACT_GPU_SYSTEM_INFO"))
     {
@@ -3676,47 +3695,14 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
     // in order, those of the interactions without shells also separately
     if (forces && sys->natomWork_ > 0)
     {
-        auto dAB  = sys->activeBlock_;
-        auto dABS = sys->activeBlockStart_;
-        auto dABH = sys->activeBlockHint_;
-        if (sys->compact_)
+        // The forces on particle a in slot c of block b, from all its
+        // interactions in order, those without shells also separately
+        const auto atomForce = [=](const DeviceSystemBlock &b, uint64_t c, uint64_t a)
         {
-            compactRanges(queue, nb, [=](uint32_t i) -> uint64_t
-            {
-                return dU[i] ? static_cast<uint64_t>(dB[i].natom)*dB[i].nslot : 0;
-            }, sys->activeBlockCount_, dAB, dABS, dABH, sys->compactStats_ ? sys->compactStats_ + 2 : nullptr);
-        }
-        queue->parallel_for(sycl::range<1>(sys->natomWork_), [=](sycl::id<1> id)
-        {
-            uint64_t w = id[0];
-            uint32_t bi;
-            if (dAB)
-            {
-                // Only the blocks in use, see compactRanges
-                if (w >= dABS[nb])
-                {
-                    return;
-                }
-                bi = dAB[compactRange(dABS, dABH, &w)];
-                w += dB[bi].atomWorkOffset;
-            }
-            else
-            {
-                bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::atomWorkOffset, dHAW);
-            }
-            const DeviceSystemBlock &b  = dB[bi];
-            uint64_t                 local = w - b.atomWorkOffset;
-            uint64_t                 c  = local % b.nslot;
-            uint64_t                 st = b.stride;
-            const int64_t           *x  = dX + b.xOffset + c;
-            if (!dU[bi] || (slots && !slots[b.slotOffset + c]))
-            {
-                return;
-            }
-            // The particle of this work item, see System::atomOrder_
-            uint64_t      a       = dAO[b.entryAtomOffset + local / b.nslot];
-            float         fall[3] = { 0, 0, 0 }, ffix[3] = { 0, 0, 0 };
-            const int64_t own[3]  = { x[3*a*st], x[(3*a+1)*st], x[(3*a+2)*st] };
+            uint64_t       st      = b.stride;
+            const int64_t *x       = dX + b.xOffset + c;
+            float          fall[3] = { 0, 0, 0 }, ffix[3] = { 0, 0, 0 };
+            const int64_t  own[3]  = { x[3*a*st], x[(3*a+1)*st], x[(3*a+2)*st] };
             for (uint64_t k = dAS[b.entryAtomOffset + a]; k < dAS[b.entryAtomOffset + a + 1]; k++)
             {
                 float fa[3];
@@ -3736,7 +3722,80 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                 dF[b.xOffset + (3*a+m)*st + c]  = fall[m];
                 dFF[b.xOffset + (3*a+m)*st + c] = ffix[m];
             }
-        });
+        };
+        if (slots && sys->stalledSlots_)
+        {
+            // Only the particles of the slots asked for, one slot after the
+            // other, see compactRanges: in the relaxation, those of the slots
+            // that stalled are often a small part of the slots in use
+            auto     dSL  = sys->stalledSlot_;
+            auto     dSLS = sys->stalledSlotStart_;
+            auto     dSLH = sys->stalledSlotHint_;
+            auto     dHS  = sys->hintSlot_;
+            uint32_t ns   = static_cast<uint32_t>(sys->nslotAll_);
+            compactRanges(queue, ns, [=](uint32_t s) -> uint64_t
+            {
+                if (!slots[s])
+                {
+                    return 0;
+                }
+                uint32_t bi = findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS);
+                return dU[bi] ? dB[bi].natom : 0;
+            }, sys->stalledSlotCount_, dSL, dSLS, dSLH, nullptr);
+            queue->parallel_for(sycl::range<1>(sys->natomWork_), [=](sycl::id<1> id)
+            {
+                uint64_t w = id[0];
+                if (w >= dSLS[ns])
+                {
+                    return;
+                }
+                uint32_t                 s  = dSL[compactRange(dSLS, dSLH, &w)];
+                const DeviceSystemBlock &b  = dB[findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS)];
+                // The particle of this work item, see System::atomOrder_
+                atomForce(b, s - b.slotOffset, dAO[b.entryAtomOffset + w]);
+            });
+        }
+        else
+        {
+            auto dAB  = sys->activeBlock_;
+            auto dABS = sys->activeBlockStart_;
+            auto dABH = sys->activeBlockHint_;
+            if (sys->compact_)
+            {
+                compactRanges(queue, nb, [=](uint32_t i) -> uint64_t
+                {
+                    return dU[i] ? static_cast<uint64_t>(dB[i].natom)*dB[i].nslot : 0;
+                }, sys->activeBlockCount_, dAB, dABS, dABH, sys->compactStats_ ? sys->compactStats_ + 2 : nullptr);
+            }
+            queue->parallel_for(sycl::range<1>(sys->natomWork_), [=](sycl::id<1> id)
+            {
+                uint64_t w = id[0];
+                uint32_t bi;
+                if (dAB)
+                {
+                    // Only the blocks in use, see compactRanges
+                    if (w >= dABS[nb])
+                    {
+                        return;
+                    }
+                    bi = dAB[compactRange(dABS, dABH, &w)];
+                    w += dB[bi].atomWorkOffset;
+                }
+                else
+                {
+                    bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::atomWorkOffset, dHAW);
+                }
+                const DeviceSystemBlock &b     = dB[bi];
+                uint64_t                 local = w - b.atomWorkOffset;
+                uint64_t                 c     = local % b.nslot;
+                if (!dU[bi] || (slots && !slots[b.slotOffset + c]))
+                {
+                    return;
+                }
+                // The particle of this work item, see System::atomOrder_
+                atomForce(b, c, dAO[b.entryAtomOffset + local / b.nslot]);
+            });
+        }
     }
     if (!wantEnergies || !energies)
     {
