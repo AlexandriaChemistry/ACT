@@ -50,9 +50,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <sycl/sycl.hpp>
@@ -191,6 +193,48 @@ struct DeviceShellGroup
     uint32_t lanes;
 };
 
+/*! \brief A slot left in a relaxation, see relaxBlocks
+ * After a poll, the kernels of an iteration run over these slots only:
+ * the slots that are done stay done. Where the work items of the squared
+ * forces and step products and of the moves of each start, one after the
+ * other.
+ */
+struct ActiveSlot
+{
+    uint32_t block, slot;
+    uint64_t shellWork, moveWork;
+};
+
+//! No slot, see DeviationConf
+constexpr uint32_t noSlot = 0xffffffff;
+
+/*! \brief A conformation of a dimer with a loss, see computeDeviations
+ * What a work item would otherwise find from the dimers and the
+ * conformations of the blocks: its dimer, its number in the dimer, and
+ * its slot in the dimer and in each monomer, noSlot if the monomer has
+ * none or not that many conformations.
+ */
+struct DeviationConf
+{
+    uint32_t dimer;
+    uint32_t conf;
+    uint32_t slot[3];
+};
+
+/*! \brief The interactions of one particle in one slot, of which the forces are computed one per work item
+ * See relaxBlocks: when few slots are left in a relaxation, the forces of
+ * the interactions of each of their particles are computed side by side
+ * instead of one after the other by a single work item, and then summed in
+ * the same order, such that the result is the same.
+ */
+struct SplitUnit
+{
+    //! Its first interaction in atomStart_ or shellStart_ order, and its first work item
+    uint64_t entryStart, workStart;
+    //! The block, the slot within the block, the particle and the number of interactions
+    uint32_t block, slot, atom, n;
+};
+
 //! A list of interactions in the device arrays
 struct DeviceList
 {
@@ -266,6 +310,18 @@ struct AcmKeyItem
     uint32_t molecule;
     //! The parameter, in the parameters the molecule depends on, see ChainMolecule
     uint32_t dep;
+};
+
+//! No molecule, see System::chainBoundMol_
+static constexpr uint32_t chainNoMolecule = 0xffffffff;
+
+//! A pair of weight and loss of the chain, see System::chainGatherItems_
+struct ChainGatherItem
+{
+    uint32_t molecule;
+    uint32_t term;
+    //! The pair among those of the molecule for the term
+    uint32_t index;
 };
 
 //! A value of the set of deviations kept of a molecule of the chain, see System::chainKeepItems_
@@ -364,6 +420,40 @@ inline uint32_t findRangeFrom(const T *a, uint32_t n, uint64_t index, uint64_t T
     while (lo + 1 < n && a[lo + 1].*start <= index)
     {
         lo++;
+    }
+    return lo;
+}
+
+/*! \brief As findRangeFrom, by bisection between the hints of two neighbouring groups of work items
+ * For ranges that may be shorter than wavefrontSize, such as those of the
+ * virtual sites of blocks with few slots, where findRangeFrom would step
+ * through up to wavefrontSize ranges: the range of index is at or after
+ * that of the first work item of its group and at or before that of the
+ * first of the next group, which makeRangeHints also holds for the last.
+ * \param[in] a     The ranges
+ * \param[in] n     Their number
+ * \param[in] index The work item
+ * \param[in] start The start of each range
+ * \param[in] hint  The range of the first of each wavefrontSize work items
+ * \return The last range that starts at or before index
+ */
+template <typename T>
+inline uint32_t findRangeBetween(const T *a, uint32_t n, uint64_t index, uint64_t T::*start, const uint32_t *hint)
+{
+    uint64_t g  = index/wavefrontSize;
+    uint32_t lo = hint[g];
+    uint32_t hi = sycl::min(hint[g + 1] + 1, n);
+    while (hi - lo > 1)
+    {
+        uint32_t mid = (lo + hi)/2;
+        if (a[mid].*start <= index)
+        {
+            lo = mid;
+        }
+        else
+        {
+            hi = mid;
+        }
     }
     return lo;
 }
@@ -751,6 +841,27 @@ public:
     //! The parameters of the sets of each replica, maxSetParameters each
     double                         *setValues_     = nullptr;
     uint64_t                        nset_ = 0, nrowRecipe_ = 0, nrecipeValue_ = 0, nrecipeReplica_ = 0;
+    /*! \brief Where the row recipes of each set of each replica start, see computeRecipeRows
+     * createRowRecipes sorts the recipes by set, those of replica 0 first,
+     * and puts those of Polarization last, in one more range: these rows
+     * also follow the charges of the shells. nset_*nrecipeReplica_ + 2
+     * values, nullptr if all rows are made in each update.
+     */
+    uint64_t                       *setRowStart_ = nullptr;
+    /*! \brief Whether the values of each set of each replica changed, see computeRecipeSets
+     * A step of a chain changes one parameter of each replica, and with it
+     * the values of the few sets that use it. computeRecipeRows then makes
+     * only the rows of those sets and of Polarization: the others hold what
+     * it would write. For developers, ACT_NO_GPU_ROW_SKIP makes all rows,
+     * see createRowRecipes.
+     */
+    char                           *setChanged_  = nullptr;
+    //! Whether the next computeRecipeRows makes all rows: the first, and after the host uploaded tables
+    bool                            rowsAll_     = true;
+    //! The sets whose rows are made, see compactRanges
+    uint32_t                       *changedSets_     = nullptr, *changedSetHint_ = nullptr;
+    uint32_t                       *changedSetCount_ = nullptr;
+    uint64_t                       *changedSetStart_ = nullptr;
     //! The recipes of the moving shells and the virtual sites, see createShellVsiteRecipes
     ShellRecipe                    *shellRecipes_  = nullptr;
     VsiteRecipe                    *vsiteRecipes_  = nullptr;
@@ -831,6 +942,13 @@ public:
     char                           *acmDone_      = nullptr;
     double                         *acmWork_      = nullptr;
     uint64_t                       *acmWorkStart_ = nullptr;
+    /*! \brief The fragments in the order of the work-groups of the elimination of the SQE
+     * The costliest fragments come first, so that they do not start last
+     * and leave a multiprocessor working alone at the end. Only the order in
+     * which the work-groups start changes, not the results. For developers,
+     * ACT_NO_GPU_SQE_ORDER keeps the order of the fragments, see createAcm.
+     */
+    uint32_t                       *acmOrder_     = nullptr;
     uint32_t                        nacmMolecule_ = 0;
     //! The most bonds of a fragment, for the local memory of the SQE, see acmSqeMemory_
     uint32_t                        acmMaxBond_   = 0;
@@ -847,6 +965,12 @@ public:
      * sets 0 and ACT_GPU_SQE_LOCAL_ALL 2, see createAcm.
      */
     int                             acmSqeMemory_ = 1;
+    /*! \brief The work items of the elimination of the SQE of a fragment, a warp, at most acmGroupSize
+     * The elimination is a series of small steps with a barrier after each.
+     * A barrier within a warp costs little, one over more warps makes them
+     * wait for each other, see warpWidth.
+     */
+    uint32_t                        acmGroup_     = wavefrontSize;
     //! Number of particles of the molecules
     uint64_t                        nacmAtom_ = 0;
     uint64_t                        nacm_ = 0, nacmBond_ = 0, nacmFragment_ = 0;
@@ -897,6 +1021,8 @@ public:
     uint32_t                       *hintParam_ = nullptr;
     uint32_t                       *hintSlot_ = nullptr, *hintShellWork_ = nullptr, *hintMovingPart_ = nullptr;
     uint32_t                       *hintShellRow_ = nullptr;
+    //! As hintListWork_ for the virtual sites and their blocks, see constructVsites and spreadVsiteForces
+    uint32_t                       *hintVsiteWork_ = nullptr, *hintVsiteBlockWork_ = nullptr;
     //! The shell-parent pairs
     uint32_t                       *resets_       = nullptr;
     //! The interactions with shells of each particle, as atomStart_ and atomEntries_
@@ -914,6 +1040,16 @@ public:
     DeviceShellGroup               *shellGroups_  = nullptr;
     uint32_t                       *shellMembers_ = nullptr;
     uint32_t                        nshellGroup_  = 0;
+    /*! \brief The groups of blocks with blocks in use, and the blocks of each in use, see relaxBlocks
+     * The work items of a shell row are then the slots of the blocks in use
+     * only, padded once for those, such that the replicas not in use leave
+     * no lanes without work. In the same places as shellMembers_ the blocks
+     * in use, and the number of those of each group. Without them, for
+     * developers, with ACT_NO_GPU_SHELL_PACK.
+     */
+    uint32_t                       *shellPackMembers_ = nullptr, *shellPackUsed_ = nullptr;
+    uint32_t                       *shellPackN_ = nullptr, *shellPackCount_ = nullptr, *shellPackHint_ = nullptr;
+    uint64_t                       *shellPackStart_ = nullptr;
     uint64_t                        nforcePart_ = 0, nmovingPart_ = 0, nresetWork_ = 0;
     /*! \brief Whether all interactions of the particles of the shell rows are in lists with shells
      * Then shellEntries_ give the whole force on them and their forces
@@ -973,6 +1109,10 @@ public:
     double                         *devTerms_          = nullptr;
     double                         *devEpotTerms_      = nullptr;
     uint64_t                        devNDimerConf_     = 0, devNMonoConf_ = 0;
+    //! Each conformation of the dimers, and the topology and the molecule with forces of each of theirs
+    DeviationConf                  *devConfs_          = nullptr;
+    uint32_t                       *devMonoOfConf_     = nullptr;
+    uint32_t                       *devForceOfConf_    = nullptr;
     //! The molecules with reference forces and their data, see DeviationSystem
     DeviationForce                 *devForces_         = nullptr;
     float                          *devForceReference_ = nullptr;
@@ -984,6 +1124,13 @@ public:
     uint64_t                        devNForceConf_     = 0;
     //! The sums of each dimer, and the results of computeDeviations
     double                         *devDimerSums_      = nullptr;
+    /*! \brief Whether a work-group sums the conformations of each target of each dimer, see computeDeviations
+     * The pairs of weight and loss are then loaded into local memory by all
+     * work items of the group, and added in order by the first. For
+     * developers, ACT_NO_GPU_DIMER_LOCAL sums them with a work item each,
+     * see createDeviations.
+     */
+    bool                            dimerLocal_        = true;
     HostArray<double>               devSumsHost_;
     int                             maxIterAllocated_ = 0;
     //! The Monte Carlo chain, see createChain
@@ -1007,6 +1154,30 @@ public:
      */
     ChainKeepItem                  *chainKeepItems_  = nullptr;
     uint64_t                        nchainKeepItem_  = 0;
+    /*! \brief Each parameter that each molecule depends on, for chainSkip
+     * A work item for each compares it with both sets kept and marks those
+     * it differs from in chainDiffer_, two for each molecule.
+     */
+    ChainKeepItem                  *chainDepItems_   = nullptr;
+    uint64_t                        nchainDepItem_   = 0;
+    char                           *chainDiffer_     = nullptr;
+    /*! \brief Each pair of weight and loss of chainGather_, for chainSums
+     * A work item for each pair gathers it, after a work item for each
+     * bound of the charges (chainBoundLoss_, of the molecule chainBoundMol_)
+     * and one for each molecule that adds those. For developers,
+     * ACT_NO_GPU_GATHER_SPLIT gathers with one work item for each molecule.
+     */
+    ChainGatherItem                *chainGatherItems_ = nullptr;
+    /*! \brief Whether a work-group sums each term of the chain, see ChainView::termSumLocal
+     * The pairs are then loaded by all work items of the group instead of
+     * by the one that adds them. For developers, ACT_NO_GPU_TERM_LOCAL sums
+     * each term with a single work item, see ChainView::termSum.
+     */
+    bool                            termLocal_        = true;
+    uint64_t                        nchainGatherItem_ = 0;
+    uint32_t                       *chainBoundMol_    = nullptr;
+    double                         *chainBoundLoss_   = nullptr;
+    uint64_t                        nchainBound_      = 0;
     std::vector<uint64_t>           chainSizeHost_;
     uint64_t                        chainCacheSize_ = 0;
     double                         *chainCache_     = nullptr;
@@ -1069,12 +1240,88 @@ public:
     //! As activeList_, the lists of Coulomb whose parameters updateParameters makes
     uint32_t                       *paramList_        = nullptr, *paramListHint_ = nullptr, *paramListCount_ = nullptr;
     uint64_t                       *paramListStart_   = nullptr;
+    /*! \brief The number of work items of the parameter kernel of updateParameters over paramList_
+     * The lists whose parameters it makes are known on the GPU only, so
+     * that otherwise it would start a work item for each parameter of all
+     * lists, of which most would stop at once. Instead this many work
+     * items, as many as the GPU holds at a time, each go over the
+     * parameters this many apart. For developers, ACT_NO_GPU_PARAM_STRIDE
+     * starts one for each parameter, and ACT_GPU_PARAM_ITEMS sets their
+     * number, see createSystem.
+     */
+    uint64_t                        paramItems_       = std::numeric_limits<uint64_t>::max();
     uint64_t                       *activeListStart_  = nullptr;
     uint32_t                       *activeBlock_      = nullptr, *activeBlockHint_ = nullptr;
     uint64_t                       *activeBlockStart_ = nullptr;
-    //! For developers: the calls and the work items in use of the energy and the force kernel, see destroySystem
+    /*! \brief As activeBlock_, the slots whose relaxation stalled, see relaxBlocks
+     * The force kernel then runs over the particles of these slots only,
+     * not over all slots of the blocks in use. For developers,
+     * ACT_NO_GPU_STALLED runs it over the blocks in use, see createSystem.
+     */
+    bool                            stalledSlots_     = true;
+    uint32_t                       *stalledSlot_      = nullptr, *stalledSlotHint_ = nullptr;
+    uint32_t                       *stalledSlotCount_ = nullptr;
+    uint64_t                       *stalledSlotStart_ = nullptr;
+    /*! \brief The interactions of the particles of the slots left in a relaxation, see SplitUnit
+     * For developers, ACT_NO_GPU_SPLIT computes them one after the other
+     * for each particle, see createSystem. Host copies of shellRows_,
+     * shellStart_ and atomStart_ list the units.
+     */
+    bool                            split_           = true;
+    /*! \brief Whether a relaxation asks the GPU whether all slots are done before the shells move
+     * Then the moves and forces of that iteration are those of the slots left
+     * only, see makeSplitUnits, and none if none are. For developers,
+     * ACT_NO_GPU_EARLY_POLL asks after the forces, see relaxBlocks.
+     */
+    bool                            earlyPoll_       = true;
+    /*! \brief The slots left at the last poll of a relaxation, see ActiveSlot
+     * For developers, ACT_NO_GPU_RELAX_ACTIVE runs the kernels of each
+     * iteration over all slots, see relaxBlocks.
+     */
+    bool                            relaxActive_     = true;
+    ActiveSlot                     *activeSlots_     = nullptr;
+    HostArray<ActiveSlot>           activeSlotsHost_;
+    std::vector<uint32_t>           shellRowsHost_;
+    std::vector<uint64_t>           shellStartHost_, atomStartHost_;
+    //! The units of the shells and of the atoms, see makeSplitUnits
+    SplitUnit                      *splitUnits_[2]   = { nullptr, nullptr };
+    float                          *splitForce_      = nullptr;
+    char                           *splitShells_     = nullptr;
+    HostArray<SplitUnit>            splitUnitsHost_[2];
+    //! For developers: the calls and the work items in use of the energy, force, row and Coulomb parameter kernels, see destroySystem
     uint64_t                       *compactStats_     = nullptr;
+    /*! \brief Whether the energy sums of each list must be made again, see computeBlocksLow
+     * A list whose parameters, charges and coordinates did not change since
+     * its sums were made keeps those. A table row that computeRecipeRows
+     * changes, a change of the charges of a list with its own parameters and
+     * a change of a virtual site of its block set it, as does anything the
+     * host uploads; the sums of the list clear it. Lists without shells that
+     * did not change are then not computed before the relaxation in the
+     * chain, see computeBlocksKeep. For developers, ACT_NO_GPU_LIST_REUSE
+     * computes them all, see createSystem.
+     */
+    char                           *listDirty_        = nullptr;
+    /*! \brief Whether the virtual sites of each block are to be constructed again, see constructVsites
+     * Set when their parameters change, see computeRecipeRows and
+     * updateVsites, and when the coordinates of the block are copied or
+     * restored, and cleared by constructVsites, which skips the blocks of
+     * which they are not set: their sites are where it put them, since
+     * their parents are atoms, which do not move. Not used if a site has a
+     * shell as parent, and for developers ACT_NO_GPU_VSITE_SKIP constructs
+     * them all each time, see createSystem.
+     */
+    char                           *vsiteDirty_       = nullptr;
+    /*! \brief Whether the deviations use the energies of each list before the relaxation, see createDeviations
+     * Only those of the electrostatic types are, see computeDeviations, so the
+     * other lists with shells are not computed before the relaxation in the
+     * chain. For developers, ACT_NO_GPU_ELEC_BEFORE computes them all.
+     */
+    char                           *listBefore_       = nullptr;
 };
+
+//! The most interactions and particles of the slots left in a relaxation computed side by side, see SplitUnit
+constexpr uint64_t splitMaxWork  = 1 << 20;
+constexpr uint64_t splitMaxUnits = 1 << 16;
 
 //! The work items of the one work-group of compactRanges
 constexpr uint32_t compactGroupSize = 1024;
@@ -1227,19 +1474,21 @@ static void compactRanges(sycl::queue *queue, uint32_t n, Count count, uint32_t 
 }
 
 /*! \brief The range in use of a work item, see compactRanges
- * \param[in]     start As compactRanges made it
- * \param[in]     hint  As compactRanges made it
- * \param[in,out] w     The work item, on return its number within the range
- * \return The index of the range in used
+ * The work item is taken by value, and the caller subtracts start[k] for
+ * its number within the range: with its address taken, the compiler kept
+ * it in local memory, stored at the start of every work item.
+ * \param[in] start As compactRanges made it
+ * \param[in] hint  As compactRanges made it
+ * \param[in] w     The work item
+ * \return The index k of the range in used
  */
-inline uint32_t compactRange(const uint64_t *start, const uint32_t *hint, uint64_t *w)
+inline uint32_t compactRange(const uint64_t *start, const uint32_t *hint, uint64_t w)
 {
-    uint32_t k = hint[*w/wavefrontSize];
-    while (start[k + 1] <= *w)
+    uint32_t k = hint[w/wavefrontSize];
+    while (start[k + 1] <= w)
     {
         k++;
     }
-    *w -= start[k];
     return k;
 }
 
@@ -1253,7 +1502,8 @@ inline uint32_t compactRange(const uint64_t *start, const uint32_t *hint, uint64
 template <typename T>
 static uint32_t *makeRangeHints(System *sys, const std::vector<T> &a, uint64_t total, uint64_t T::*start)
 {
-    std::vector<uint32_t> hint(total/wavefrontSize + 1, 0);
+    // One more than the groups, as findRangeBetween reads that of the next group
+    std::vector<uint32_t> hint(total/wavefrontSize + 2, 0);
     for (size_t g = 0; g < hint.size() && !a.empty(); g++)
     {
         hint[g] = findRange(a.data(), a.size(), g*wavefrontSize, start);
@@ -1299,6 +1549,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     std::vector<uint32_t>      movingFrag, shellRows, resets;
     std::vector<uint64_t>      shellStart(1, 0), shellEntries;
     std::vector<char>          isShell;
+    // Whether a virtual site has a shell as parent, see System::vsiteDirty_
+    bool                       vsiteFromShell = false;
     // The blocks whose forces on the shells are computed side by side, see
     // DeviceShellGroup: those with the same interactions, slots and shell
     // rows. For developers, ACT_NO_GPU_PACK leaves every block by itself.
@@ -1528,6 +1780,18 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
             dv.entry      = sb.vsites[v];
             vsites.push_back(dv);
             sys->nvsiteWork_ += sb.nslot;
+            // See System::vsiteDirty_: a site with a parent that the
+            // relaxation or the reset of the shells moves
+            for (uint32_t k = 0; k < dv.entry.nparent; k++)
+            {
+                uint32_t p = dv.entry.parent[k];
+                bool moves = std::find(rows.begin(), rows.end(), p) != rows.end();
+                for (size_t r = 0; r < sb.nshellParent && !moves; r++)
+                {
+                    moves = sb.shellParents[2*r] == p;
+                }
+                vsiteFromShell = vsiteFromShell || moves;
+            }
         }
     }
     sys->nblock_ = nblock;
@@ -1730,6 +1994,11 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->vsiteBlocks_ = sys->allocate<DeviceVsiteBlock>(vsiteBlocks.size());
     sys->upload(sys->vsiteBlocks_, vsiteBlocks.data(), vsiteBlocks.size());
     sys->upload(sys->x_, x.data(), x.size());
+    if (sys->nvsite_ > 0 && !vsiteFromShell && std::getenv("ACT_NO_GPU_VSITE_SKIP") == nullptr)
+    {
+        sys->vsiteDirty_ = sys->allocate<char>(nblock);
+        sys->queue_->memset(sys->vsiteDirty_, 1, nblock);
+    }
     sys->upload(sys->pairs_, pairs.data(), pairs.size());
     sys->upload(sys->bonds_, bonds.data(), bonds.size());
     sys->upload(sys->params_, params.data(), params.size());
@@ -1742,6 +2011,24 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->upload(sys->energyWork_, energyWork.data(), energyWork.size());
     sys->upload(sys->atomStart_, atomStart.data(), atomStart.size());
     sys->upload(sys->atomEntries_, atomEntries.data(), atomEntries.size());
+    sys->split_     = std::getenv("ACT_NO_GPU_SPLIT") == nullptr;
+    sys->earlyPoll_    = std::getenv("ACT_NO_GPU_EARLY_POLL") == nullptr;
+    sys->relaxActive_  = std::getenv("ACT_NO_GPU_RELAX_ACTIVE") == nullptr;
+    if (std::getenv("ACT_NO_GPU_LIST_REUSE") == nullptr && sys->nlist_ > 0)
+    {
+        sys->listDirty_ = sys->allocate<char>(sys->nlist_);
+        sys->queue_->memset(sys->listDirty_, 1, sys->nlist_);
+    }
+    if (sys->split_)
+    {
+        sys->shellRowsHost_  = shellRows;
+        sys->shellStartHost_ = shellStart;
+        sys->atomStartHost_  = atomStart;
+        sys->splitUnits_[0]  = sys->allocate<SplitUnit>(splitMaxUnits);
+        sys->splitUnits_[1]  = sys->allocate<SplitUnit>(splitMaxUnits);
+        sys->splitForce_     = sys->allocate<float>(3*splitMaxWork);
+        sys->splitShells_    = sys->allocate<char>(splitMaxWork);
+    }
     queue->wait_and_throw();
     sys->hintListWork_   = makeRangeHints(sys, sys->listsHost_, sys->nwork_, &DeviceList::workOffset);
     sys->hintListSlot_   = makeRangeHints(sys, sys->listsHost_, sys->nlistSlot_, &DeviceList::listSlotOffset);
@@ -1751,6 +2038,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->hintMovingPart_ = makeRangeHints(sys, sys->blocksHost_, sys->nmovingPart_, &DeviceSystemBlock::movingShellPartOffset);
     sys->hintShellRow_   = makeRangeHints(sys, shellGroups, sys->nshellRowWork_, &DeviceShellGroup::workOffset);
     sys->hintParam_      = makeRangeHints(sys, sys->listsHost_, sys->nparam_, &DeviceList::paramOffset);
+    sys->hintVsiteWork_  = makeRangeHints(sys, vsites, sys->nvsiteWork_, &DeviceVsite::workOffset);
+    sys->hintVsiteBlockWork_ = makeRangeHints(sys, vsiteBlocks, sys->nvsiteBlockWork_, &DeviceVsiteBlock::workOffset);
     sys->compact_        = std::getenv("ACT_NO_GPU_COMPACT") == nullptr;
     if (sys->compact_)
     {
@@ -1766,11 +2055,46 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
         sys->activeBlock_      = sys->allocate<uint32_t>(std::max<size_t>(nblock, 1));
         sys->activeBlockStart_ = sys->allocate<uint64_t>(nblock + 1);
         sys->activeBlockHint_  = sys->allocate<uint32_t>(sys->natomWork_/wavefrontSize + 1);
+        // As many work items as fit on the compute units at a time, or for
+        // developers and tests the number of ACT_GPU_PARAM_ITEMS
+        const char *items = std::getenv("ACT_GPU_PARAM_ITEMS");
+        if (std::getenv("ACT_NO_GPU_PARAM_STRIDE") == nullptr)
+        {
+            uint64_t units   = queue->get_device().get_info<sycl::info::device::max_compute_units>();
+            sys->paramItems_ = items ? std::max<uint64_t>(std::strtoull(items, nullptr, 10), 1)
+                                     : std::max<uint64_t>(units, 1)*2048;
+        }
+        // Each group is counted with 32 bits, see compactRanges
+        bool small = true;
+        for (const auto &g : shellGroups)
+        {
+            small = small && static_cast<uint64_t>(sys->blocksHost_[shellMembers[g.firstMember]].nshellRow)*g.lanes <=
+                std::numeric_limits<uint32_t>::max();
+        }
+        if (std::getenv("ACT_NO_GPU_SHELL_PACK") == nullptr && sys->nshellGroup_ > 0 && small)
+        {
+            sys->shellPackMembers_ = sys->allocate<uint32_t>(shellMembers.size());
+            sys->shellPackN_       = sys->allocate<uint32_t>(sys->nshellGroup_);
+            sys->shellPackUsed_    = sys->allocate<uint32_t>(sys->nshellGroup_);
+            sys->shellPackCount_   = sys->allocate<uint32_t>(compactSpaceSize(sys->nshellGroup_));
+            sys->shellPackStart_   = sys->allocate<uint64_t>(sys->nshellGroup_ + 1);
+            sys->shellPackHint_    = sys->allocate<uint32_t>(sys->nshellRowWork_/wavefrontSize + 1);
+        }
+    }
+    // The slots are counted with 32 bits, see compactRanges
+    sys->stalledSlots_ = sys->compact_ && std::getenv("ACT_NO_GPU_STALLED") == nullptr &&
+        sys->nslotAll_ <= std::numeric_limits<uint32_t>::max();
+    if (sys->stalledSlots_)
+    {
+        sys->stalledSlot_      = sys->allocate<uint32_t>(std::max<size_t>(sys->nslotAll_, 1));
+        sys->stalledSlotCount_ = sys->allocate<uint32_t>(compactSpaceSize(sys->nslotAll_));
+        sys->stalledSlotStart_ = sys->allocate<uint64_t>(sys->nslotAll_ + 1);
+        sys->stalledSlotHint_  = sys->allocate<uint32_t>(sys->natomWork_/wavefrontSize + 1);
     }
     if (std::getenv("ACT_GPU_SYSTEM_INFO"))
     {
-        sys->compactStats_ = sys->allocate<uint64_t>(4);
-        queue->memset(sys->compactStats_, 0, 4*sizeof(uint64_t));
+        sys->compactStats_ = sys->allocate<uint64_t>(10);
+        queue->memset(sys->compactStats_, 0, 10*sizeof(uint64_t));
     }
     // The parameters of Coulomb of all blocks are made in the first update
     sys->chargesChanged_ = sys->allocate<char>(std::max<size_t>(nblock, 1));
@@ -1829,12 +2153,17 @@ void destroySystem(System *system)
     if (system && system->compactStats_)
     {
         // For developers, see compactRanges
-        uint64_t s[4];
+        uint64_t s[10];
         system->queue_->memcpy(s, system->compactStats_, sizeof(s)).wait();
         fprintf(stderr, "GPU system: energy kernel %lu calls, %.0f of %lu work items in use per call; "
-                "force kernel %lu calls, %.0f of %lu\n",
+                "force kernel %lu calls, %.0f of %lu; row kernel %lu calls, %.0f of %lu rows; "
+                "Coulomb parameter kernel %lu calls, %.0f of %lu own parameters; "
+                "shell kernel %lu relaxations, %.0f of %lu work items\n",
                 s[0], s[0] ? 1.0*s[1]/s[0] : 0.0, system->nwork_,
-                s[2], s[2] ? 1.0*s[3]/s[2] : 0.0, system->natomWork_);
+                s[2], s[2] ? 1.0*s[3]/s[2] : 0.0, system->natomWork_,
+                s[4], s[4] ? 1.0*s[5]/s[4] : 0.0, system->nrowRecipe_,
+                s[6], s[6] ? 1.0*s[7]/s[6] : 0.0, system->nparam_,
+                s[8], s[8] ? 1.0*s[9]/s[8] : 0.0, system->nshellRowWork_);
     }
     delete system;
 }
@@ -1967,11 +2296,36 @@ inline double coulombGG(double r, double zi, double zj)
     return sycl::erf(zeff*r)/r;
 }
 
-//! The work-group size of the charge generation of a fragment
+//! The largest work-group size of the charge generation of a fragment, see System::acmGroup_
 constexpr uint32_t acmGroupSize = 64;
 
 //! The most local memory of the elimination of the SQE of a fragment, see System::acmSqeMemory_
 constexpr size_t acmSqeLocalBytes = 32768;
+
+//! The energy sums of all lists must be made again, see System::listDirty_
+static void allListsDirty(System *sys)
+{
+    if (sys->listDirty_)
+    {
+        sys->queue_->memset(sys->listDirty_, 1, sys->nlist_);
+    }
+}
+
+//! The virtual sites of a block, or of all blocks with a negative block, are to be constructed again, see System::vsiteDirty_
+static void vsitesDirty(System *sys, int64_t block)
+{
+    if (sys->vsiteDirty_)
+    {
+        if (block < 0)
+        {
+            sys->queue_->memset(sys->vsiteDirty_, 1, sys->nblock_);
+        }
+        else
+        {
+            sys->queue_->memset(sys->vsiteDirty_ + block, 1, 1);
+        }
+    }
+}
 
 //! The charges of all blocks changed, see System::chargesChanged_
 static void allChargesChanged(System *sys)
@@ -2193,6 +2547,7 @@ void generateAcmCharges(System *sys)
     auto     dDn  = sys->acmDone_;
     auto     dW   = sys->acmWork_;
     auto     dWS  = sys->acmWorkStart_;
+    auto     dOrd = sys->acmOrder_;
     auto     dB   = sys->blocks_;
     auto     dQ   = sys->charges_;
     bool     gauss = sys->acmGaussian_;
@@ -2237,8 +2592,9 @@ void generateAcmCharges(System *sys)
     // Where the elimination is, see System::acmSqeMemory_
     const uint32_t maxNb  = sys->acmMaxBond_;
     const int      sqeMem = sys->acmSqeMemory_;
-    const size_t   nlocal = static_cast<size_t>(maxNb)*maxNb + 4*maxNb;
+    const size_t   nlocal = static_cast<size_t>(maxNb)*maxNb + 3*maxNb;
     const auto     nfrag  = static_cast<uint32_t>(sys->nacmFragment_);
+    const uint32_t group  = sys->acmGroup_;
     // The elimination of each stale fragment, with the matrix of the bonds
     // and the vectors in lmemP if not nullptr, otherwise in the work space,
     // and the reductions over the work-group in redV and redI if not
@@ -2247,8 +2603,8 @@ void generateAcmCharges(System *sys)
     {
         auto               g   = it.get_group();
         uint32_t           lid = it.get_local_id(0);
-        const uint32_t     G   = acmGroupSize;
-        uint32_t           fg  = it.get_group(0);
+        const uint32_t     G   = group;
+        uint32_t           fg  = dOrd[it.get_group(0)];
         const AcmFragment &f   = dF[fg];
         uint32_t           n   = f.nacm, nb = f.nbond;
         if (n == 0 || !dStaleF[fg])
@@ -2267,15 +2623,13 @@ void generateAcmCharges(System *sys)
         double         *rhs = L + nb*nb;
         double         *sol = rhs + nb;
         double         *prm = sol + nb;
-        double         *fac = prm + nb;
-        double         *cc  = fac + nb;
+        double         *cc  = prm + nb;
         if (lmemP)
         {
             L   = lmemP;
             rhs = L + nb*nb;
             sol = rhs + nb;
             prm = sol + nb;
-            fac = prm + nb;
         }
         /* The largest of the values of the work items, and of the work
          * items with that value the lowest index, which is that of the
@@ -2287,25 +2641,30 @@ void generateAcmCharges(System *sys)
         // In local memory, or after the work space of the fragment
         double   *rv = redV ? redV : cc + n;
         uint32_t *ri = redI ? redI : reinterpret_cast<uint32_t *>(cc + n + G);
+        // As a tree: the pick does not depend on the order of the pairs
         auto groupPick = [&](double v, uint32_t index, uint32_t *pick)
         {
             rv[lid] = v;
             ri[lid] = index;
             sycl::group_barrier(g);
-            double   r = rv[0];
-            uint32_t p = ri[0];
-            for (uint32_t t = 1; t < G; t++)
+            for (uint32_t s = 1; s < G; s *= 2)
             {
-                double   vt = rv[t];
-                uint32_t pt = ri[t];
-                if (vt > r || (vt == r && pt < p))
+                if (lid % (2*s) == 0 && lid + s < G)
                 {
-                    r = vt;
-                    p = pt;
+                    double   vt = rv[lid + s];
+                    uint32_t pt = ri[lid + s];
+                    if (vt > rv[lid] || (vt == rv[lid] && pt < ri[lid]))
+                    {
+                        rv[lid] = vt;
+                        ri[lid] = pt;
+                    }
                 }
+                sycl::group_barrier(g);
             }
+            double r = rv[0];
+            *pick    = ri[0];
+            // Before rv and ri are written again
             sycl::group_barrier(g);
-            *pick = p;
             return r;
         };
         // As solveSQE
@@ -2392,33 +2751,31 @@ void generateAcmCharges(System *sys)
             rhs[b] = cc[bd[2*b+1]] - cc[bd[2*b]];
             prm[b] = b;
         }
-        // Gaussian elimination with complete pivoting, as solveLinear
-        double lmax = 0;
+        // Gaussian elimination with complete pivoting, as solveLinear. The
+        // largest element of the matrix left, the first in the order of the
+        // rows if equal, is searched for while it is made, and that of the
+        // whole matrix is the largest of all
+        double   best = 0;
+        uint32_t bi   = 0xffffffff;
         for (uint32_t idx = lid; idx < nb*nb; idx += G)
         {
-            lmax = sycl::fmax(lmax, sycl::fabs(L[idx]));
+            double v = sycl::fabs(L[idx]);
+            if (v > best)
+            {
+                best = v;
+                bi   = idx;
+            }
         }
-        uint32_t unused = 0;
-        double   amax   = groupPick(lmax, 0, &unused);
+        double   amax = 0;
         uint32_t rank = nb;
         for (uint32_t k = 0; k < nb; k++)
         {
-            // The largest element, the first in the order of the rows if equal
-            uint32_t m    = nb - k;
-            double   best = 0;
-            uint32_t bi   = 0xffffffff;
-            for (uint32_t idx = lid; idx < m*m; idx += G)
-            {
-                uint32_t i = k + idx/m, j = k + idx % m;
-                double   v = sycl::fabs(L[i*nb+j]);
-                if (v > best)
-                {
-                    best = v;
-                    bi   = i*nb + j;
-                }
-            }
             uint32_t pick  = 0xffffffff;
             double   gbest = groupPick(best, bi, &pick);
+            if (k == 0)
+            {
+                amax = gbest;
+            }
             if (gbest <= 1e-13*amax || gbest == 0)
             {
                 rank = k;
@@ -2449,22 +2806,33 @@ void generateAcmCharges(System *sys)
                 }
             }
             sycl::group_barrier(g);
+            // The rows below the pivot, without its column, which is not
+            // used again, and the search of the next pivot; the factor of a
+            // row as it would be stored
+            const double   piv = L[k*nb+k];
+            const uint32_t m   = nb - k - 1;
+            best = 0;
+            bi   = 0xffffffff;
+            for (uint32_t idx = lid; idx < m*m; idx += G)
+            {
+                uint32_t i   = k + 1 + idx/m, j = k + 1 + idx % m;
+                double   fac = L[i*nb+k]/piv;
+                L[i*nb+j]   -= fac*L[k*nb+j];
+                double   v   = sycl::fabs(L[i*nb+j]);
+                if (v > best)
+                {
+                    best = v;
+                    bi   = i*nb + j;
+                }
+            }
             for (uint32_t i = k+1+lid; i < nb; i += G)
             {
-                fac[i] = L[i*nb+k]/L[k*nb+k];
+                double fac = L[i*nb+k]/piv;
+                rhs[i]    -= fac*rhs[k];
             }
-            sycl::group_barrier(g);
-            for (uint32_t idx = lid; idx < (m-1)*m; idx += G)
-            {
-                uint32_t i = k + 1 + idx/m, j = k + idx % m;
-                L[i*nb+j] -= fac[i]*L[k*nb+j];
-            }
-            for (uint32_t i = k+1+lid; i < nb; i += G)
-            {
-                rhs[i] -= fac[i]*rhs[k];
-            }
-            sycl::group_barrier(g);
+            // groupPick waits for all work items before the next step
         }
+        sycl::group_barrier(g);
         if (lid == 0)
         {
             for (uint32_t k = rank; k < nb; k++)
@@ -2513,7 +2881,7 @@ void generateAcmCharges(System *sys)
             dQm[f.moleculeAtom + f.atomStart + dA[f.firstAcm + i]] = q + qshift - qa;
         }
     };
-    const sycl::nd_range<1> sqeRange(static_cast<size_t>(nfrag)*acmGroupSize, acmGroupSize);
+    const sycl::nd_range<1> sqeRange(static_cast<size_t>(nfrag)*group, group);
     if (sqeMem == 0)
     {
         // No local memory, see System::acmSqeMemory_
@@ -2527,8 +2895,8 @@ void generateAcmCharges(System *sys)
         queue->submit([&](sycl::handler &h)
         {
             sycl::local_accessor<double, 1>   lmem(sycl::range<1>(sqeMem == 2 ? nlocal : 1), h);
-            sycl::local_accessor<double, 1>   lred(sycl::range<1>(acmGroupSize), h);
-            sycl::local_accessor<uint32_t, 1> lpick(sycl::range<1>(acmGroupSize), h);
+            sycl::local_accessor<double, 1>   lred(sycl::range<1>(group), h);
+            sycl::local_accessor<uint32_t, 1> lpick(sycl::range<1>(group), h);
             const bool                        all = sqeMem == 2;
             h.parallel_for(sqeRange, [=](sycl::nd_item<1> it)
             {
@@ -2707,8 +3075,22 @@ void createAcm(System *sys, const AcmSystem &acm)
         sys->acmMaxBond_ = std::max(sys->acmMaxBond_, fr.nbond);
         workStart.push_back(nwork);
         // The matrices and vectors, and the reductions over the work-group
-        // if they are not in local memory, see System::acmSqeMemory_
-        nwork += fr.nacm*fr.nacm + fr.nbond*fr.nbond + 4*fr.nbond + fr.nacm + 2*acmGroupSize;
+        // if they are not in local memory, see System::acmSqeMemory_ and acmGroup_
+        nwork += fr.nacm*fr.nacm + fr.nbond*fr.nbond + 3*fr.nbond + fr.nacm + 2*acmGroupSize;
+    }
+    sys->acmGroup_     = std::min(sys->shellGroup_, acmGroupSize);
+    // The costliest fragments first, about the elimination and the matrix of
+    // the particles, equal ones in their order, see System::acmOrder_
+    std::vector<uint32_t> order(acm.nfragment);
+    std::iota(order.begin(), order.end(), 0);
+    if (std::getenv("ACT_NO_GPU_SQE_ORDER") == nullptr)
+    {
+        auto cost = [&acm](uint32_t f)
+        {
+            const auto &fr = acm.fragments[f];
+            return static_cast<uint64_t>(fr.nbond)*fr.nbond*fr.nbond + 3*static_cast<uint64_t>(fr.nacm)*fr.nacm;
+        };
+        std::stable_sort(order.begin(), order.end(), [&cost](uint32_t a, uint32_t b) { return cost(a) > cost(b); });
     }
     sys->acmSqeMemory_ = 1;
     if (std::getenv("ACT_NO_GPU_SQE_LOCAL"))
@@ -2717,7 +3099,7 @@ void createAcm(System *sys, const AcmSystem &acm)
     }
     if (std::getenv("ACT_GPU_SQE_LOCAL_ALL"))
     {
-        bool fits = (static_cast<size_t>(sys->acmMaxBond_)*sys->acmMaxBond_ + 4*sys->acmMaxBond_)*sizeof(double) <=
+        bool fits = (static_cast<size_t>(sys->acmMaxBond_)*sys->acmMaxBond_ + 3*sys->acmMaxBond_)*sizeof(double) <=
             acmSqeLocalBytes;
         sys->acmSqeMemory_ = fits ? 2 : 1;
     }
@@ -2732,6 +3114,18 @@ void createAcm(System *sys, const AcmSystem &acm)
                 "%u bonds, elimination in %s\n", acm.nmolecule, acm.nfragment, maxAcm, sys->acmMaxBond_,
                 sys->acmSqeMemory_ == 2 ? "local memory" :
                 (sys->acmSqeMemory_ == 1 ? "global memory, reductions in local memory" : "global memory"));
+        if (acm.nfragment > 0)
+        {
+            std::vector<uint32_t> nbond;
+            for (size_t f = 0; f < acm.nfragment; f++)
+            {
+                nbond.push_back(acm.fragments[f].nbond);
+            }
+            std::sort(nbond.begin(), nbond.end());
+            fprintf(stderr, "GPU system: bonds per fragment median %u, 90%% %u, max %u, %s\n",
+                    nbond[nbond.size()/2], nbond[(nbond.size()*9)/10], nbond.back(),
+                    std::getenv("ACT_NO_GPU_SQE_ORDER") ? "in their order" : "the costliest first");
+        }
     }
     sys->acmMolecules_ = sys->allocate<AcmMolecule>(acm.nmolecule);
     sys->acmFragments_ = sys->allocate<AcmFragment>(acm.nfragment);
@@ -2765,6 +3159,12 @@ void createAcm(System *sys, const AcmSystem &acm)
     sys->upload(sys->acmBonds_, acm.bonds, 2*acm.nbond);
     sys->upload(sys->acmSymmetry_, acm.symmetry, natom);
     sys->upload(sys->acmWorkStart_, workStart.data(), workStart.size());
+    sys->release(sys->acmOrder_);
+    sys->acmOrder_ = sys->allocate<uint32_t>(acm.nfragment);
+    if (acm.nfragment > 0)
+    {
+        sys->upload(sys->acmOrder_, order.data(), acm.nfragment);
+    }
     // The work items outside the SQE, see System::acmSplit_
     sys->release(sys->acmFragmentMolecule_);
     sys->release(sys->acmAtomItems_);
@@ -2937,6 +3337,12 @@ void createRowRecipes(System *sys, const SetRecipe *recipes, size_t nset, const 
     sys->release(sys->recipeFactors_);
     sys->release(sys->recipeValues_);
     sys->release(sys->setValues_);
+    sys->release(sys->setRowStart_);
+    sys->release(sys->setChanged_);
+    sys->release(sys->changedSets_);
+    sys->release(sys->changedSetHint_);
+    sys->release(sys->changedSetCount_);
+    sys->release(sys->changedSetStart_);
     sys->nset_           = nset;
     sys->nrowRecipe_     = nrow;
     sys->nrecipeValue_   = nvalue;
@@ -2947,10 +3353,51 @@ void createRowRecipes(System *sys, const SetRecipe *recipes, size_t nset, const 
     sys->recipeValues_   = sys->allocate<double>(std::max<size_t>(nvalue*nreplica, 1));
     sys->setValues_      = sys->allocate<double>(std::max<size_t>(maxSetParameters*nset*nreplica, 1));
     sys->upload(sys->recipes_, recipes, nset);
-    sys->upload(sys->rowRecipes_, rows, nrow);
     sys->upload(sys->recipeFactors_, factors, nvalue);
+    // The recipes by set, those of Polarization last, see System::setRowStart_;
+    // the ranges are counted with 32 bits, see compactRanges
+    const uint64_t nsr  = static_cast<uint64_t>(nset)*nreplica;
+    const bool     skip = nrow > 0 && nsr + 1 < std::numeric_limits<uint32_t>::max() &&
+        !std::getenv("ACT_NO_GPU_ROW_SKIP");
+    if (skip)
+    {
+        const auto range = [nset, nsr](const RowRecipe &r) -> uint64_t
+        {
+            return r.charge >= 0 ? nsr : r.replica*static_cast<uint64_t>(nset) + r.set;
+        };
+        std::vector<uint64_t> start(nsr + 2, 0);
+        for (size_t i = 0; i < nrow; i++)
+        {
+            start[range(rows[i]) + 1]++;
+        }
+        for (uint64_t k = 0; k < nsr + 1; k++)
+        {
+            start[k + 1] += start[k];
+        }
+        std::vector<uint64_t>  next(start.begin(), start.end() - 1);
+        std::vector<RowRecipe> sorted(nrow);
+        for (size_t i = 0; i < nrow; i++)
+        {
+            sorted[next[range(rows[i])]++] = rows[i];
+        }
+        sys->setRowStart_     = sys->allocate<uint64_t>(nsr + 2);
+        sys->setChanged_      = sys->allocate<char>(std::max<uint64_t>(nsr, 1));
+        sys->changedSets_     = sys->allocate<uint32_t>(nsr + 1);
+        sys->changedSetHint_  = sys->allocate<uint32_t>(nrow/wavefrontSize + 1);
+        sys->changedSetCount_ = sys->allocate<uint32_t>(compactSpaceSize(nsr + 1));
+        sys->changedSetStart_ = sys->allocate<uint64_t>(nsr + 2);
+        sys->upload(sys->rowRecipes_, sorted.data(), nrow);
+        sys->upload(sys->setRowStart_, start.data(), nsr + 2);
+        // The local vectors are gone after this function
+        sys->queue_->wait_and_throw();
+    }
+    else
+    {
+        sys->upload(sys->rowRecipes_, rows, nrow);
+    }
     sys->queue_->wait_and_throw();
     sys->recipeValuesChanged_ = false;
+    sys->rowsAll_             = true;
 }
 
 void createShellVsiteRecipes(System *sys, const ShellRecipe *shells, size_t nshell,
@@ -2989,13 +3436,30 @@ static void computeRecipeSets(System *sys)
     auto     dF   = sys->recipeFactors_;
     auto     dV   = sys->recipeValues_;
     auto     dS   = sys->setValues_;
+    auto     dCh  = sys->setChanged_;
     if (nset > 0)
     {
         sys->queue_->parallel_for(sycl::range<1>(nset*sys->nrecipeReplica_), [=](sycl::id<1> id)
         {
             uint64_t w = id[0];
             uint64_t r = w / nset;
-            (void) evaluateRecipe<SyclMath>(dR[w - r*nset], dV + r*nv, dF, dS + maxSetParameters*w);
+            double  *v = dS + maxSetParameters*w;
+            double   old[maxSetParameters];
+            for (uint32_t k = 0; k < maxSetParameters; k++)
+            {
+                old[k] = v[k];
+            }
+            (void) evaluateRecipe<SyclMath>(dR[w - r*nset], dV + r*nv, dF, v);
+            if (dCh)
+            {
+                // Bit by bit, see System::setChanged_
+                bool same = true;
+                for (uint32_t k = 0; k < maxSetParameters; k++)
+                {
+                    same = same && sycl::bit_cast<uint64_t>(old[k]) == sycl::bit_cast<uint64_t>(v[k]);
+                }
+                dCh[w] = same ? 0 : 1;
+            }
         });
     }
 }
@@ -3081,13 +3545,48 @@ static void computeRecipeRows(System *sys, double coulomb)
     auto dRR = sys->rowRecipes_;
     auto dT  = sys->tables_;
     auto dQ  = sys->charges_;
+    // The lists whose rows change, see System::listDirty_
+    auto     dDirty = sys->listDirty_;
+    auto     dL     = sys->lists_;
+    uint32_t nl     = sys->nlist_;
     if (sys->nrowRecipe_ > 0)
     {
+        // Only the rows of the sets that changed and those of Polarization,
+        // see System::setChanged_, after all rows once
+        const bool     skip = sys->setChanged_ && !sys->rowsAll_;
+        const auto     nsr  = static_cast<uint32_t>(nset*sys->nrecipeReplica_);
+        auto           dRS  = sys->setRowStart_;
+        auto           dCS  = skip ? sys->changedSets_ : nullptr;
+        auto           dCSS = sys->changedSetStart_;
+        auto           dCSH = sys->changedSetHint_;
+        if (skip)
+        {
+            auto dCh = sys->setChanged_;
+            compactRanges(queue, nsr + 1, [=](uint32_t k) -> uint64_t
+            {
+                return k == nsr || dCh[k] ? dRS[k + 1] - dRS[k] : 0;
+            }, sys->changedSetCount_, dCS, dCSS, dCSH, sys->compactStats_ ? sys->compactStats_ + 4 : nullptr);
+        }
         queue->parallel_for(sycl::range<1>(sys->nrowRecipe_), [=](sycl::id<1> id)
         {
-            const RowRecipe &rr = dRR[id[0]];
+            uint64_t w = id[0];
+            if (dCS)
+            {
+                if (w >= dCSS[nsr + 1])
+                {
+                    return;
+                }
+                uint32_t k = compactRange(dCSS, dCSH, w);
+                w += dRS[dCS[k]] - dCSS[k];
+            }
+            const RowRecipe &rr = dRR[w];
             const double    *p  = dS + maxSetParameters*(rr.replica*nset + rr.set);
             float           *t  = dT + 8*rr.row;
+            float            old[8];
+            for (int k = 0; k < 8; k++)
+            {
+                old[k] = t[k];
+            }
             if (rr.bonded)
             {
                 rows::bondedRow(static_cast<BondedKernel>(rr.kernel), p, dR[rr.set].n, t);
@@ -3101,7 +3600,22 @@ static void computeRecipeRows(System *sys, double coulomb)
                     t[7] = 1;
                 }
             }
+            if (dDirty)
+            {
+                // Bit by bit, such that a row that stays NaN is not a change
+                bool same = true;
+                for (int k = 0; k < 8; k++)
+                {
+                    same = same && sycl::bit_cast<uint32_t>(old[k]) == sycl::bit_cast<uint32_t>(t[k]);
+                }
+                if (!same)
+                {
+                    // The list whose table holds the row: the last that starts at or before it
+                    dDirty[findRange(dL, nl, rr.row, &DeviceList::tableOffset)] = 1;
+                }
+            }
         });
+        sys->rowsAll_ = false;
     }
     // The force constants of the moving shells, as addShellFragment in forces_simd.cpp
     auto dSR = sys->shellRecipes_;
@@ -3125,16 +3639,35 @@ static void computeRecipeRows(System *sys, double coulomb)
     auto dVS = sys->vsites_;
     if (sys->nvsiteRecipe_ > 0)
     {
+        auto dFL = sys->firstListDev_;
+        auto dVD = sys->vsiteDirty_;
         queue->parallel_for(sycl::range<1>(sys->nvsiteRecipe_), [=](sycl::id<1> id)
         {
-            const VsiteRecipe &vr = dVR[id[0]];
-            const double      *p  = dS + maxSetParameters*(vr.replica*nset + vr.set);
-            VsiteEntry        &ve = dVS[vr.vsite].entry;
+            const VsiteRecipe &vr      = dVR[id[0]];
+            const double      *p       = dS + maxSetParameters*(vr.replica*nset + vr.set);
+            VsiteEntry        &ve      = dVS[vr.vsite].entry;
+            bool               changed = false;
             for (int k = 0; k < 3; k++)
             {
                 if (vr.index[k] >= 0)
                 {
-                    ve.p[k] = static_cast<float>(vr.factor[k]*p[vr.index[k]]);
+                    float v = static_cast<float>(vr.factor[k]*p[vr.index[k]]);
+                    changed = changed || sycl::bit_cast<uint32_t>(v) != sycl::bit_cast<uint32_t>(ve.p[k]);
+                    ve.p[k] = v;
+                }
+            }
+            if (changed && dVD)
+            {
+                // The site is constructed again, see constructVsites
+                dVD[dVS[vr.vsite].block] = 1;
+            }
+            if (changed && dDirty)
+            {
+                // The site moves, and with it the energies of all lists of its block
+                uint32_t b = dVS[vr.vsite].block;
+                for (uint32_t li = dFL[b]; li < dFL[b+1]; li++)
+                {
+                    dDirty[li] = 1;
                 }
             }
         });
@@ -3148,6 +3681,7 @@ void setChargeRows(System *sys, const unsigned char *rows)
     sys->chargeRows_ = sys->allocate<unsigned char>(2*sys->ncharge_);
     sys->upload(sys->chargeRows_, rows, 2*sys->ncharge_);
     allChargesChanged(sys);
+    allListsDirty(sys);
     sys->queue_->wait_and_throw();
 }
 
@@ -3158,12 +3692,16 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     if (tables)
     {
         sys->upload(sys->tables_, tables, 8*sys->ntable_);
+        allListsDirty(sys);
+        // The rows of the recipes too, see System::rowsAll_
+        sys->rowsAll_ = true;
     }
     if (charges)
     {
         sys->upload(sys->charges_, charges, 4*sys->ncharge_);
         allChargesChanged(sys);
         acmInputChanged(sys);
+        allListsDirty(sys);
     }
     // The sets of the recipes, of which the coordinates of the charge
     // generation may follow, and the rows after the charges of the shells
@@ -3209,6 +3747,7 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     auto     dR  = sys->chargeRows_;
     auto     dCh = sys->chargesChanged_;
     auto     dHP = sys->hintParam_;
+    auto     dDirty = sys->listDirty_;
     // Only the lists of Coulomb of the blocks whose charges changed, see compactRanges
     auto     dPL  = sys->paramList_;
     auto     dPLS = sys->paramListStart_;
@@ -3223,58 +3762,70 @@ void updateParameters(System *sys, const float *tables, const double *charges,
                 return 0;
             }
             return l.n;
-        }, sys->paramListCount_, dPL, dPLS, dPLH, nullptr);
+        }, sys->paramListCount_, dPL, dPLS, dPLH, sys->compactStats_ ? sys->compactStats_ + 6 : nullptr);
     }
-    queue->parallel_for(sycl::range<1>(nparam), [=](sycl::id<1> id)
+    // Over the compacted lists a fixed number of work items, each over the
+    // parameters that many apart, see System::paramItems_; each parameter
+    // is made by one work item as before
+    const uint64_t nitem = dPL ? std::min<uint64_t>(sys->paramItems_, nparam) : nparam;
+    queue->parallel_for(sycl::range<1>(nitem), [=](sycl::id<1> id)
     {
-        uint64_t w = id[0];
-        uint32_t li;
-        if (dPL)
+        auto parameter = [&](uint64_t w, uint32_t li)
         {
-            if (w >= dPLS[nl])
+            const DeviceList &l = dL[li];
+            if (l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)) || !dCh[l.block])
             {
                 return;
             }
-            li = dPL[compactRange(dPLS, dPLH, &w)];
-            w += dL[li].paramOffset;
+            if (dDirty && w == l.paramOffset)
+            {
+                // Its charges changed, see System::listDirty_: one store per list
+                dDirty[li] = 1;
+            }
+            // As gpuPairEntry
+            const DevicePair &pe  = dP[l.entryOffset + w - l.paramOffset];
+            uint64_t          off = dB[l.block].atomOffset;
+            const double     *qi  = dQ + 4*(off + pe.i);
+            const double     *qj  = dQ + 4*(off + pe.j);
+            float            *p   = dPa + 8*w;
+            bool              slater = l.kernel == static_cast<uint32_t>(PairKernel::CoulombSlater);
+            for (int a = 0; a < 2; a++)
+            {
+                for (int c = 0; c < 2; c++)
+                {
+                    int k     = 2*a + c;
+                    p[k]      = static_cast<float>(coulomb*qi[a]*qj[c]/epsilonr);
+                    if (!slater)
+                    {
+                        p[4+k] = static_cast<float>(combinedWidth(qi[2+a], qj[2+c]));
+                    }
+                }
+                if (slater)
+                {
+                    // The widths of both particles, zero for the point charges of row 0
+                    bool si = !dR || dR[2*(off + pe.i) + a] != 0;
+                    bool sj = !dR || dR[2*(off + pe.j) + a] != 0;
+                    p[4+a] = si ? static_cast<float>(qi[2+a]) : 0.0f;
+                    p[6+a] = sj ? static_cast<float>(qj[2+a]) : 0.0f;
+                }
+            }
+        };
+        if (dPL)
+        {
+            uint64_t total = dPLS[nl];
+            for (uint64_t v = id[0]; v < total; v += nitem)
+            {
+                uint32_t k  = compactRange(dPLS, dPLH, v);
+                uint32_t li = dPL[k];
+                parameter(v - dPLS[k] + dL[li].paramOffset, li);
+            }
         }
         else
         {
             // The last list whose parameters start at or before w is that with
             // them, the lists without own parameters before it start there too
-            li = findRangeFrom(dL, nl, w, &DeviceList::paramOffset, dHP);
-        }
-        const DeviceList &l = dL[li];
-        if (l.bonded || !chargeKernel(static_cast<PairKernel>(l.kernel)) || !dCh[l.block])
-        {
-            return;
-        }
-        // As gpuPairEntry
-        const DevicePair &pe  = dP[l.entryOffset + w - l.paramOffset];
-        uint64_t          off = dB[l.block].atomOffset;
-        const double     *qi  = dQ + 4*(off + pe.i);
-        const double     *qj  = dQ + 4*(off + pe.j);
-        float            *p   = dPa + 8*w;
-        bool              slater = l.kernel == static_cast<uint32_t>(PairKernel::CoulombSlater);
-        for (int a = 0; a < 2; a++)
-        {
-            for (int c = 0; c < 2; c++)
-            {
-                int k     = 2*a + c;
-                p[k]      = static_cast<float>(coulomb*qi[a]*qj[c]/epsilonr);
-                if (!slater)
-                {
-                    p[4+k] = static_cast<float>(combinedWidth(qi[2+a], qj[2+c]));
-                }
-            }
-            if (slater)
-            {
-                // The widths of both particles, zero for the point charges of row 0
-                bool si = !dR || dR[2*(off + pe.i) + a] != 0;
-                bool sj = !dR || dR[2*(off + pe.j) + a] != 0;
-                p[4+a] = si ? static_cast<float>(qi[2+a]) : 0.0f;
-                p[6+a] = sj ? static_cast<float>(qj[2+a]) : 0.0f;
-            }
+            uint64_t w = id[0];
+            parameter(w, findRangeFrom(dL, nl, w, &DeviceList::paramOffset, dHP));
         }
     });
     queue->memset(dCh, 0, std::max<size_t>(sys->nblock_, 1));
@@ -3300,11 +3851,21 @@ void updateVsites(System *sys, const VsiteEntry *vsites, size_t n)
     {
         throw std::runtime_error("updateVsites: the number of virtual sites changed");
     }
+    bool changed = false;
     for (size_t v = 0; v < n; v++)
     {
+        changed = changed || std::memcmp(&sys->vsitesHost_[v].entry, &vsites[v], sizeof(VsiteEntry)) != 0;
         sys->vsitesHost_[v].entry = vsites[v];
     }
     sys->upload(sys->vsites_, sys->vsitesHost_.data(), n);
+    // Also if they did not change here, since the recipes may have changed
+    // the sites on the GPU since, see computeRecipeRows
+    vsitesDirty(sys, -1);
+    if (changed)
+    {
+        // The virtual sites move, and with them the energies of their interactions
+        allListsDirty(sys);
+    }
 }
 
 void constructVsites(System *sys)
@@ -3316,11 +3877,18 @@ void constructVsites(System *sys)
     auto     dV   = sys->vsites_;
     auto     dB   = sys->blocks_;
     auto     dX   = sys->x_;
+    auto     dH   = sys->hintVsiteWork_;
+    auto     dVD  = sys->vsiteDirty_;
     uint32_t nv   = sys->nvsite_;
     sys->queue_->parallel_for(sycl::range<1>(sys->nvsiteWork_), [=](sycl::id<1> id)
     {
         uint64_t                 w = id[0];
-        const DeviceVsite       &v = dV[findRange(dV, nv, w, &DeviceVsite::workOffset)];
+        const DeviceVsite       &v = dV[findRangeBetween(dV, nv, w, &DeviceVsite::workOffset, dH)];
+        if (dVD && !dVD[v.block])
+        {
+            // Where the last construction put it, see System::vsiteDirty_
+            return;
+        }
         const DeviceSystemBlock &b = dB[v.block];
         uint64_t                 c = w - v.workOffset;
         uint64_t                 st = b.stride;
@@ -3342,6 +3910,10 @@ void constructVsites(System *sys)
                 static_cast<int64_t>(sycl::rint(static_cast<double>(xs[d])*coordinateScaleNm));
         }
     });
+    if (dVD)
+    {
+        sys->queue_->memset(dVD, 0, sys->nblock_);
+    }
 }
 
 void spreadVsiteForces(System *sys, const char *use)
@@ -3356,12 +3928,13 @@ void spreadVsiteForces(System *sys, const char *use)
     auto     dB  = sys->blocks_;
     auto     dX  = sys->x_;
     auto     dF  = sys->f_;
+    auto     dH  = sys->hintVsiteBlockWork_;
     uint32_t nvb = sys->nvsiteBlock_;
     // Each slot of each block by itself, since sites share parents
     sys->queue_->parallel_for(sycl::range<1>(sys->nvsiteBlockWork_), [=](sycl::id<1> id)
     {
         uint64_t                 w  = id[0];
-        const DeviceVsiteBlock  &vb = dVB[findRange(dVB, nvb, w, &DeviceVsiteBlock::workOffset)];
+        const DeviceVsiteBlock  &vb = dVB[findRangeBetween(dVB, nvb, w, &DeviceVsiteBlock::workOffset, dH)];
         if (!dU[vb.block])
         {
             return;
@@ -3511,6 +4084,22 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
             sys->upload(sys->energyStart_, eStart.data(), nb);
         }
         auto dES = keep ? sys->fixedStart_ : sys->energyStart_;
+        // The lists computed: before the relaxation in the chain, see
+        // computeBlocksKeep, only those with shells whose energies before it
+        // the deviations use, see System::listBefore_, and those without
+        // shells whose sums must be made again, see System::listDirty_
+        const bool before   = keep && keep == sys->energiesBefore_ && !shellsOnly;
+        auto       dLB      = before ? sys->listBefore_ : nullptr;
+        auto       dDirty   = sys->listDirty_;
+        auto       dReuse   = before ? dDirty : nullptr;
+        const auto computed = [=](const DeviceList &l, uint32_t li) -> bool
+        {
+            if (!dU[l.block] || (shellsOnly && !l.shells))
+            {
+                return false;
+            }
+            return l.shells ? (!dLB || dLB[li]) : (!dReuse || dReuse[li]);
+        };
         uint64_t nwork = sys->nwork_, nlistSlot = sys->nlistSlot_;
         // The energy sums of each chunk of interactions in each slot
         if (nwork > 0)
@@ -3525,7 +4114,7 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                 compactRanges(queue, nl, [=](uint32_t i) -> uint64_t
                 {
                     const DeviceList &l = dL[i];
-                    if (!dU[l.block] || (shellsOnly && !l.shells))
+                    if (!computed(l, i))
                     {
                         return 0;
                     }
@@ -3543,13 +4132,14 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                     {
                         return;
                     }
-                    li = dAL[compactRange(dALS, dALH, &w)];
-                    w += dL[li].workOffset;
+                    uint32_t k = compactRange(dALS, dALH, w);
+                    li = dAL[k];
+                    w += dL[li].workOffset - dALS[k];
                 }
                 else
                 {
                     li = findRangeFrom(dL, nl, w, &DeviceList::workOffset, dHLW);
-                    if (!dU[dL[li].block] || (shellsOnly && !dL[li].shells))
+                    if (!computed(dL[li], li))
                     {
                         return;
                     }
@@ -3597,9 +4187,14 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                         sum[t] += en[t];
                     }
                 }
-                for (uint32_t t = 0; t < l.nterm; t++)
+                // Over all terms, such that sum stays in registers: with the
+                // number of terms of the list as bound it was in local memory
+                for (uint32_t t = 0; t < pairEnergyTerms; t++)
                 {
-                    dEC[t*nwork + w] = sum[t];
+                    if (t < l.nterm)
+                    {
+                        dEC[t*nwork + w] = sum[t];
+                    }
                 }
             });
         }
@@ -3608,13 +4203,19 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
         {
             queue->parallel_for(sycl::range<1>(nlistSlot), [=](sycl::id<1> id)
             {
-                uint64_t                 s = id[0];
-                const DeviceList        &l = dL[findRangeFrom(dL, nl, s, &DeviceList::listSlotOffset, dHLS)];
-                const DeviceSystemBlock &b = dB[l.block];
-                uint64_t                 c = s - l.listSlotOffset;
+                uint64_t                 s  = id[0];
+                uint32_t                 li = findRangeFrom(dL, nl, s, &DeviceList::listSlotOffset, dHLS);
+                const DeviceList        &l  = dL[li];
+                const DeviceSystemBlock &b  = dB[l.block];
+                uint64_t                 c  = s - l.listSlotOffset;
                 if (!dU[l.block])
                 {
                     return;
+                }
+                if (c == 0 && dDirty && computed(l, li))
+                {
+                    // Its sums are made now
+                    dDirty[li] = 0;
                 }
                 for (uint32_t t = 0; t < pairEnergyTerms; t++)
                 {
@@ -3676,47 +4277,14 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
     // in order, those of the interactions without shells also separately
     if (forces && sys->natomWork_ > 0)
     {
-        auto dAB  = sys->activeBlock_;
-        auto dABS = sys->activeBlockStart_;
-        auto dABH = sys->activeBlockHint_;
-        if (sys->compact_)
+        // The forces on particle a in slot c of block b, from all its
+        // interactions in order, those without shells also separately
+        const auto atomForce = [=](const DeviceSystemBlock &b, uint64_t c, uint64_t a)
         {
-            compactRanges(queue, nb, [=](uint32_t i) -> uint64_t
-            {
-                return dU[i] ? static_cast<uint64_t>(dB[i].natom)*dB[i].nslot : 0;
-            }, sys->activeBlockCount_, dAB, dABS, dABH, sys->compactStats_ ? sys->compactStats_ + 2 : nullptr);
-        }
-        queue->parallel_for(sycl::range<1>(sys->natomWork_), [=](sycl::id<1> id)
-        {
-            uint64_t w = id[0];
-            uint32_t bi;
-            if (dAB)
-            {
-                // Only the blocks in use, see compactRanges
-                if (w >= dABS[nb])
-                {
-                    return;
-                }
-                bi = dAB[compactRange(dABS, dABH, &w)];
-                w += dB[bi].atomWorkOffset;
-            }
-            else
-            {
-                bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::atomWorkOffset, dHAW);
-            }
-            const DeviceSystemBlock &b  = dB[bi];
-            uint64_t                 local = w - b.atomWorkOffset;
-            uint64_t                 c  = local % b.nslot;
-            uint64_t                 st = b.stride;
-            const int64_t           *x  = dX + b.xOffset + c;
-            if (!dU[bi] || (slots && !slots[b.slotOffset + c]))
-            {
-                return;
-            }
-            // The particle of this work item, see System::atomOrder_
-            uint64_t      a       = dAO[b.entryAtomOffset + local / b.nslot];
-            float         fall[3] = { 0, 0, 0 }, ffix[3] = { 0, 0, 0 };
-            const int64_t own[3]  = { x[3*a*st], x[(3*a+1)*st], x[(3*a+2)*st] };
+            uint64_t       st      = b.stride;
+            const int64_t *x       = dX + b.xOffset + c;
+            float          fall[3] = { 0, 0, 0 }, ffix[3] = { 0, 0, 0 };
+            const int64_t  own[3]  = { x[3*a*st], x[(3*a+1)*st], x[(3*a+2)*st] };
             for (uint64_t k = dAS[b.entryAtomOffset + a]; k < dAS[b.entryAtomOffset + a + 1]; k++)
             {
                 float fa[3];
@@ -3736,7 +4304,83 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                 dF[b.xOffset + (3*a+m)*st + c]  = fall[m];
                 dFF[b.xOffset + (3*a+m)*st + c] = ffix[m];
             }
-        });
+        };
+        if (slots && sys->stalledSlots_)
+        {
+            // Only the particles of the slots asked for, one slot after the
+            // other, see compactRanges: in the relaxation, those of the slots
+            // that stalled are often a small part of the slots in use
+            auto     dSL  = sys->stalledSlot_;
+            auto     dSLS = sys->stalledSlotStart_;
+            auto     dSLH = sys->stalledSlotHint_;
+            auto     dHS  = sys->hintSlot_;
+            uint32_t ns   = static_cast<uint32_t>(sys->nslotAll_);
+            compactRanges(queue, ns, [=](uint32_t s) -> uint64_t
+            {
+                if (!slots[s])
+                {
+                    return 0;
+                }
+                uint32_t bi = findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS);
+                return dU[bi] ? dB[bi].natom : 0;
+            }, sys->stalledSlotCount_, dSL, dSLS, dSLH, nullptr);
+            queue->parallel_for(sycl::range<1>(sys->natomWork_), [=](sycl::id<1> id)
+            {
+                uint64_t w = id[0];
+                if (w >= dSLS[ns])
+                {
+                    return;
+                }
+                uint32_t                 k  = compactRange(dSLS, dSLH, w);
+                uint32_t                 s  = dSL[k];
+                w -= dSLS[k];
+                const DeviceSystemBlock &b  = dB[findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS)];
+                // The particle of this work item, see System::atomOrder_
+                atomForce(b, s - b.slotOffset, dAO[b.entryAtomOffset + w]);
+            });
+        }
+        else
+        {
+            auto dAB  = sys->activeBlock_;
+            auto dABS = sys->activeBlockStart_;
+            auto dABH = sys->activeBlockHint_;
+            if (sys->compact_)
+            {
+                compactRanges(queue, nb, [=](uint32_t i) -> uint64_t
+                {
+                    return dU[i] ? static_cast<uint64_t>(dB[i].natom)*dB[i].nslot : 0;
+                }, sys->activeBlockCount_, dAB, dABS, dABH, sys->compactStats_ ? sys->compactStats_ + 2 : nullptr);
+            }
+            queue->parallel_for(sycl::range<1>(sys->natomWork_), [=](sycl::id<1> id)
+            {
+                uint64_t w = id[0];
+                uint32_t bi;
+                if (dAB)
+                {
+                    // Only the blocks in use, see compactRanges
+                    if (w >= dABS[nb])
+                    {
+                        return;
+                    }
+                    uint32_t k = compactRange(dABS, dABH, w);
+                    bi = dAB[k];
+                    w += dB[bi].atomWorkOffset - dABS[k];
+                }
+                else
+                {
+                    bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::atomWorkOffset, dHAW);
+                }
+                const DeviceSystemBlock &b     = dB[bi];
+                uint64_t                 local = w - b.atomWorkOffset;
+                uint64_t                 c     = local % b.nslot;
+                if (!dU[bi] || (slots && !slots[b.slotOffset + c]))
+                {
+                    return;
+                }
+                // The particle of this work item, see System::atomOrder_
+                atomForce(b, c, dAO[b.entryAtomOffset + local / b.nslot]);
+            });
+        }
     }
     if (!wantEnergies || !energies)
     {
@@ -3833,6 +4477,187 @@ void keepShells(System *sys, const char *use, bool restore)
             }
         }
     });
+}
+
+/*! \brief List the units of the slots picked, see SplitUnit, and upload them
+ * \param[in]  sys    The system
+ * \param[in]  pick   For each slot whether its particles are computed, on the host
+ * \param[in]  shells The rows of the shells (shellStart_), or else all particles (atomStart_)
+ * \param[out] nunit  The number of units
+ * \return The number of work items, 0 if there are too many to compute them side by side
+ */
+template <typename Pick>
+static uint64_t makeSplitUnits(System *sys, Pick pick, bool shells, uint32_t *nunit)
+{
+    *nunit = 0;
+    if (!sys->split_)
+    {
+        return 0;
+    }
+    SplitUnit  *units = sys->splitUnitsHost_[shells ? 0 : 1].reserve(*sys->queue_, splitMaxUnits);
+    uint64_t    nwork = 0;
+    uint32_t    n     = 0;
+    const auto &bh    = sys->blocksHost_;
+    const auto &start = shells ? sys->shellStartHost_ : sys->atomStartHost_;
+    for (uint32_t b = 0; b < bh.size(); b++)
+    {
+        const auto &db = bh[b];
+        for (uint32_t c = 0; c < db.nslot; c++)
+        {
+            if (!pick(db.slotOffset + c))
+            {
+                continue;
+            }
+            uint32_t np = shells ? db.nshellRow : db.natom;
+            for (uint32_t k = 0; k < np; k++)
+            {
+                uint32_t a  = shells ? sys->shellRowsHost_[db.firstShellRow + k] : k;
+                uint64_t e0 = start[db.entryAtomOffset + a];
+                uint64_t ne = start[db.entryAtomOffset + a + 1] - e0;
+                if (n >= splitMaxUnits || nwork + ne > splitMaxWork)
+                {
+                    return 0;
+                }
+                units[n++] = { e0, nwork, b, c, a, static_cast<uint32_t>(ne) };
+                nwork     += ne;
+            }
+        }
+    }
+    sys->upload(sys->splitUnits_[shells ? 0 : 1], units, n);
+    *nunit = n;
+    return nwork;
+}
+
+/*! \brief The forces on the particles of the units of makeSplitUnits
+ * One work item for each interaction stores its force, then one for each
+ * particle sums them in their order, as the kernels that compute them one
+ * after the other do, such that the result is the same.
+ * \param[in] sys    The system
+ * \param[in] nunit  The units
+ * \param[in] nwork  Their interactions
+ * \param[in] shells The forces on the shells: from fFixed_, of the slots not
+ *                   done only, else those on all particles and fFixed_
+ */
+static void splitForces(System *sys, uint32_t nunit, uint64_t nwork, bool shells)
+{
+    if (nunit == 0 || nwork == 0)
+    {
+        return;
+    }
+    auto *queue = sys->queue_;
+    auto  dU    = sys->splitUnits_[shells ? 0 : 1];
+    auto  dSF   = sys->splitForce_;
+    auto  dSSh  = sys->splitShells_;
+    auto  dB    = sys->blocks_;
+    auto  dX    = sys->x_;
+    auto  dF    = sys->f_;
+    auto  dFF   = sys->fFixed_;
+    auto  dDone = sys->done_;
+    auto  dEnt  = sys->entryData();
+    auto  dRec  = shells ? sys->shellRecords_ : sys->atomRecords_;
+    auto  dEn   = shells ? sys->shellEntries_ : sys->atomEntries_;
+    queue->parallel_for(sycl::range<1>(nwork), [=](sycl::id<1> id)
+    {
+        uint64_t w  = id[0];
+        uint32_t lo = 0, hi = nunit;
+        while (hi - lo > 1)
+        {
+            uint32_t mid = (lo + hi)/2;
+            if (dU[mid].workStart <= w)
+            {
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        const SplitUnit         &u = dU[lo];
+        const DeviceSystemBlock &b = dB[u.block];
+        if (shells && dDone[b.slotOffset + u.slot])
+        {
+            return;
+        }
+        uint64_t       st     = b.stride;
+        const int64_t *x      = dX + b.xOffset + u.slot;
+        const int64_t  own[3] = { x[3*u.atom*st], x[(3*u.atom+1)*st], x[(3*u.atom+2)*st] };
+        uint64_t       e      = u.entryStart + (w - u.workStart);
+        float          fe[3];
+        bool           sh = dRec ? recordForce(dRec[e], own, x, st, dEnt, b, fe)
+                                 : entryForceOn(dEn[e], own, x, st, dEnt, b.listShift, fe);
+        for (int m = 0; m < 3; m++)
+        {
+            dSF[3*w + m] = fe[m];
+        }
+        dSSh[w] = sh ? 1 : 0;
+    });
+    queue->parallel_for(sycl::range<1>(nunit), [=](sycl::id<1> id)
+    {
+        const SplitUnit         &u = dU[id[0]];
+        const DeviceSystemBlock &b = dB[u.block];
+        if (shells && dDone[b.slotOffset + u.slot])
+        {
+            return;
+        }
+        uint64_t st   = b.stride;
+        uint64_t base = b.xOffset + 3*u.atom*st + u.slot;
+        float    fall[3], ffix[3] = { 0, 0, 0 };
+        for (int m = 0; m < 3; m++)
+        {
+            fall[m] = shells ? dFF[base + m*st] : 0.0f;
+        }
+        for (uint64_t k = u.workStart; k < u.workStart + u.n; k++)
+        {
+            for (int m = 0; m < 3; m++)
+            {
+                fall[m] += dSF[3*k + m];
+                if (!dSSh[k])
+                {
+                    ffix[m] += dSF[3*k + m];
+                }
+            }
+        }
+        for (int m = 0; m < 3; m++)
+        {
+            dF[base + m*st] = fall[m];
+            if (!shells)
+            {
+                dFF[base + m*st] = ffix[m];
+            }
+        }
+    });
+}
+
+/*! \brief List the slots that are not done and upload them, see ActiveSlot
+ * \param[in]  sys        The system
+ * \param[in]  done       Whether each slot is done, on the host
+ * \param[out] shellWork  The work items of the squared forces and step products
+ * \param[out] moveWork   The work items of the moves
+ * \return the number of slots
+ */
+static uint32_t makeActiveSlots(System *sys, const char *done, uint64_t *shellWork, uint64_t *moveWork)
+{
+    const auto &bh    = sys->blocksHost_;
+    ActiveSlot *slots = sys->activeSlotsHost_.reserve(*sys->queue_, sys->nslotAll_);
+    uint32_t    n     = 0;
+    *shellWork = 0;
+    *moveWork  = 0;
+    for (uint32_t b = 0; b < bh.size(); b++)
+    {
+        const auto &db = bh[b];
+        for (uint32_t c = 0; c < db.nslot; c++)
+        {
+            if (done[db.slotOffset + c])
+            {
+                continue;
+            }
+            slots[n++]  = { b, c, *shellWork, *moveWork };
+            *shellWork += db.nforceShell + db.nmovingShell;
+            *moveWork  += db.nmovingShell;
+        }
+    }
+    sys->upload(sys->activeSlots_, slots, n);
+    return n;
 }
 
 void relaxBlocks(System *sys, const char *use, const char *relax,
@@ -4017,11 +4842,55 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             }
         });
     };
+    // The groups of blocks with blocks in use, and those blocks, in the
+    // same order, see System::shellPackMembers_: each work item computes
+    // what it computed without, in other lanes
+    auto     dPM  = sys->shellPackMembers_;
+    auto     dPN  = sys->shellPackN_;
+    auto     dPU  = sys->shellPackUsed_;
+    auto     dPS  = sys->shellPackStart_;
+    auto     dPH  = sys->shellPackHint_;
+    const uint32_t sgw = sys->shellGroup_;
+    if (dPM)
+    {
+        // The blocks in use of each group by a work item each, then the
+        // groups with any, see compactRanges
+        queue->parallel_for(sycl::range<1>(nsg), [=](sycl::id<1> id)
+        {
+            uint32_t                gi = id[0];
+            const DeviceShellGroup &g  = dSG[gi];
+            uint32_t                n  = 0;
+            for (uint32_t k = 0; k < g.nmember; k++)
+            {
+                uint32_t bi = dSM[g.firstMember + k];
+                if (dU[bi])
+                {
+                    dPM[g.firstMember + n] = bi;
+                    n++;
+                }
+            }
+            dPN[gi] = n;
+        });
+        compactRanges(queue, nsg, [=](uint32_t gi) -> uint64_t
+        {
+            const DeviceShellGroup &g     = dSG[gi];
+            uint64_t                lanes = (static_cast<uint64_t>(dPN[gi])*g.nslot + sgw - 1)/sgw*sgw;
+            return lanes*dB[dSM[g.firstMember]].nshellRow;
+        }, sys->shellPackCount_, dPU, dPS, dPH, sys->compactStats_ ? sys->compactStats_ + 8 : nullptr);
+    }
+    // After a poll, the slots left, of which the interactions of each shell
+    // are computed side by side, see SplitUnit, while there are few
+    uint32_t nsplitShell    = 0;
+    uint64_t splitShellWork = 0;
     const auto shellForces = [&]()
     {
         // The forces on the shells: those of the interactions without shells
         // and those of their interactions with shells
-        if (sys->nshellRowWork_ > 0)
+        if (nsplitShell > 0)
+        {
+            splitForces(sys, nsplitShell, splitShellWork, true);
+        }
+        else if (sys->nshellRowWork_ > 0)
         {
             // The work items of a shell row are the slots of all blocks of
             // a group, see DeviceShellGroup, one block after the other. The
@@ -4029,18 +4898,41 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             // in a single row, as the rows are padded to those: they have
             // the same shell and the same interactions, each in its own
             // block and slot.
+            // With the blocks in use only, see System::shellPackMembers_,
+            // the work items after those of the groups in use do nothing.
             queue->parallel_for(sycl::range<1>(sys->nshellRowWork_), [=](sycl::id<1> id)
             {
-                uint64_t                w     = id[0];
-                const DeviceShellGroup &g     = dSG[findRangeFrom(dSG, nsg, w, &DeviceShellGroup::workOffset, dHSR)];
-                uint64_t                local = w - g.workOffset;
-                uint64_t                row   = local / g.lanes;
-                uint32_t                lane  = static_cast<uint32_t>(local % g.lanes);
-                if (lane >= g.nmember*g.nslot)
+                uint64_t local = id[0];
+                uint32_t gi, nmember;
+                if (dPM)
+                {
+                    if (local >= dPS[nsg])
+                    {
+                        return;
+                    }
+                    uint32_t k = compactRange(dPS, dPH, local);
+                    gi      = dPU[k];
+                    local  -= dPS[k];
+                    nmember = dPN[gi];
+                }
+                else
+                {
+                    gi       = findRangeFrom(dSG, nsg, local, &DeviceShellGroup::workOffset, dHSR);
+                    local   -= dSG[gi].workOffset;
+                    nmember  = dSG[gi].nmember;
+                }
+                const DeviceShellGroup &g     = dSG[gi];
+                const uint32_t          lanes = dPM ? (nmember*g.nslot + sgw - 1)/sgw*sgw : g.lanes;
+                uint64_t                row   = local / lanes;
+                uint32_t                lane  = static_cast<uint32_t>(local % lanes);
+                if (lane >= nmember*g.nslot)
                 {
                     return;
                 }
-                const DeviceSystemBlock &b = dB[dSM[g.firstMember + lane/g.nslot]];
+                uint32_t                 member = g.firstMember + lane/g.nslot;
+                // A copy, such that its fields are loaded once instead of
+                // in each interaction, see below
+                const DeviceSystemBlock  b      = dB[dPM ? dPM[member] : dSM[member]];
                 uint64_t                 c = lane % g.nslot;
                 if (dDone[b.slotOffset + c])
                 {
@@ -4057,7 +4949,10 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                     fa[m]  = dFF[base + m*st];
                     own[m] = x[(3*a+m)*st];
                 }
-                for (uint64_t e = dSS[b.entryAtomOffset + a]; e < dSS[b.entryAtomOffset + a + 1]; e++)
+                // The interactions of the shell, with their end loaded once
+                const uint64_t eFirst = dSS[b.entryAtomOffset + a];
+                const uint64_t eEnd   = dSS[b.entryAtomOffset + a + 1];
+                for (uint64_t e = eFirst; e < eEnd; e++)
                 {
                     float fe[3];
                     if (dSRec)
@@ -4085,6 +4980,15 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
         shellForces();
     }
     char *hWant = shellStart ? sys->wantHost_.reserve(*queue, nslotAll) : nullptr;
+    // After a poll, the slots left, over which the kernels of an iteration
+    // run until the next, see ActiveSlot
+    if (sys->relaxActive_ && !sys->activeSlots_)
+    {
+        sys->activeSlots_ = sys->allocate<ActiveSlot>(nslotAll);
+    }
+    auto     dAct            = sys->relaxActive_ ? sys->activeSlots_ : nullptr;
+    uint32_t nactive         = 0;
+    uint64_t activeShellWork = 0, activeMoveWork = 0;
     int  iter       = 1;
     bool allDone    = false;
     int  nsubmitted = 0;
@@ -4095,62 +4999,77 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     while (iter < settings.maxIter + (anyWaited ? checkEvery : 0) && !allDone)
     {
         // The squared forces of the shells and the step products, see relaxation.cpp
-        if (sys->nshellWork_ > 0)
+        // Of part k of slot c of block bi, see ActiveSlot
+        const auto shellItem = [=](uint32_t bi, uint64_t c, uint64_t k)
+        {
+            const DeviceSystemBlock &b = dB[bi];
+            if (dDone[b.slotOffset + c])
+            {
+                return;
+            }
+            uint64_t     st = b.stride;
+            const float *f  = dF + b.xOffset + c;
+            if (k < b.nforceShell)
+            {
+                const ForceShell &fs = dFS[b.firstForceShell + k];
+                float  fv[3] = { f[(3*fs.shell)*st], f[(3*fs.shell+1)*st], f[(3*fs.shell+2)*st] };
+                double f2    = fv[0]*fv[0] + fv[1]*fv[1] + fv[2]*fv[2];
+                if (fs.wall)
+                {
+                    const int64_t *x = dX + b.xOffset + c;
+                    float d[3];
+                    for (int m = 0; m < 3; m++)
+                    {
+                        d[m] = toNm(difference(x[(3*fs.shell+m)*st], x[(3*fs.parent+m)*st]));
+                    }
+                    double dx2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+                    double fdx = fv[0]*d[0] + fv[1]*d[1] + fv[2]*d[2];
+                    if (dx2 >= atWall && fdx > 0)
+                    {
+                        // Converged if small compared to the force, from
+                        // the cross product, see shellForce2
+                        double c0 = static_cast<double>(fv[1])*d[2] - static_cast<double>(fv[2])*d[1];
+                        double c1 = static_cast<double>(fv[2])*d[0] - static_cast<double>(fv[0])*d[2];
+                        double c2 = static_cast<double>(fv[0])*d[1] - static_cast<double>(fv[1])*d[0];
+                        double fperp2 = (c0*c0 + c1*c1 + c2*c2)/dx2;
+                        f2 = (fperp2 <= wallAngle2*f2) ? 0.0 : fperp2;
+                    }
+                }
+                dPF2[b.forceShellPartOffset + k*b.nslot + c] = f2;
+            }
+            else
+            {
+                uint64_t     km = k - b.nforceShell;
+                uint32_t     a  = dMS[b.firstMovingShell + km].shell;
+                const float *dx = dDx + b.xOffset + c;
+                float        p  = 0;
+                for (int m = 0; m < 3; m++)
+                {
+                    p += dx[(3*a+m)*st]*f[(3*a+m)*st];
+                }
+                dPA[b.movingShellPartOffset + km*b.nslot + c] = p;
+            }
+        };
+        if (nactive > 0)
+        {
+            if (activeShellWork > 0)
+            {
+                queue->parallel_for(sycl::range<1>(activeShellWork), [=](sycl::id<1> id)
+                {
+                    const ActiveSlot &as = dAct[findRange(dAct, nactive, id[0], &ActiveSlot::shellWork)];
+                    shellItem(as.block, as.slot, id[0] - as.shellWork);
+                });
+            }
+        }
+        else if (sys->nshellWork_ > 0)
         {
             queue->parallel_for(sycl::range<1>(sys->nshellWork_), [=](sycl::id<1> id)
             {
-                uint64_t                 w  = id[0];
-                uint32_t                 bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::shellWorkOffset, dHSW);
-                const DeviceSystemBlock &b  = dB[bi];
-                uint64_t local = w - b.shellWorkOffset;
-                uint64_t c     = local % b.nslot;
-                uint64_t k     = local / b.nslot;
-                if (dDone[b.slotOffset + c])
-                {
-                    return;
-                }
-                uint64_t     st = b.stride;
-                const float *f  = dF + b.xOffset + c;
-                if (k < b.nforceShell)
-                {
-                    const ForceShell &fs = dFS[b.firstForceShell + k];
-                    float  fv[3] = { f[(3*fs.shell)*st], f[(3*fs.shell+1)*st], f[(3*fs.shell+2)*st] };
-                    double f2    = fv[0]*fv[0] + fv[1]*fv[1] + fv[2]*fv[2];
-                    if (fs.wall)
-                    {
-                        const int64_t *x = dX + b.xOffset + c;
-                        float d[3];
-                        for (int m = 0; m < 3; m++)
-                        {
-                            d[m] = toNm(difference(x[(3*fs.shell+m)*st], x[(3*fs.parent+m)*st]));
-                        }
-                        double dx2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
-                        double fdx = fv[0]*d[0] + fv[1]*d[1] + fv[2]*d[2];
-                        if (dx2 >= atWall && fdx > 0)
-                        {
-                            // Converged if small compared to the force, from
-                            // the cross product, see shellForce2
-                            double c0 = static_cast<double>(fv[1])*d[2] - static_cast<double>(fv[2])*d[1];
-                            double c1 = static_cast<double>(fv[2])*d[0] - static_cast<double>(fv[0])*d[2];
-                            double c2 = static_cast<double>(fv[0])*d[1] - static_cast<double>(fv[1])*d[0];
-                            double fperp2 = (c0*c0 + c1*c1 + c2*c2)/dx2;
-                            f2 = (fperp2 <= wallAngle2*f2) ? 0.0 : fperp2;
-                        }
-                    }
-                    dPF2[b.forceShellPartOffset + k*b.nslot + c] = f2;
-                }
-                else
-                {
-                    uint64_t     km = k - b.nforceShell;
-                    uint32_t     a  = dMS[b.firstMovingShell + km].shell;
-                    const float *dx = dDx + b.xOffset + c;
-                    float        p  = 0;
-                    for (int m = 0; m < 3; m++)
-                    {
-                        p += dx[(3*a+m)*st]*f[(3*a+m)*st];
-                    }
-                    dPA[b.movingShellPartOffset + km*b.nslot + c] = p;
-                }
+                uint64_t                 w     = id[0];
+                uint32_t                 bi    = findRangeFrom(dB, nb, w, &DeviceSystemBlock::shellWorkOffset, dHSW);
+                const DeviceSystemBlock &b     = dB[bi];
+                uint64_t                 local = w - b.shellWorkOffset;
+                shellItem(bi, local % b.nslot, local / b.nslot);
             });
         }
         // The convergence and the step of each fragment in each slot, and
@@ -4160,15 +5079,14 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
         // The iterations of a slot, without those it waited
         const int nsub   = nsubmitted;
         const int budget = settings.maxIter - 1;
-        queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
+        // Of slot s of block bi
+        const auto slotItem = [=](uint64_t s, uint32_t bi)
         {
-            uint64_t s = id[0];
             if (dDone[s])
             {
                 dH[s] = dDone[s];
                 return;
             }
-            uint32_t                 bi = findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS);
             const DeviceSystemBlock &b  = dB[bi];
             uint64_t                 c  = s - b.slotOffset;
             uint64_t                 st = b.stride;
@@ -4296,19 +5214,69 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             }
             dDone[s] = converged ? 1 : 0;
             dH[s]    = dDone[s];
-        });
-        nsubmitted++;
-        // Move the shells of the fragments that did not converge
-        if (sys->nmovingPart_ > 0)
+        };
+        if (nactive > 0)
         {
-            queue->parallel_for(sycl::range<1>(sys->nmovingPart_), [=](sycl::id<1> id)
+            // The slots that are not listed are done
+            queue->memset(dH, 1, nslotAll);
+            queue->parallel_for(sycl::range<1>(nactive), [=](sycl::id<1> id)
             {
-                uint64_t                 w  = id[0];
-                uint32_t                 bi = findRangeFrom(dB, nb, w, &DeviceSystemBlock::movingShellPartOffset, dHMP);
-                const DeviceSystemBlock &b  = dB[bi];
-                uint64_t local = w - b.movingShellPartOffset;
-                uint64_t c     = local % b.nslot;
-                uint64_t k     = local / b.nslot;
+                const ActiveSlot &as = dAct[id[0]];
+                slotItem(dB[as.block].slotOffset + as.slot, as.block);
+            });
+        }
+        else
+        {
+            queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
+            {
+                uint64_t s = id[0];
+                slotItem(s, dDone[s] ? 0 : findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS));
+            });
+        }
+        nsubmitted++;
+        // Whether the GPU is asked after this iteration whether all slots are
+        // done. It is asked before the shells move, see System::earlyPoll_:
+        // the iteration then moves and computes only the slots left, and
+        // nothing if none are, as the moves and forces of slots that are
+        // done do nothing.
+        const bool pollNow = settings.poll && (nsubmitted % checkEvery == 0 || iter + 1 >= settings.maxIter);
+        uint64_t   nwant   = 0;
+        const auto poll    = [&]()
+        {
+            queue->memcpy(hDone, dDone, nslotAll);
+            if (shellStart)
+            {
+                queue->memcpy(hWant, dWant, nslotAll);
+            }
+            queue->wait_and_throw();
+            allDone = std::count(hDone, hDone + nslotAll, 0) == 0;
+            nwant   = shellStart ? nslotAll - std::count(hWant, hWant + nslotAll, 0) : 0;
+            if (!allDone)
+            {
+                // Slots that are done stay done, such that the slots left now
+                // are all that the forces on the shells are needed for
+                // until the next poll
+                splitShellWork = makeSplitUnits(sys, [hDone](uint64_t s) { return hDone[s] == 0; },
+                                                true, &nsplitShell);
+                // and all that the other kernels of an iteration need
+                if (dAct)
+                {
+                    nactive = makeActiveSlots(sys, hDone, &activeShellWork, &activeMoveWork);
+                }
+            }
+        };
+        const bool early = pollNow && sys->earlyPoll_;
+        if (early)
+        {
+            poll();
+        }
+        if (!(early && allDone))
+        {
+            // Move the shells of the fragments that did not converge
+            // Of moving shell k of slot c of block bi
+            const auto moveItem = [=](uint32_t bi, uint64_t c, uint64_t k)
+            {
+                const DeviceSystemBlock &b = dB[bi];
                 uint64_t s     = b.slotOffset + c;
                 const FragmentState &state = dSt[2*s + dMF[b.firstMovingShell + k]];
                 if (dDone[s] || !state.moving)
@@ -4417,20 +5385,38 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 {
                     *dVal = 1;
                 }
-            });
-        }
-        shellForces();
-        iter++;
-        if (settings.poll && (nsubmitted % checkEvery == 0 || iter >= settings.maxIter))
-        {
-            queue->memcpy(hDone, dDone, nslotAll);
-            if (shellStart)
+            };
+            if (nactive > 0)
             {
-                queue->memcpy(hWant, dWant, nslotAll);
+                if (activeMoveWork > 0)
+                {
+                    queue->parallel_for(sycl::range<1>(activeMoveWork), [=](sycl::id<1> id)
+                    {
+                        const ActiveSlot &as = dAct[findRange(dAct, nactive, id[0], &ActiveSlot::moveWork)];
+                        moveItem(as.block, as.slot, id[0] - as.moveWork);
+                    });
+                }
             }
-            queue->wait_and_throw();
-            allDone = std::count(hDone, hDone + nslotAll, 0) == 0;
-            uint64_t nwant = shellStart ? nslotAll - std::count(hWant, hWant + nslotAll, 0) : 0;
+            else if (sys->nmovingPart_ > 0)
+            {
+                queue->parallel_for(sycl::range<1>(sys->nmovingPart_), [=](sycl::id<1> id)
+                {
+                    uint64_t                 w     = id[0];
+                    uint32_t                 bi    = findRangeFrom(dB, nb, w, &DeviceSystemBlock::movingShellPartOffset, dHMP);
+                    const DeviceSystemBlock &b     = dB[bi];
+                    uint64_t                 local = w - b.movingShellPartOffset;
+                    moveItem(bi, local % b.nslot, local / b.nslot);
+                });
+            }
+            shellForces();
+        }
+        iter++;
+        if (pollNow && !early)
+        {
+            poll();
+        }
+        if (pollNow)
+        {
             if (nwant > 0 && !allDone)
             {
                 // The forces on all particles of the slots that wait for
@@ -4442,7 +5428,17 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 sys->relaxAtomForceSlots_    += nwant;
                 sys->relaxAtomForceSlotsAll_ += nwant;
                 exchangeStartShells();
-                computeBlocksLow(sys, use, false, nullptr, true, nullptr, false, dWant);
+                uint32_t nsplitAtom    = 0;
+                uint64_t splitAtomWork = makeSplitUnits(sys, [hWant](uint64_t s) { return hWant[s] != 0; },
+                                                        false, &nsplitAtom);
+                if (nsplitAtom > 0)
+                {
+                    splitForces(sys, nsplitAtom, splitAtomWork, false);
+                }
+                else
+                {
+                    computeBlocksLow(sys, use, false, nullptr, true, nullptr, false, dWant);
+                }
                 queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
                 {
                     uint64_t s = id[0];
@@ -4614,6 +5610,8 @@ void copyCoordinates(System *sys, size_t from, size_t to, const uint32_t *pairs,
     {
         return;
     }
+    allListsDirty(sys);
+    vsitesDirty(sys, to);
     // The pairs and the slots, freed at the end of the call
     auto dPairs = sycl::malloc_device<uint32_t>(2*n + bt.nslot, *sys->queue_);
     if (!dPairs)
@@ -4658,6 +5656,8 @@ void restoreCoordinates(System *sys, size_t block)
     if (sys->saved_[block])
     {
         sys->queue_->memcpy(sys->x_ + b.xOffset, sys->saved_[block], 3*b.natom*b.stride*sizeof(int64_t));
+        allListsDirty(sys);
+        vsitesDirty(sys, block);
     }
 }
 
@@ -4694,6 +5694,61 @@ void downloadForces(System *sys, float *const *f)
 
 //! The largest number of energy types of a block in computeDeviations
 constexpr uint32_t maxDeviationTypes = 32;
+
+//! The work items of a group that sums the conformations of a target of a dimer, and the pairs of a chunk, see computeDeviations
+constexpr uint32_t deviationGroupSize = 64;
+
+/*! \brief Add pairs of weight and loss in order, with a work-group that loads them into local memory
+ * Each work item of the group loads a pair of the next chunk while the
+ * first adds those of the chunk before, in order, such that the sums are
+ * those of adding them one after the other.
+ * \param[in]  it     The work item
+ * \param[in]  lw     The weights of a chunk, in local memory of the size of the group
+ * \param[in]  ll     The losses of a chunk, as lw
+ * \param[in]  n      The number of pairs
+ * \param[in]  pair   Returns the weight and the loss of pair k
+ * \param[out] sw     The sum of the weights, in the first work item
+ * \param[out] sl     The sum of the losses, in the first work item
+ */
+template <typename Pair>
+static inline void sumPairsLocal(sycl::nd_item<1> it, double *lw, double *ll, uint64_t n, Pair pair,
+                                 double *sw, double *sl)
+{
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    const uint32_t lid = it.get_local_id(0);
+    const uint32_t G   = it.get_local_range(0);
+    double         w   = 0, l = 0;
+    *sw = 0;
+    *sl = 0;
+    if (lid < n)
+    {
+        pair(lid, &w, &l);
+    }
+    for (uint64_t base = 0; base < n; base += G)
+    {
+        lw[lid] = w;
+        ll[lid] = l;
+        sycl::group_barrier(it.get_group());
+        // The pair of the next chunk, loaded while the first work item adds
+        const uint64_t next = base + G + lid;
+        if (next < n)
+        {
+            pair(next, &w, &l);
+        }
+        if (lid == 0)
+        {
+            const uint64_t m = sycl::min<uint64_t>(G, n - base);
+            for (uint64_t k = 0; k < m; k++)
+            {
+                *sw += lw[k];
+                *sl += ll[k];
+            }
+        }
+        sycl::group_barrier(it.get_group());
+    }
+}
 
 /*! \brief The loss of a deviation, as loss in loss_function.h with a scaling factor of one
  * \param[in] lf     The loss function, see DeviationSystem::lossFunction
@@ -4803,7 +5858,72 @@ void createDeviations(System *sys, const DeviationSystem &d)
     sys->release(sys->devForceAtoms_);
     sys->release(sys->devForceTerms_);
     sys->release(sys->devForceSums_);
+    sys->release(sys->devConfs_);
+    sys->release(sys->devMonoOfConf_);
+    sys->release(sys->devForceOfConf_);
     sys->dev_               = d;
+    sys->dimerLocal_        = std::getenv("ACT_NO_GPU_DIMER_LOCAL") == nullptr;
+    // The lists whose energies before the relaxation the deviations use:
+    // those of the energy arrays of the electrostatic types of the dimers
+    // and of the types of their monomers that match those, see computeDeviations
+    sys->release(sys->listBefore_);
+    if (std::getenv("ACT_NO_GPU_ELEC_BEFORE") == nullptr && sys->nlist_ > 0)
+    {
+        std::vector<std::vector<char>> need(nb);
+        for (uint32_t b = 0; b < nb; b++)
+        {
+            need[b].assign(sys->blocksHost_[b].nenergy, 0);
+        }
+        auto mark = [&need](uint32_t b, const DeviationType &t)
+        {
+            auto &n = need[b];
+            if (t.kind == deviationEpot)
+            {
+                std::fill(n.begin(), n.end(), 1);
+                return;
+            }
+            for (int32_t src : { t.source, t.kind == deviationExchange ? t.source2 : -1 })
+            {
+                if (src >= 0 && static_cast<size_t>(src)/pairEnergyTerms < n.size())
+                {
+                    n[src/pairEnergyTerms] = 1;
+                }
+            }
+        };
+        for (size_t k = 0; k < d.ndimer; k++)
+        {
+            const auto &dm = d.dimers[k];
+            uint32_t    t0 = d.blockFirstType[dm.dimer];
+            uint32_t    nt = d.blockFirstType[dm.dimer + 1] - t0;
+            for (uint32_t i = 0; i < nt; i++)
+            {
+                if (!(d.types[t0 + i].role & deviationElec))
+                {
+                    continue;
+                }
+                mark(dm.dimer, d.types[t0 + i]);
+                for (int j = 0; j < 2; j++)
+                {
+                    uint32_t m  = dm.monomer[j];
+                    int32_t  mi = d.matches[dm.matchOffset + 2*i + j];
+                    if (m != noBlock && mi >= 0)
+                    {
+                        mark(m, d.types[d.blockFirstType[m] + mi]);
+                    }
+                }
+            }
+        }
+        std::vector<char> before(sys->nlist_, 0);
+        for (uint32_t li = 0; li < sys->nlist_; li++)
+        {
+            const auto &l = sys->listsHost_[li];
+            const auto &n = need[l.block];
+            before[li]    = l.energyIndex < n.size() ? n[l.energyIndex] : 1;
+        }
+        sys->listBefore_ = sys->allocate<char>(sys->nlist_);
+        sys->upload(sys->listBefore_, before.data(), sys->nlist_);
+        sys->queue_->wait_and_throw();
+    }
     sys->devTypes_          = sys->allocate<DeviationType>(d.blockFirstType[nb]);
     sys->devBlockFirstType_ = sys->allocate<uint32_t>(nb + 1);
     sys->devSlotOfConf_     = sys->allocate<uint32_t>(nconf);
@@ -4848,6 +5968,43 @@ void createDeviations(System *sys, const DeviationSystem &d)
     sys->upload(sys->devEpotWeights_, d.epotWeights, d.nepot);
     sys->upload(sys->devEpotEqm_, d.epotEqm, d.nepot);
     sys->upload(sys->devEpotHave_, d.epotHave, d.nepot);
+    // Where each conformation belongs, see DeviationConf
+    std::vector<DeviationConf> confs(sys->devNDimerConf_);
+    for (size_t k = 0; k < d.ndimer; k++)
+    {
+        const auto &dm = d.dimers[k];
+        for (uint32_t c = 0; c < dm.nconf; c++)
+        {
+            auto &dc   = confs[dm.confOffset + c];
+            dc.dimer   = static_cast<uint32_t>(k);
+            dc.conf    = c;
+            dc.slot[0] = d.slotOfConf[d.blockFirstConf[dm.dimer] + c];
+            for (int j = 0; j < 2; j++)
+            {
+                uint32_t m    = dm.monomer[j];
+                dc.slot[1+j] = (m != noBlock && c < d.blockFirstConf[m + 1] - d.blockFirstConf[m])
+                    ? d.slotOfConf[d.blockFirstConf[m] + c] : noSlot;
+            }
+        }
+    }
+    std::vector<uint32_t> monoOf(sys->devNMonoConf_), forceOf(sys->devNForceConf_);
+    for (size_t k = 0; k < d.nmonomer; k++)
+    {
+        std::fill(monoOf.begin() + d.monomers[k].confOffset,
+                  monoOf.begin() + d.monomers[k].confOffset + d.monomers[k].nconf, static_cast<uint32_t>(k));
+    }
+    for (size_t k = 0; k < d.nforce; k++)
+    {
+        std::fill(forceOf.begin() + d.forces[k].confOffset,
+                  forceOf.begin() + d.forces[k].confOffset + d.forces[k].nconf, static_cast<uint32_t>(k));
+    }
+    sys->devConfs_       = sys->allocate<DeviationConf>(std::max<size_t>(confs.size(), 1));
+    sys->devMonoOfConf_  = sys->allocate<uint32_t>(std::max<size_t>(monoOf.size(), 1));
+    sys->devForceOfConf_ = sys->allocate<uint32_t>(std::max<size_t>(forceOf.size(), 1));
+    sys->upload(sys->devConfs_, confs.data(), confs.size());
+    sys->upload(sys->devMonoOfConf_, monoOf.data(), monoOf.size());
+    sys->upload(sys->devForceOfConf_, forceOf.data(), forceOf.size());
+    // The local vectors are gone after this function
     sys->queue_->wait_and_throw();
 }
 
@@ -4916,11 +6073,14 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
     auto        dA      = sys->energiesAfter_;
     auto        dBe     = sys->energiesBefore_;
     uint32_t    ntarget = d.ntarget;
-    uint32_t    nmono   = d.nmonomer, ndimer = d.ndimer;
+    uint32_t    ndimer  = d.ndimer;
     uint64_t    ndc     = sys->devNDimerConf_, nmc = sys->devNMonoConf_;
     int         lf      = d.lossFunction;
     int32_t     allElecType = d.allElecType, exchIndType = d.exchIndType, inductionType = d.inductionType;
     int32_t     exchDispType = d.exchDispType;
+    auto        dDC     = sys->devConfs_;
+    auto        dMOC    = sys->devMonoOfConf_;
+    auto        dFOC    = sys->devForceOfConf_;
     // The weight and loss of each target of each conformation of each dimer,
     // with the energies made as compactInteraction makes them
     if (ndc > 0 && ntarget > 0)
@@ -4930,30 +6090,18 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-            uint64_t gc = id[0];
-            uint32_t lo = 0, hi = ndimer;
-            while (hi - lo > 1)
-            {
-                uint32_t mid = (lo + hi)/2;
-                if (dD[mid].confOffset <= gc)
-                {
-                    lo = mid;
-                }
-                else
-                {
-                    hi = mid;
-                }
-            }
-            const DeviationDimer    &dm  = dD[lo];
+            uint64_t                 gc  = id[0];
+            const DeviationConf      dc  = dDC[gc];
+            const DeviationDimer    &dm  = dD[dc.dimer];
             if (!dU[dm.dimer])
             {
                 return;
             }
-            uint64_t                 c   = gc - dm.confOffset;
+            uint64_t                 c   = dc.conf;
             const DeviceSystemBlock &bd  = dB[dm.dimer];
             uint32_t                 t0  = dBFT[dm.dimer];
             uint32_t                 nt  = dBFT[dm.dimer + 1] - t0;
-            uint32_t                 sD  = dSOC[dBFC[dm.dimer] + c];
+            uint32_t                 sD  = dc.slot[0];
             const double            *aD  = dA + dFS[dm.dimer];
             const double            *eD  = dBe + dFS[dm.dimer];
             int indEntry = -1, corrEntry = -1;
@@ -4963,30 +6111,32 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
                 corrEntry = (dT[t0 + i].role & deviationInductionCorrection) ? static_cast<int>(i) : corrEntry;
             }
             double act[maxDeviationTypes], bef[maxDeviationTypes];
-            // subtractMonomers
+            // subtractMonomers, before the relaxation only for the
+            // electrostatic types, of which calcInduction uses those
             for (uint32_t i = 0; i < nt; i++)
             {
-                const DeviationType &ty = dT[t0 + i];
+                const DeviationType &ty   = dT[t0 + i];
+                const bool           elec = (ty.role & deviationElec) != 0;
                 double edim = deviationTypeEnergy(ty, aD, bd.stride, sD, bd.nenergy);
-                double edb4 = deviationTypeEnergy(ty, eD, bd.stride, sD, bd.nenergy);
+                double edb4 = elec ? deviationTypeEnergy(ty, eD, bd.stride, sD, bd.nenergy) : 0.0;
                 for (int j = 0; j < 2; j++)
                 {
                     uint32_t m  = dm.monomer[j];
                     int32_t  mi = dM[dm.matchOffset + 2*i + j];
-                    if (m != noBlock && mi >= 0 && c < dBFC[m + 1] - dBFC[m])
+                    if (dc.slot[1+j] != noSlot && mi >= 0)
                     {
                         edim -= deviationTypeEnergy(dT[dBFT[m] + mi], dA + dFS[m], dB[m].stride,
-                                                    dSOC[dBFC[m] + c], dB[m].nenergy);
+                                                    dc.slot[1+j], dB[m].nenergy);
                     }
                 }
-                for (int j = 0; j < 2; j++)
+                for (int j = 0; elec && j < 2; j++)
                 {
                     uint32_t m  = dm.monomer[j];
                     int32_t  mi = dM[dm.matchOffset + 2*i + j];
-                    if (m != noBlock && mi >= 0 && c < dBFC[m + 1] - dBFC[m])
+                    if (dc.slot[1+j] != noSlot && mi >= 0)
                     {
                         edb4 -= deviationTypeEnergy(dT[dBFT[m] + mi], dBe + dFS[m], dB[m].stride,
-                                                    dSOC[dBFC[m] + c], dB[m].nenergy);
+                                                    dc.slot[1+j], dB[m].nenergy);
                     }
                 }
                 act[i] = edim;
@@ -5102,21 +6252,8 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-            uint64_t gc = id[0];
-            uint32_t lo = 0, hi = nmono;
-            while (hi - lo > 1)
-            {
-                uint32_t mid = (lo + hi)/2;
-                if (dMo[mid].confOffset <= gc)
-                {
-                    lo = mid;
-                }
-                else
-                {
-                    hi = mid;
-                }
-            }
-            const DeviationMonomer  &mo = dMo[lo];
+            uint64_t                 gc = id[0];
+            const DeviationMonomer  &mo = dMo[dMOC[gc]];
             if (!dU[mo.block])
             {
                 return;
@@ -5145,7 +6282,41 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
         });
     }
     // The sum over the conformations of each dimer in order, as addLosses
-    if (ndimer > 0 && ntarget > 0)
+    if (ndimer > 0 && ntarget > 0 && sys->dimerLocal_)
+    {
+        // A work-group for each target of each dimer, see System::dimerLocal_
+        const uint32_t G = deviationGroupSize;
+        queue->submit([&](sycl::handler &h)
+        {
+            sycl::local_accessor<double, 1> lw(sycl::range<1>(G), h);
+            sycl::local_accessor<double, 1> ll(sycl::range<1>(G), h);
+            h.parallel_for(sycl::nd_range<1>(static_cast<size_t>(ndimer)*ntarget*G, G), [=](sycl::nd_item<1> it)
+            {
+                uint32_t              kj = it.get_group(0);
+                uint32_t              k  = kj/ntarget;
+                uint32_t              j  = kj%ntarget;
+                const DeviationDimer &dm = dD[k];
+                if (!dU[dm.dimer])
+                {
+                    // The same for all work items of the group
+                    return;
+                }
+                const double *te = dTe + 2*(dm.confOffset*ntarget + j);
+                double        sw, sl;
+                sumPairsLocal(it, &lw[0], &ll[0], dm.nconf, [=](uint64_t c, double *w, double *l)
+                {
+                    *w = te[2*c*ntarget];
+                    *l = te[2*c*ntarget + 1];
+                }, &sw, &sl);
+                if (it.get_local_id(0) == 0)
+                {
+                    dDS[2*(k*ntarget + j)]     = sw;
+                    dDS[2*(k*ntarget + j) + 1] = sl;
+                }
+            });
+        });
+    }
+    else if (ndimer > 0 && ntarget > 0)
     {
         queue->parallel_for(sycl::range<1>(ndimer*ntarget), [=](sycl::id<1> id)
         {
@@ -5188,21 +6359,8 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-            uint64_t gc = id[0];
-            uint32_t lo = 0, hi = nfo;
-            while (hi - lo > 1)
-            {
-                uint32_t mid = (lo + hi)/2;
-                if (dFo[mid].confOffset <= gc)
-                {
-                    lo = mid;
-                }
-                else
-                {
-                    hi = mid;
-                }
-            }
-            const DeviationForce    &fo = dFo[lo];
+            uint64_t                 gc = id[0];
+            const DeviationForce    &fo = dFo[dFOC[gc]];
             if (!dU[fo.block])
             {
                 return;
@@ -5490,6 +6648,49 @@ void createChain(System *sys, const ChainSystem &c)
     sys->chainCacheSize_ = total;
     sys->release(sys->chainKeepItems_);
     sys->nchainKeepItem_ = 0;
+    sys->release(sys->chainDepItems_);
+    sys->release(sys->chainDiffer_);
+    sys->nchainDepItem_ = 0;
+    sys->release(sys->chainGatherItems_);
+    sys->release(sys->chainBoundMol_);
+    sys->release(sys->chainBoundLoss_);
+    sys->nchainGatherItem_ = 0;
+    sys->nchainBound_      = 0;
+    const bool gatherSplit = std::getenv("ACT_NO_GPU_GATHER_SPLIT") == nullptr && c.nmol > 0;
+    sys->termLocal_        = std::getenv("ACT_NO_GPU_TERM_LOCAL") == nullptr;
+    if (gatherSplit && c.nbound > 0)
+    {
+        // The molecule of each bound, none for one that no molecule has
+        std::vector<uint32_t> boundMol(c.nbound, chainNoMolecule);
+        for (size_t m = 0; m < c.nmol; m++)
+        {
+            for (uint32_t k = 0; k < c.mols[m].nbound; k++)
+            {
+                boundMol[c.mols[m].boundOffset + k] = static_cast<uint32_t>(m);
+            }
+        }
+        sys->nchainBound_    = c.nbound;
+        sys->chainBoundMol_  = sys->allocate<uint32_t>(c.nbound);
+        sys->chainBoundLoss_ = sys->allocate<double>(c.nbound);
+        sys->upload(sys->chainBoundMol_, boundMol.data(), c.nbound);
+    }
+    {
+        std::vector<ChainKeepItem> items;
+        for (size_t m = 0; m < c.nmol; m++)
+        {
+            for (uint32_t i = 0; i < c.mols[m].ndep; i++)
+            {
+                items.push_back({ static_cast<uint32_t>(m), i });
+            }
+        }
+        sys->nchainDepItem_ = items.size();
+        if (!items.empty())
+        {
+            sys->chainDepItems_ = sys->allocate<ChainKeepItem>(items.size());
+            sys->upload(sys->chainDepItems_, items.data(), items.size());
+        }
+        sys->chainDiffer_ = sys->allocate<char>(std::max<size_t>(2*c.nmol, 1));
+    }
     if (std::getenv("ACT_NO_GPU_KEEP_SPLIT") == nullptr && c.nmol > 0)
     {
         std::vector<ChainKeepItem> items;
@@ -5526,6 +6727,7 @@ void createChain(System *sys, const ChainSystem &c)
         // For each replica each term, of its molecules only
         std::vector<uint64_t> pos(c.nterm*c.nmol, 0), start(nrep*c.nterm + 1, 0);
         uint64_t              cursor = 0;
+        std::vector<ChainGatherItem> items;
         for (size_t rt = 0; rt < nrep*c.nterm; rt++)
         {
             size_t r = rt / c.nterm, t = rt % c.nterm;
@@ -5548,6 +6750,10 @@ void createChain(System *sys, const ChainSystem &c)
                 }
                 pos[t*c.nmol + m] = cursor;
                 cursor           += n;
+                for (uint64_t k = 0; k < n && gatherSplit; k++)
+                {
+                    items.push_back({ static_cast<uint32_t>(m), static_cast<uint32_t>(t), static_cast<uint32_t>(k) });
+                }
             }
         }
         start[nrep*c.nterm] = cursor;
@@ -5557,6 +6763,12 @@ void createChain(System *sys, const ChainSystem &c)
         sys->chainTermChi2_  = sys->allocate<double>(nrep*c.nterm);
         sys->upload(sys->chainPos_, pos.data(), pos.size());
         sys->upload(sys->chainTermStart_, start.data(), start.size());
+        if (gatherSplit && !items.empty())
+        {
+            sys->nchainGatherItem_ = items.size();
+            sys->chainGatherItems_ = sys->allocate<ChainGatherItem>(items.size());
+            sys->upload(sys->chainGatherItems_, items.data(), items.size());
+        }
         sys->queue_->wait_and_throw();
     }
     sys->chainRecipeSlot_ = sys->allocate<int32_t>(c.nparam);
@@ -5797,12 +7009,16 @@ struct ChainView
     int32_t             *hit;
     char                *active;
     double              *boundNow;
+    //! The loss of each bound of the charges, see boundLossOf, nullptr without the split gather
+    double              *boundLoss;
     const double        *acmCharges;
     const double        *charges;
     const double        *dimerSums;
     const double        *epotTerms;
     const double        *multipoles;
     const double        *forceSums;
+    //! Whether each set kept differs from the parameters of its molecule, see compareDep
+    char                *differ;
     double              *chi2;
     const uint64_t      *pos;
     const uint64_t      *termStart;
@@ -5838,22 +7054,29 @@ struct ChainView
         return cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0) + (cm.monomer >= 0 ? 2*cm.nepot : 0) + (cm.multipole ? 4 : 0);
     }
 
-    //! The last set kept with the values of the parameters of a molecule, -1 if none, as prepareDeviation
-    int hitOf(size_t m) const
+    //! Mark the sets kept of molecule m whose value i differs from that of its parameter, see System::chainDepItems_
+    void compareDep(size_t m, uint32_t i) const
     {
-        const ChainMolecule &cm   = mols[m];
-        uint64_t             sz   = size(m);
-        int                  h    = -1;
+        const ChainMolecule &cm  = mols[m];
+        uint64_t             sz  = size(m);
+        const double        *key = cache + entry[m];
+        double               p   = params[cm.replica*nparam + deps[cm.depOffset + i]];
         for (int e = 0; e < 2; e++)
         {
-            const double *key = cache + entry[m] + e*sz;
-            bool same = valid[2*m + e] != 0;
-            const double *p = params + cm.replica*nparam;
-            for (uint32_t i = 0; i < cm.ndep && same; i++)
+            if (!(key[e*sz + i] == p))
             {
-                same = key[i] == p[deps[cm.depOffset + i]];
+                differ[2*m + e] = 1;
             }
-            h = same ? e : h;
+        }
+    }
+
+    //! The last set kept with the values of the parameters of a molecule, -1 if none, as prepareDeviation, after compareDep
+    int hitOf(size_t m) const
+    {
+        int h = -1;
+        for (int e = 0; e < 2; e++)
+        {
+            h = (valid[2*m + e] != 0 && differ[2*m + e] == 0) ? e : h;
         }
         return h;
     }
@@ -5905,51 +7128,133 @@ struct ChainView
      */
     void gatherOf(size_t m) const
     {
+        const ChainMolecule &cm = mols[m];
+        boundNow[m] = active[m] != 0 ? boundOf(m) : 0.0;
+        for (uint32_t t = 0; t < nterm; t++)
+        {
+            const int32_t  kind = terms[t].kind;
+            uint32_t       n    = 0;
+            if (kind == chainTermDimer)
+            {
+                n = cm.dimer >= 0 ? 1 : 0;
+            }
+            else if (kind == chainTermEpot)
+            {
+                n = cm.monomer >= 0 ? cm.nepot : 0;
+            }
+            else if (kind == chainTermBounds)
+            {
+                n = 1;
+            }
+            else if (kind == chainTermMultipole)
+            {
+                n = cm.multipole ? 1 : 0;
+            }
+            else if (kind == chainTermForce)
+            {
+                n = cm.force >= 0 ? 1 : 0;
+            }
+            for (uint32_t c = 0; c < n; c++)
+            {
+                gatherPair(m, t, c);
+            }
+        }
+    }
+
+    /*! \brief Pair c of weight and loss of a molecule for a term, as finishDeviation
+     * The values are those computed now or those kept, the bound that of
+     * boundNow, see chainSums.
+     */
+    void gatherPair(size_t m, uint32_t t, uint32_t c) const
+    {
         const ChainMolecule &cm    = mols[m];
+        const ChainTerm     &term  = terms[t];
         uint64_t             sz    = size(m);
         const double        *kept  = cache + entry[m] + (hit[m] > 0 ? sz : 0);
         bool                 fresh = active[m] != 0;
-        double               b     = fresh ? boundOf(m) : 0.0;
-        boundNow[m] = b;
-        for (uint32_t t = 0; t < nterm; t++)
+        double              *g     = gather + 2*(pos[t*nmol + m] + c);
+        if (term.kind == chainTermDimer)
         {
-            const ChainTerm &term = terms[t];
-            double          *g    = gather + 2*pos[t*nmol + m];
-            if (term.kind == chainTermDimer && cm.dimer >= 0)
-            {
-                const double *v = fresh ? dimerSums + 2*(static_cast<uint64_t>(cm.dimer)*ntarget + term.index)
-                                        : kept + cm.ndep + 2*term.index;
-                g[0] = v[0];
-                g[1] = v[1];
-            }
-            else if (term.kind == chainTermEpot && cm.monomer >= 0)
-            {
-                const double *v = fresh ? epotTerms + 2*cm.epotOffset
-                                        : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0);
-                for (uint32_t c = 0; c < 2*cm.nepot; c++)
-                {
-                    g[c] = v[c];
-                }
-            }
-            else if (term.kind == chainTermBounds)
-            {
-                g[0] = 1;
-                g[1] = fresh ? b : kept[sz - 1];
-            }
-            else if (term.kind == chainTermMultipole && cm.multipole)
-            {
-                const double *v = fresh ? multipoles + 4*m
-                                        : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0) + (cm.monomer >= 0 ? 2*cm.nepot : 0);
-                g[0] = v[2*term.index];
-                g[1] = v[2*term.index + 1];
-            }
-            else if (term.kind == chainTermForce && cm.force >= 0)
-            {
-                const double *v = fresh ? forceSums + 2*static_cast<uint64_t>(cm.force) : kept + forceAt(m);
-                g[0] = v[0];
-                g[1] = v[1];
-            }
+            const double *v = fresh ? dimerSums + 2*(static_cast<uint64_t>(cm.dimer)*ntarget + term.index)
+                                    : kept + cm.ndep + 2*term.index;
+            g[0] = v[0];
+            g[1] = v[1];
         }
+        else if (term.kind == chainTermEpot)
+        {
+            const double *v = fresh ? epotTerms + 2*cm.epotOffset
+                                    : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0);
+            g[0] = v[2*c];
+            g[1] = v[2*c + 1];
+        }
+        else if (term.kind == chainTermBounds)
+        {
+            g[0] = 1;
+            g[1] = fresh ? boundNow[m] : kept[sz - 1];
+        }
+        else if (term.kind == chainTermMultipole)
+        {
+            const double *v = fresh ? multipoles + 4*m
+                                    : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0) + (cm.monomer >= 0 ? 2*cm.nepot : 0);
+            g[0] = v[2*term.index];
+            g[1] = v[2*term.index + 1];
+        }
+        else if (term.kind == chainTermForce)
+        {
+            const double *v = fresh ? forceSums + 2*static_cast<uint64_t>(cm.force) : kept + forceAt(m);
+            g[0] = v[0];
+            g[1] = v[1];
+        }
+    }
+
+    //! The loss of bound b of the charges of a molecule, zero within the bound, as boundOf adds it
+    double boundLossOf(uint64_t b) const
+    {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+        if (!acmCharges)
+        {
+            return 0.0;
+        }
+        const ChainBound &cb = bounds[b];
+        double q = acmCharges[cb.charge] + (cb.secondCharge >= 0 ? charges[cb.secondCharge] : 0.0);
+        for (uint32_t e = 0; e < cb.nextra; e++)
+        {
+            q += acmCharges[extras[cb.extraOffset + e]];
+        }
+        if (q < cb.minimum)
+        {
+            return deviationLoss(lossFunction, cb.minimum - q);
+        }
+        else if (q > cb.maximum)
+        {
+            return deviationLoss(lossFunction, q - cb.maximum);
+        }
+        return 0.0;
+    }
+
+    /*! \brief The bound of a molecule from the losses of boundLossOf, as boundOf
+     * The losses are added in the order of boundOf: one within its bound
+     * adds zero, which does not change the sum.
+     */
+    double boundFromLosses(size_t m) const
+    {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+        const ChainMolecule &cm    = mols[m];
+        double               bound = 0;
+        for (uint32_t k = 0; k < cm.nbound; k++)
+        {
+            bound += boundLoss[cm.boundOffset + k];
+        }
+        uint32_t failed = 0;
+        for (int w = 0; w < 3; w++)
+        {
+            failed += (cm.shellBlocks[w] >= 0 && blockFailed) ? blockFailed[cm.shellBlocks[w]] : 0;
+        }
+        return bound + shellPenalty*failed;
     }
 
     //! The weighted chi squared of a term of a replica, rt = replica*nterm + term, the pairs summed in order, as FittingTarget
@@ -5964,6 +7269,65 @@ struct ChainView
             sw += gather[2*k];
             sl += gather[2*k + 1];
         }
+        storeTerm(rt, sw, sl);
+    }
+
+    /*! \brief As termSum, with the pairs loaded into local memory by the work-group rt
+     * Each work item of the group loads a pair of the next chunk of pairs
+     * while the first adds those of the chunk before, in order, such that
+     * the sum is that of termSum, which waits for a few loads at a time.
+     * \param[in] it The work item, of a group of the size of lw and ll
+     * \param[in] lw The weights of a chunk, in local memory
+     * \param[in] ll The losses of a chunk, in local memory
+     */
+    void termSumLocal(sycl::nd_item<1> it, double *lw, double *ll) const
+    {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+        const size_t   rt  = it.get_group(0);
+        const uint32_t lid = it.get_local_id(0);
+        const uint32_t G   = it.get_local_range(0);
+        const uint64_t lo  = termStart[rt], hi = termStart[rt + 1];
+        double         sw  = 0, sl = 0;
+        double         w   = 0, l = 0;
+        if (lo + lid < hi)
+        {
+            w = gather[2*(lo + lid)];
+            l = gather[2*(lo + lid) + 1];
+        }
+        for (uint64_t base = lo; base < hi; base += G)
+        {
+            lw[lid] = w;
+            ll[lid] = l;
+            sycl::group_barrier(it.get_group());
+            // The pair of the next chunk, loaded while the first work item adds
+            const uint64_t next = base + G + lid;
+            if (next < hi)
+            {
+                w = gather[2*next];
+                l = gather[2*next + 1];
+            }
+            if (lid == 0)
+            {
+                const uint64_t n = sycl::min<uint64_t>(G, hi - base);
+                for (uint64_t k = 0; k < n; k++)
+                {
+                    sw += lw[k];
+                    sl += ll[k];
+                }
+            }
+            sycl::group_barrier(it.get_group());
+        }
+        if (lid == 0)
+        {
+            storeTerm(rt, sw, sl);
+        }
+    }
+
+    //! The weighted chi squared of a term of a replica from the sums of its weights and losses
+    void storeTerm(size_t rt, double sw, double sl) const
+    {
         // As FittingTarget::chiSquaredWeighted: the comparisons are false for
         // something that is not a number, which is passed on to the total
         const double tw = terms[rt % nterm].weight;
@@ -6159,6 +7523,8 @@ static ChainView chainView(System *sys)
     v.epotTerms    = sys->devEpotTerms_;
     v.multipoles   = sys->mpSums_;
     v.forceSums    = sys->devForceSums_;
+    v.differ       = sys->chainDiffer_;
+    v.boundLoss    = sys->chainBoundLoss_;
     v.chi2         = sys->chainChi2_;
     v.pos          = sys->chainPos_;
     v.termStart    = sys->chainTermStart_;
@@ -6179,6 +7545,9 @@ static ChainView chainView(System *sys)
     return v;
 }
 
+//! The work items of a group of the sums of the terms of the chain, and the pairs of a chunk, see ChainView::termSumLocal
+static constexpr uint32_t termGroupSize = 64;
+
 /*! \brief The bounds of the molecules and the weighted chi squared of each term, on the GPU
  * The values of the molecules are gathered in parallel, each term is
  * summed in the order of the molecules by a thread of its own, such that
@@ -6188,14 +7557,57 @@ static ChainView chainView(System *sys)
 static void chainSums(System *sys)
 {
     auto v = chainView(sys);
-    if (v.nmol > 0)
+    if (v.nmol > 0 && sys->chainGatherItems_)
+    {
+        // The losses of the bounds of the molecules computed, their sums, and
+        // each pair, see System::chainGatherItems_
+        if (sys->nchainBound_ > 0)
+        {
+            auto dBM = sys->chainBoundMol_;
+            sys->queue_->parallel_for(sycl::range<1>(sys->nchainBound_), [=](sycl::id<1> id)
+            {
+                uint32_t m = dBM[id[0]];
+                if (m != chainNoMolecule && v.active[m])
+                {
+                    v.boundLoss[id[0]] = v.boundLossOf(id[0]);
+                }
+            });
+        }
+        const bool losses = sys->nchainBound_ > 0;
+        sys->queue_->parallel_for(sycl::range<1>(v.nmol), [=](sycl::id<1> id)
+        {
+            size_t m      = id[0];
+            v.boundNow[m] = v.active[m] == 0 ? 0.0 : (losses ? v.boundFromLosses(m) : v.boundOf(m));
+        });
+        auto dGI = sys->chainGatherItems_;
+        sys->queue_->parallel_for(sycl::range<1>(sys->nchainGatherItem_), [=](sycl::id<1> id)
+        {
+            const ChainGatherItem &it = dGI[id[0]];
+            v.gatherPair(it.molecule, it.term, it.index);
+        });
+    }
+    else if (v.nmol > 0)
     {
         sys->queue_->parallel_for(sycl::range<1>(v.nmol), [=](sycl::id<1> id)
         {
             v.gatherOf(id[0]);
         });
     }
-    if (v.nterm > 0)
+    if (v.nterm > 0 && sys->termLocal_)
+    {
+        // A work-group for each term of each replica, see ChainView::termSumLocal
+        const uint32_t G = termGroupSize;
+        sys->queue_->submit([&](sycl::handler &h)
+        {
+            sycl::local_accessor<double, 1> lw(sycl::range<1>(G), h);
+            sycl::local_accessor<double, 1> ll(sycl::range<1>(G), h);
+            h.parallel_for(sycl::nd_range<1>(v.nreplica*v.nterm*G, G), [=](sycl::nd_item<1> it)
+            {
+                v.termSumLocal(it, &lw[0], &ll[0]);
+            });
+        });
+    }
+    else if (v.nterm > 0)
     {
         sys->queue_->parallel_for(sycl::range<1>(v.nreplica*v.nterm), [=](sycl::id<1> id)
         {
@@ -6211,6 +7623,19 @@ void chainSkip(System *sys, bool canSkip)
     if (total == 0)
     {
         return;
+    }
+    // The sets kept that differ from the parameters, see System::chainDepItems_
+    if (v.differ)
+    {
+        sys->queue_->memset(v.differ, 0, std::max<size_t>(2*v.nmol, 1));
+    }
+    if (sys->nchainDepItem_ > 0)
+    {
+        auto dDI = sys->chainDepItems_;
+        sys->queue_->parallel_for(sycl::range<1>(sys->nchainDepItem_), [=](sycl::id<1> id)
+        {
+            v.compareDep(dDI[id[0]].molecule, dDI[id[0]].entry);
+        });
     }
     // One kernel for the molecules and the masks of the blocks, each block
     // decides for its molecule again
@@ -6436,13 +7861,10 @@ void chainStepAfter(System *sys, size_t step, bool failed)
             state[0] = curr;
             if (state[2] == 0 || curr < state[1])
             {
+                // The parameters are copied to dB below
                 state[1] = curr;
                 state[2] = 1;
                 dNB[rs]  = 1;
-                for (size_t k = 0; k < np; k++)
-                {
-                    dB[r*np + k] = p[k];
-                }
             }
         }
         else
@@ -6459,6 +7881,20 @@ void chainStepAfter(System *sys, size_t step, bool failed)
             }
         }
     });
+    // The parameters of each replica with a new best, a work item each:
+    // those of an accepted step, which keeps them
+    if (np > 0)
+    {
+        auto dP = v.params;
+        sys->queue_->parallel_for(sycl::range<1>(v.nreplica*np), [=](sycl::id<1> id)
+        {
+            size_t r = id[0]/np;
+            if (dNB[r*nstep + step])
+            {
+                dB[id[0]] = dP[id[0]];
+            }
+        });
+    }
     // The deviations of a failed evaluation are not those of its values
     if (v.nmol > 0 && !failed)
     {

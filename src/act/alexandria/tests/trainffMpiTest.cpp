@@ -1872,6 +1872,51 @@ TEST_F(TrainFFMpiTest, SqeLocalMemoryGpu)
     }
 }
 
+// Test: The work-groups of the elimination of the SQE on the GPU take the
+// costliest fragments first. A training gives the same result with the
+// fragments in their order (ACT_NO_GPU_SQE_ORDER), for the molecules of
+// polarizableOptions, whose fragments differ in size.
+TEST_F(TrainFFMpiTest, SqeOrderGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "sqe-order", options, options, "ACT_NO_GPU_SQE_ORDER");
+}
+
+// Test: The forces on the shells on the GPU have work items for the slots
+// of the replicas of a molecule that are in use only. A training with
+// replicas in lockstep, of which only some are in use in each step, gives
+// the result with work items for all replicas (ACT_NO_GPU_SHELL_PACK), for
+// the molecules of polarizableOptions and the polarizable water model.
+TEST_F(TrainFFMpiTest, ShellPackGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto selFile = fileManager().getTemporaryFilePath("water-dimer.dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "water#water|Train\n";
+    }
+    trainfftest::barrier();
+    auto water = polarizableOptions(12, 6, "chi eta alpha sigma epsilon");
+    water.emplace_back("-noshell_keep", "");
+    water.emplace_back("-lockstep", "4");
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "shell-pack", options, options, "ACT_NO_GPU_SHELL_PACK");
+    compareGpuTrainings(&fileManager(), "shell-pack-water", water, water, "ACT_NO_GPU_SHELL_PACK",
+                        "water_hyperpol2.xml", selFile);
+}
+
 // Test: After each step of the Monte Carlo chains on the GPU the deviations
 // of the molecules are kept by a work item for each value. A training gives
 // the result of a work item for each molecule (ACT_NO_GPU_KEEP_SPLIT), for
@@ -1898,6 +1943,142 @@ TEST_F(TrainFFMpiTest, KeepSplitGpu)
     water.emplace_back("-lockstep", "4");
     compareGpuTrainings(&fileManager(), "keep-split-water", water, water, "ACT_NO_GPU_KEEP_SPLIT",
                         "water_hyperpol2.xml", selFile);
+}
+
+// Test: In the Monte Carlo chains on the GPU a work-group adds the pairs of
+// weight and loss of each term in order from local memory. A training
+// gives the result of one work item that loads and adds them
+// (ACT_NO_GPU_TERM_LOCAL), for the dimers of polarizableOptions and for the
+// alcohol monomers with their potential energies and forces as targets.
+TEST_F(TrainFFMpiTest, TermLocalGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "term-local", options, options, "ACT_NO_GPU_TERM_LOCAL");
+    auto forces = monomerForceOptions(12, 2);
+    forces.emplace_back("-lockstep", "6");
+    const auto first = trainfftest::runTrainFF(&fileManager(), "term-local-forces-1", "alc-pol-wbh.xml",
+                                               "booze-mono", forces);
+    setenv("ACT_NO_GPU_TERM_LOCAL", "1", 1);
+    const auto second = trainfftest::runTrainFF(&fileManager(), "term-local-forces-2", "alc-pol-wbh.xml",
+                                                "booze-mono", forces);
+    unsetenv("ACT_NO_GPU_TERM_LOCAL");
+    EXPECT_EQ(0, first.status);
+    EXPECT_EQ(0, second.status);
+    if (gmx_node_rank() == 0)
+    {
+        for (const auto *output : { &first, &second })
+        {
+            EXPECT_TRUE(logHas(*output, "GPU resident forces")) << "The GPU did not compute the forces";
+        }
+        ASSERT_GT(first.finalChi2, 0);
+        // The log has six significant digits
+        EXPECT_NEAR(first.finalChi2, second.finalChi2, 2e-5*first.finalChi2);
+    }
+    trainfftest::barrier();
+}
+
+// Test: Over the compacted lists of Coulomb, the parameters on the GPU are
+// made by a fixed number of work items, each going over the parameters that
+// many apart. A training with 64 of them (ACT_GPU_PARAM_ITEMS), such that
+// each goes around many times, gives the result of one work item for each
+// parameter (ACT_NO_GPU_PARAM_STRIDE), for the dimers of polarizableOptions,
+// whose charges change.
+TEST_F(TrainFFMpiTest, ParamStrideGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    setenv("ACT_GPU_PARAM_ITEMS", "64", 1);
+    compareGpuTrainings(&fileManager(), "param-stride", options, options, "ACT_NO_GPU_PARAM_STRIDE");
+    unsetenv("ACT_GPU_PARAM_ITEMS");
+}
+
+// Test: On the GPU the virtual sites of a block are constructed again only
+// if their parameters or the coordinates of the block changed. A training
+// of the water dimer, whose virtual site parameter is trained, gives the
+// result of constructing all of them each time (ACT_NO_GPU_VSITE_SKIP).
+TEST_F(TrainFFMpiTest, VsiteSkipGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto selFile = fileManager().getTemporaryFilePath("water-dimer.dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "water#water|Train\n";
+    }
+    trainfftest::barrier();
+    auto options = polarizableOptions(12, 6, "chi eta alpha sigma epsilon vs3sa");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "vsite-skip", options, options, "ACT_NO_GPU_VSITE_SKIP",
+                        "water_hyperpol2.xml", selFile);
+}
+
+// Test: On the GPU a work-group adds the weights and losses of the
+// conformations of each target of each dimer in order, from local memory.
+// A training gives the result of a work item for each target of each dimer
+// (ACT_NO_GPU_DIMER_LOCAL), for the dimers of polarizableOptions.
+TEST_F(TrainFFMpiTest, DimerLocalGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "dimer-local", options, options, "ACT_NO_GPU_DIMER_LOCAL");
+}
+
+// Test: In the Monte Carlo chains on the GPU a work item for each pair of
+// weight and loss gathers it, after one for each bound of the charges. A
+// training gives the result of one work item for each molecule
+// (ACT_NO_GPU_GATHER_SPLIT), for the dimers of polarizableOptions and for
+// the alcohol monomers with their potential energies and forces as targets.
+TEST_F(TrainFFMpiTest, GatherSplitGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "gather-split", options, options, "ACT_NO_GPU_GATHER_SPLIT");
+    auto forces = monomerForceOptions(12, 2);
+    forces.emplace_back("-lockstep", "6");
+    const auto first = trainfftest::runTrainFF(&fileManager(), "gather-split-forces-1", "alc-pol-wbh.xml",
+                                               "booze-mono", forces);
+    setenv("ACT_NO_GPU_GATHER_SPLIT", "1", 1);
+    const auto second = trainfftest::runTrainFF(&fileManager(), "gather-split-forces-2", "alc-pol-wbh.xml",
+                                                "booze-mono", forces);
+    unsetenv("ACT_NO_GPU_GATHER_SPLIT");
+    EXPECT_EQ(0, first.status);
+    EXPECT_EQ(0, second.status);
+    if (gmx_node_rank() == 0)
+    {
+        for (const auto *output : { &first, &second })
+        {
+            EXPECT_TRUE(logHas(*output, "GPU resident forces")) << "The GPU did not compute the forces";
+        }
+        ASSERT_GT(first.finalChi2, 0);
+        // The log has six significant digits
+        EXPECT_NEAR(first.finalChi2, second.finalChi2, 2e-5*first.finalChi2);
+    }
+    trainfftest::barrier();
 }
 
 // Test: The force kernels on the GPU take the partner, the potential and the
@@ -2035,6 +2216,111 @@ TEST_F(TrainFFMpiTest, ShellStartAtNoiseFloorGpu)
     auto few = fromCores;
     few.emplace_back("-shell_max_iter", "8");
     compareGpuTrainings(&fileManager(), "shell-start-floor-few", few, few, "ACT_NO_GPU_SHELL_START");
+}
+
+// Test: In the relaxation on the GPU, the forces on the atoms of the
+// conformations that stall are computed by work items over the particles of
+// those conformations only. A training gives the result of running them over
+// all conformations of the molecules in use (ACT_NO_GPU_STALLED), with
+// the tolerance of ShellStartGpu, where some stall, and with that of
+// ShellStartAtNoiseFloorGpu, where all do.
+TEST_F(TrainFFMpiTest, StalledSlotsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 4, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-lockstep", "4");
+    options.emplace_back("-noshell_keep", "");
+    compareGpuTrainings(&fileManager(), "stalled-slots", options, options, "ACT_NO_GPU_STALLED");
+    auto floor = options;
+    floor.emplace_back("-shellTolerance", "1e-14");
+    floor.emplace_back("-shell_max_iter", "8");
+    compareGpuTrainings(&fileManager(), "stalled-slots-floor", floor, floor, "ACT_NO_GPU_STALLED");
+}
+
+// Test: When few conformations are left in a relaxation on the GPU, the
+// forces of the interactions of each of their shells, and of each of their
+// particles when they stall, are computed side by side and then summed in
+// order. A training gives the result of computing them one after the other
+// (ACT_NO_GPU_SPLIT), with the tolerances of StalledSlotsGpu.
+TEST_F(TrainFFMpiTest, SplitLoopsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 4, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-lockstep", "4");
+    options.emplace_back("-noshell_keep", "");
+    compareGpuTrainings(&fileManager(), "split-loops", options, options, "ACT_NO_GPU_SPLIT");
+    auto floor = options;
+    floor.emplace_back("-shellTolerance", "1e-14");
+    floor.emplace_back("-shell_max_iter", "8");
+    compareGpuTrainings(&fileManager(), "split-loops-floor", floor, floor, "ACT_NO_GPU_SPLIT");
+}
+
+// Test: A relaxation on the GPU asks whether all conformations are done
+// before their shells move, such that it moves and computes only those left,
+// and nothing if none are, and after a poll the kernels of an iteration run
+// over the conformations left only. A training gives the result of asking
+// after the forces (ACT_NO_GPU_EARLY_POLL) and of running them over all
+// (ACT_NO_GPU_RELAX_ACTIVE), with the tolerances of StalledSlotsGpu.
+TEST_F(TrainFFMpiTest, RelaxPollGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 4, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-lockstep", "4");
+    options.emplace_back("-noshell_keep", "");
+    auto floor = options;
+    floor.emplace_back("-shellTolerance", "1e-14");
+    floor.emplace_back("-shell_max_iter", "8");
+    for (const char *sw : { "ACT_NO_GPU_EARLY_POLL", "ACT_NO_GPU_RELAX_ACTIVE" })
+    {
+        compareGpuTrainings(&fileManager(), std::string("relax-poll-") + sw, options, options, sw);
+        compareGpuTrainings(&fileManager(), std::string("relax-poll-floor-") + sw, floor, floor, sw);
+    }
+}
+
+// Test: Before the relaxation in the chain on the GPU, the lists with shells
+// whose energies before it the deviations do not use (ACT_NO_GPU_ELEC_BEFORE),
+// and the lists without shells whose parameters, charges and coordinates did
+// not change since their energies were computed (ACT_NO_GPU_LIST_REUSE), are
+// not computed. A training gives the result of computing them all.
+TEST_F(TrainFFMpiTest, ListReuseGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "list-reuse", options, options, "ACT_NO_GPU_LIST_REUSE");
+    compareGpuTrainings(&fileManager(), "elec-before", options, options, "ACT_NO_GPU_ELEC_BEFORE");
+}
+
+// Test: In the chain on the GPU, only the rows of the parameter tables whose
+// parameters changed and those of the shells, which follow the charges, are
+// made again (ACT_NO_GPU_ROW_SKIP makes all). A training gives the result of
+// making them all.
+TEST_F(TrainFFMpiTest, RowSkipGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "row-skip", options, options, "ACT_NO_GPU_ROW_SKIP");
 }
 
 // Test: With the forces on the atoms as a target, the GPU trains alcohol

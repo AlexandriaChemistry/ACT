@@ -521,6 +521,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | those of the processor, and reports at the end how many differ |
    |                         | by more than 0.001.                                            |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_PARAM_ITEMS     | The number of work items that make the parameters of Coulomb   |
+   |                         | on the GPU, each over those that many apart, instead of as     |
+   |                         | many as the GPU holds at a time.                               |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_PROFILE         | Measures the time of the parts of the relaxation of the shells |
    |                         | on the GPU (uploads, updates, forces, convergence checks,      |
    |                         | energies, downloads).                                          |
@@ -579,6 +583,19 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_DEVIATIONS   | The deviations from the reference data are computed on the     |
    |                         | processor, see above.                                          |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_DIMER_LOCAL  | The weights and losses of the conformations of each target of  |
+   |                         | each dimer are added on the GPU by one work item, instead of   |
+   |                         | by a work-group that loads them into local memory.             |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_EARLY_POLL   | A relaxation on the GPU asks whether all conformations are     |
+   |                         | done after the forces on their shells, instead of before the   |
+   |                         | shells move.                                                   |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_ELEC_BEFORE  | Before the relaxation in a step of a Monte Carlo chain on the  |
+   |                         | GPU, the energies of all interactions with shells are          |
+   |                         | computed, instead of those that the deviations use, which are  |
+   |                         | the electrostatic ones.                                        |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_ENERGY_REUSE | After the relaxation in a step of a Monte Carlo chain on the   |
    |                         | GPU, the energies of all interactions are computed, instead    |
    |                         | of those with shells only, the others cannot have changed.     |
@@ -587,9 +604,18 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | the molecules, instead of the GPU computing the forces on the  |
    |                         | atoms and their deviations.                                    |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_GATHER_SPLIT | In a Monte Carlo chain on the GPU, one work item gathers the   |
+   |                         | deviations and the bound of the charges of each molecule,      |
+   |                         | instead of one for each deviation and each bound.              |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_KEEP_SPLIT   | After a step of a Monte Carlo chain on the GPU, the deviations |
    |                         | of each molecule are kept by one work item, instead of one for |
    |                         | each value.                                                    |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_LIST_REUSE   | Before the relaxation in a step of a Monte Carlo chain on the  |
+   |                         | GPU, the energies of all interactions without shells are       |
+   |                         | computed, instead of those whose parameters, charges or        |
+   |                         | coordinates changed since they were computed last.             |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_MEASURE      | train_ff -lockstep 0 plans the middlemen before the molecules  |
    |                         | are read, with an estimate of their GPU memory instead of the  |
@@ -605,13 +631,29 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | of a molecule are computed by itself on the GPU, instead of    |
    |                         | side by side with those of the other replicas.                 |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_PARAM_STRIDE | The parameters of Coulomb on the GPU are made by a work item   |
+   |                         | for each parameter of all molecules, of which those not in use |
+   |                         | stop, instead of a fixed number that go over those in use.     |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_RECORDS      | The forces on the GPU take the partner, the potential and the  |
    |                         | parameters of each interaction of a particle from the lists    |
    |                         | of the interactions, instead of from a record of each.         |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_RELAX_ACTIVE | The kernels of each iteration of a relaxation on the GPU run   |
+   |                         | over all conformations, instead of over those left at the      |
+   |                         | last poll.                                                     |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_RELAX_ONCE   | In a step of a Monte Carlo chain on the GPU, the shells of     |
    |                         | the monomers are relaxed and then those of the dimers,         |
    |                         | instead of all in one pass.                                    |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_ROW_SKIP     | The parameter tables on the GPU are made again from all values |
+   |                         | in each update, instead of only the rows of the parameters     |
+   |                         | that changed and those of the shells.                          |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_SHELL_PACK   | The forces on the shells on the GPU have work items for the    |
+   |                         | conformations of all replicas of a molecule, instead of those  |
+   |                         | of the replicas in use only.                                   |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SHELL_START  | In a step of a Monte Carlo chain on the GPU, the forces on     |
    |                         | all particles are computed before the relaxation of the        |
@@ -621,14 +663,35 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_NO_GPU_SKIP         | Computes all molecules in each evaluation, also those whose    |
    |                         | parameters did not change, see the chapter on performance.     |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_SPLIT        | In a relaxation on the GPU, the forces on the shells of the    |
+   |                         | conformations left after a poll, and on the particles of those |
+   |                         | that stall, are computed one interaction after the other by a  |
+   |                         | work item for each particle, instead of side by side.          |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SQE_LOCAL    | The pivots of the elimination of the charge generation with    |
    |                         | SQE on the GPU are found in global memory, instead of in local |
    |                         | memory.                                                        |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_SQE_ORDER    | The fragments of the charge generation with SQE on the GPU are |
+   |                         | eliminated in their order, instead of the costliest first.     |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_STALLED      | In the relaxation on the GPU, the forces on the atoms of the   |
+   |                         | conformations that stall are computed by work items over all   |
+   |                         | conformations of the molecules in use, of which the others     |
+   |                         | stop, instead of over those conformations only.                |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_TERM_LOCAL   | In a Monte Carlo chain on the GPU, one work item loads and     |
+   |                         | adds the deviations of each term, instead of a work-group      |
+   |                         | that loads them into local memory.                             |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_UPDATE_SKIP  | In each step of a Monte Carlo chain on the GPU, the charges    |
    |                         | of all molecules are generated and all parameters of Coulomb   |
    |                         | are made, instead of those of the molecules whose parameters   |
    |                         | or charges changed.                                            |
+   +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_VSITE_SKIP   | The virtual sites on the GPU are constructed again for all     |
+   |                         | molecules each time, instead of only for those whose           |
+   |                         | parameters or coordinates changed.                             |
    +-------------------------+----------------------------------------------------------------+
    | ACT_NO_HOST_SKIP        | As ACT_NO_GPU_SKIP, for the molecules that the processor       |
    |                         | computes.                                                      |
