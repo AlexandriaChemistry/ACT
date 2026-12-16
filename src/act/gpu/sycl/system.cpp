@@ -4842,10 +4842,13 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     const uint32_t sgw = sys->shellGroup_;
     if (dPM)
     {
-        compactRanges(queue, nsg, [=](uint32_t gi) -> uint64_t
+        // The blocks in use of each group by a work item each, then the
+        // groups with any, see compactRanges
+        queue->parallel_for(sycl::range<1>(nsg), [=](sycl::id<1> id)
         {
-            const DeviceShellGroup &g = dSG[gi];
-            uint32_t                n = 0;
+            uint32_t                gi = id[0];
+            const DeviceShellGroup &g  = dSG[gi];
+            uint32_t                n  = 0;
             for (uint32_t k = 0; k < g.nmember; k++)
             {
                 uint32_t bi = dSM[g.firstMember + k];
@@ -4856,7 +4859,11 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 }
             }
             dPN[gi] = n;
-            uint64_t lanes = (static_cast<uint64_t>(n)*g.nslot + sgw - 1)/sgw*sgw;
+        });
+        compactRanges(queue, nsg, [=](uint32_t gi) -> uint64_t
+        {
+            const DeviceShellGroup &g     = dSG[gi];
+            uint64_t                lanes = (static_cast<uint64_t>(dPN[gi])*g.nslot + sgw - 1)/sgw*sgw;
             return lanes*dB[dSM[g.firstMember]].nshellRow;
         }, sys->shellPackCount_, dPU, dPS, dPH, sys->compactStats_ ? sys->compactStats_ + 8 : nullptr);
     }
