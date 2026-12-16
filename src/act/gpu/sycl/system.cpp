@@ -1474,19 +1474,21 @@ static void compactRanges(sycl::queue *queue, uint32_t n, Count count, uint32_t 
 }
 
 /*! \brief The range in use of a work item, see compactRanges
- * \param[in]     start As compactRanges made it
- * \param[in]     hint  As compactRanges made it
- * \param[in,out] w     The work item, on return its number within the range
- * \return The index of the range in used
+ * The work item is taken by value, and the caller subtracts start[k] for
+ * its number within the range: with its address taken, the compiler kept
+ * it in local memory, stored at the start of every work item.
+ * \param[in] start As compactRanges made it
+ * \param[in] hint  As compactRanges made it
+ * \param[in] w     The work item
+ * \return The index k of the range in used
  */
-inline uint32_t compactRange(const uint64_t *start, const uint32_t *hint, uint64_t *w)
+inline uint32_t compactRange(const uint64_t *start, const uint32_t *hint, uint64_t w)
 {
-    uint32_t k = hint[*w/wavefrontSize];
-    while (start[k + 1] <= *w)
+    uint32_t k = hint[w/wavefrontSize];
+    while (start[k + 1] <= w)
     {
         k++;
     }
-    *w -= start[k];
     return k;
 }
 
@@ -3574,8 +3576,8 @@ static void computeRecipeRows(System *sys, double coulomb)
                 {
                     return;
                 }
-                uint32_t k = compactRange(dCSS, dCSH, &w);
-                w += dRS[dCS[k]];
+                uint32_t k = compactRange(dCSS, dCSH, w);
+                w += dRS[dCS[k]] - dCSS[k];
             }
             const RowRecipe &rr = dRR[w];
             const double    *p  = dS + maxSetParameters*(rr.replica*nset + rr.set);
@@ -3813,9 +3815,9 @@ void updateParameters(System *sys, const float *tables, const double *charges,
             uint64_t total = dPLS[nl];
             for (uint64_t v = id[0]; v < total; v += nitem)
             {
-                uint64_t w  = v;
-                uint32_t li = dPL[compactRange(dPLS, dPLH, &w)];
-                parameter(w + dL[li].paramOffset, li);
+                uint32_t k  = compactRange(dPLS, dPLH, v);
+                uint32_t li = dPL[k];
+                parameter(v - dPLS[k] + dL[li].paramOffset, li);
             }
         }
         else
@@ -4130,8 +4132,9 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                     {
                         return;
                     }
-                    li = dAL[compactRange(dALS, dALH, &w)];
-                    w += dL[li].workOffset;
+                    uint32_t k = compactRange(dALS, dALH, w);
+                    li = dAL[k];
+                    w += dL[li].workOffset - dALS[k];
                 }
                 else
                 {
@@ -4184,9 +4187,14 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                         sum[t] += en[t];
                     }
                 }
-                for (uint32_t t = 0; t < l.nterm; t++)
+                // Over all terms, such that sum stays in registers: with the
+                // number of terms of the list as bound it was in local memory
+                for (uint32_t t = 0; t < pairEnergyTerms; t++)
                 {
-                    dEC[t*nwork + w] = sum[t];
+                    if (t < l.nterm)
+                    {
+                        dEC[t*nwork + w] = sum[t];
+                    }
                 }
             });
         }
@@ -4323,7 +4331,9 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                 {
                     return;
                 }
-                uint32_t                 s  = dSL[compactRange(dSLS, dSLH, &w)];
+                uint32_t                 k  = compactRange(dSLS, dSLH, w);
+                uint32_t                 s  = dSL[k];
+                w -= dSLS[k];
                 const DeviceSystemBlock &b  = dB[findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS)];
                 // The particle of this work item, see System::atomOrder_
                 atomForce(b, s - b.slotOffset, dAO[b.entryAtomOffset + w]);
@@ -4352,8 +4362,9 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                     {
                         return;
                     }
-                    bi = dAB[compactRange(dABS, dABH, &w)];
-                    w += dB[bi].atomWorkOffset;
+                    uint32_t k = compactRange(dABS, dABH, w);
+                    bi = dAB[k];
+                    w += dB[bi].atomWorkOffset - dABS[k];
                 }
                 else
                 {
@@ -4899,7 +4910,9 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                     {
                         return;
                     }
-                    gi      = dPU[compactRange(dPS, dPH, &local)];
+                    uint32_t k = compactRange(dPS, dPH, local);
+                    gi      = dPU[k];
+                    local  -= dPS[k];
                     nmember = dPN[gi];
                 }
                 else
