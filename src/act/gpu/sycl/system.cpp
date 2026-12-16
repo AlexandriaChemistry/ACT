@@ -4917,7 +4917,9 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                     return;
                 }
                 uint32_t                 member = g.firstMember + lane/g.nslot;
-                const DeviceSystemBlock &b      = dB[dPM ? dPM[member] : dSM[member]];
+                // A copy, such that its fields are loaded once instead of
+                // in each interaction, see below
+                const DeviceSystemBlock  b      = dB[dPM ? dPM[member] : dSM[member]];
                 uint64_t                 c = lane % g.nslot;
                 if (dDone[b.slotOffset + c])
                 {
@@ -4934,7 +4936,10 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                     fa[m]  = dFF[base + m*st];
                     own[m] = x[(3*a+m)*st];
                 }
-                for (uint64_t e = dSS[b.entryAtomOffset + a]; e < dSS[b.entryAtomOffset + a + 1]; e++)
+                // The interactions of the shell, with their end loaded once
+                const uint64_t eFirst = dSS[b.entryAtomOffset + a];
+                const uint64_t eEnd   = dSS[b.entryAtomOffset + a + 1];
+                for (uint64_t e = eFirst; e < eEnd; e++)
                 {
                     float fe[3];
                     if (dSRec)
