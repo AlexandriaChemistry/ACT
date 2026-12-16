@@ -510,6 +510,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    | ACT_GPU_DEVICE_MEMORY   | The memory of a GPU, in MB, that train_ff -lockstep 0 plans    |
    |                         | the middlemen with, instead of that of the GPU of the master.  |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_GPU_FAIL_START      | The test of the GPU when it starts fails in the process of     |
+   |                         | this local rank, which then computes on the processor and      |
+   |                         | reports why, as when a GPU takes no more processes.            |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_GPU_MEMORY_BUDGET   | The GPU memory a process may use, in MB, instead of the share  |
    |                         | of the memory of the GPU that train_ff computes.               |
    +-------------------------+----------------------------------------------------------------+

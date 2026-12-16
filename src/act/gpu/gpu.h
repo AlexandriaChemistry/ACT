@@ -300,6 +300,15 @@ void holdGpu(bool hold);
 //! \return whether the GPU is held, see holdGpu
 bool gpuHeld();
 
+/*! \brief Why the GPU of this process could not be used
+ * A GPU that is found is tested when it is first used: a GPU may take only
+ * a limited number of processes, as with the NVIDIA multi-process service,
+ * and then the process computes everything on the processor instead.
+ * \return the reason, empty if the GPU works, none was found or it was
+ *         not tried yet
+ */
+std::string gpuFailure();
+
 //! \return the reason given to turnOffGpu
 std::string gpuOffReason();
 
