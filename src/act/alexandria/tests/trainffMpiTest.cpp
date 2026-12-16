@@ -1450,6 +1450,37 @@ bool logHas(const trainfftest::TrainOutput &output, const std::string &text)
                        { return line.find(text) != std::string::npos; });
 }
 
+/*! \brief The seconds per middleman of a part of the program, from the table of the timings in the log
+ * The columns after the name of the part are the seconds, their
+ * percentage, and the seconds per master and per middleman.
+ * \return the seconds per middleman, -1 if the part is not in the table
+ */
+double middlemenSeconds(const trainfftest::TrainOutput &output, const std::string &part)
+{
+    for (const auto &line : output.log)
+    {
+        if (line.compare(0, part.size(), part) == 0 && line.size() > part.size() && line[part.size()] == ' ')
+        {
+            std::istringstream in(line.substr(part.size()));
+            double             seconds = 0, percent = 0, master = 0, middlemen = -1;
+            in >> seconds >> percent >> master >> middlemen;
+            return in ? middlemen : -1;
+        }
+    }
+    return -1;
+}
+
+/*! \brief Expect that the middlemen trained on the GPU, not only the master
+ * A process whose GPU failed when it started computes everything on the
+ * processor, which the master reports, see gpu::gpuFailure. The relaxation
+ * of the shells on the GPU then has no time in the middlemen.
+ */
+void expectMiddlemenOnGpu(const trainfftest::TrainOutput &output)
+{
+    EXPECT_FALSE(logHas(output, "could not use their GPU")) << "Processes computed on the processor";
+    EXPECT_GT(middlemenSeconds(output, "GPU resident relaxation"), 0) << "The middlemen did not train on the GPU";
+}
+
 // Test: With the forces on the atoms as a target the GPU trains as well: it
 // computes the forces and their deviations, and -lockstep 0 chooses groups
 // of individuals for it, which train as the same -lockstep given explicitly.
@@ -1484,6 +1515,7 @@ TEST_F(TrainFFMpiTest, LockstepAutoForcesGpu)
             EXPECT_TRUE(logHas(*output, "GPU resident relaxation")) << "The GPU did not train";
             EXPECT_TRUE(logHas(*output, "GPU resident forces")) << "The GPU did not compute the forces";
             EXPECT_FALSE(logHas(*output, warning)) << "The processor computed the molecules";
+            expectMiddlemenOnGpu(*output);
         }
         EXPECT_TRUE(logHas(first, "-lockstep 0: with ")) << "-lockstep 0 planned no groups for the GPU";
         ASSERT_GT(first.finalChi2, 0);
@@ -1581,6 +1613,7 @@ TEST_F(TrainFFMpiTest, LockstepAutoMemoryGpu)
         {
             EXPECT_TRUE(logHas(*output, "-lockstep 0: with ")) << "-lockstep 0 planned no groups for the GPU";
             EXPECT_TRUE(logHas(*output, "GPU resident relaxation")) << "The GPU did not train";
+            expectMiddlemenOnGpu(*output);
             EXPECT_GT(output->finalChi2, 0);
         }
         // The same plan, measured or estimated

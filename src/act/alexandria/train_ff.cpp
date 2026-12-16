@@ -1639,6 +1639,38 @@ int train_ff(int argc, char *argv[])
     {
         return 0;
     }
+    // The working processes started their GPU by now. Those that could not
+    // compute everything on the processor, many times slower, which the
+    // log file then says, see gpu::gpuFailure
+    {
+        const auto       *cr     = opt.commRec();
+        int               failed = gpu::gpuFailure().empty() ? 0 : 1;
+        std::vector<int>  all(cr->isMaster() ? cr->size() : 1, 0);
+        MPI_Gather(&failed, 1, MPI_INT, all.data(), 1, MPI_INT, 0, cr->comm_world());
+        if (cr->isMaster())
+        {
+            std::string ranks;
+            int         nfailed = 0;
+            for (size_t r = 0; r < all.size(); r++)
+            {
+                if (all[r])
+                {
+                    ranks += gmx::formatString(" %zu", r);
+                    nfailed++;
+                }
+            }
+            if (nfailed > 0)
+            {
+                opt.msgHandler()->msg(ACTStatus::Warning,
+                                      gmx::formatString("%d of the %d processes could not use their GPU and compute everything on the\n"
+                                                        "processor instead, many times slower (ranks%s). Their reasons are in the\n"
+                                                        "standard error output.%s",
+                                                        nfailed, cr->size(), ranks.c_str(),
+                                                        failed ? gmx::formatString(" That of the master: %s.",
+                                                                                   gpu::gpuFailure().c_str()).c_str() : ""));
+            }
+        }
+    }
     if (0 == nread)
     {
         opt.msgHandler()->fatal("Training set is empty on one or more of the nodes, check your input and your command line flags. Rerun with -v 5 flag");

@@ -109,6 +109,11 @@ bool gpuHeld()
     return false;
 }
 
+std::string gpuFailure()
+{
+    return "";
+}
+
 std::string gpuOffReason()
 {
     return "";

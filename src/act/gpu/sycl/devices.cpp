@@ -306,6 +306,13 @@ int gpuIndex()
     return index;
 }
 
+//! Why the GPU found could not be used, empty if it was or none was found, see gpuQueue
+static std::string &queueFailure()
+{
+    static std::string failure;
+    return failure;
+}
+
 sycl::queue *gpuQueue()
 {
     // Never deleted, since the order of destruction at the end of the
@@ -335,15 +342,36 @@ sycl::queue *gpuQueue()
                     q->memcpy(&value, d, sizeof(int)).wait_and_throw();
                     sycl::free(d, *q);
                 }
-                if (value != 1993)
+                // For developers, the test fails in the process of this local rank
+                const char *fail = std::getenv("ACT_GPU_FAIL_START");
+                if (fail && std::atoi(fail) == localRank())
                 {
-                    q = nullptr;
+                    value = 0;
+                }
+                if (!d)
+                {
+                    queueFailure() = "it had no memory for a test";
+                    q              = nullptr;
+                }
+                else if (value != 1993)
+                {
+                    queueFailure() = "a test kernel did not run on it";
+                    q              = nullptr;
                 }
             }
         }
-        catch (const sycl::exception &)
+        catch (const sycl::exception &e)
         {
-            q = nullptr;
+            queueFailure() = std::string("a test on it failed: ") + e.what();
+            q              = nullptr;
+        }
+        if (!queueFailure().empty())
+        {
+            // Without this the process would compute everything on the
+            // processor without a word, many times slower
+            fprintf(stderr, "\nWARNING: this process (local rank %d) cannot use the GPU, since %s.\n"
+                    "It computes everything on the processor instead.\n\n",
+                    localRank(), queueFailure().c_str());
         }
         return q;
     }();
@@ -405,6 +433,11 @@ void holdGpu(bool hold)
 bool gpuHeld()
 {
     return held();
+}
+
+std::string gpuFailure()
+{
+    return queueFailure();
 }
 
 bool useGpu()
