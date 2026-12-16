@@ -1888,6 +1888,35 @@ TEST_F(TrainFFMpiTest, SqeOrderGpu)
     compareGpuTrainings(&fileManager(), "sqe-order", options, options, "ACT_NO_GPU_SQE_ORDER");
 }
 
+// Test: The forces on the shells on the GPU have work items for the slots
+// of the replicas of a molecule that are in use only. A training with
+// replicas in lockstep, of which only some are in use in each step, gives
+// the result with work items for all replicas (ACT_NO_GPU_SHELL_PACK), for
+// the molecules of polarizableOptions and the polarizable water model.
+TEST_F(TrainFFMpiTest, ShellPackGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto selFile = fileManager().getTemporaryFilePath("water-dimer.dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "water#water|Train\n";
+    }
+    trainfftest::barrier();
+    auto water = polarizableOptions(12, 6, "chi eta alpha sigma epsilon");
+    water.emplace_back("-noshell_keep", "");
+    water.emplace_back("-lockstep", "4");
+    auto options = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-noshell_keep", "");
+    options.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "shell-pack", options, options, "ACT_NO_GPU_SHELL_PACK");
+    compareGpuTrainings(&fileManager(), "shell-pack-water", water, water, "ACT_NO_GPU_SHELL_PACK",
+                        "water_hyperpol2.xml", selFile);
+}
+
 // Test: After each step of the Monte Carlo chains on the GPU the deviations
 // of the molecules are kept by a work item for each value. A training gives
 // the result of a work item for each molecule (ACT_NO_GPU_KEEP_SPLIT), for

@@ -1040,6 +1040,16 @@ public:
     DeviceShellGroup               *shellGroups_  = nullptr;
     uint32_t                       *shellMembers_ = nullptr;
     uint32_t                        nshellGroup_  = 0;
+    /*! \brief The groups of blocks with blocks in use, and the blocks of each in use, see relaxBlocks
+     * The work items of a shell row are then the slots of the blocks in use
+     * only, padded once for those, such that the replicas not in use leave
+     * no lanes without work. In the same places as shellMembers_ the blocks
+     * in use, and the number of those of each group. Without them, for
+     * developers, with ACT_NO_GPU_SHELL_PACK.
+     */
+    uint32_t                       *shellPackMembers_ = nullptr, *shellPackUsed_ = nullptr;
+    uint32_t                       *shellPackN_ = nullptr, *shellPackCount_ = nullptr, *shellPackHint_ = nullptr;
+    uint64_t                       *shellPackStart_ = nullptr;
     uint64_t                        nforcePart_ = 0, nmovingPart_ = 0, nresetWork_ = 0;
     /*! \brief Whether all interactions of the particles of the shell rows are in lists with shells
      * Then shellEntries_ give the whole force on them and their forces
@@ -2052,6 +2062,22 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
             sys->paramItems_ = items ? std::max<uint64_t>(std::strtoull(items, nullptr, 10), 1)
                                      : std::max<uint64_t>(units, 1)*2048;
         }
+        // Each group is counted with 32 bits, see compactRanges
+        bool small = true;
+        for (const auto &g : shellGroups)
+        {
+            small = small && static_cast<uint64_t>(sys->blocksHost_[shellMembers[g.firstMember]].nshellRow)*g.lanes <=
+                std::numeric_limits<uint32_t>::max();
+        }
+        if (std::getenv("ACT_NO_GPU_SHELL_PACK") == nullptr && sys->nshellGroup_ > 0 && small)
+        {
+            sys->shellPackMembers_ = sys->allocate<uint32_t>(shellMembers.size());
+            sys->shellPackN_       = sys->allocate<uint32_t>(sys->nshellGroup_);
+            sys->shellPackUsed_    = sys->allocate<uint32_t>(sys->nshellGroup_);
+            sys->shellPackCount_   = sys->allocate<uint32_t>(compactSpaceSize(sys->nshellGroup_));
+            sys->shellPackStart_   = sys->allocate<uint64_t>(sys->nshellGroup_ + 1);
+            sys->shellPackHint_    = sys->allocate<uint32_t>(sys->nshellRowWork_/wavefrontSize + 1);
+        }
     }
     // The slots are counted with 32 bits, see compactRanges
     sys->stalledSlots_ = sys->compact_ && std::getenv("ACT_NO_GPU_STALLED") == nullptr &&
@@ -2065,8 +2091,8 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     }
     if (std::getenv("ACT_GPU_SYSTEM_INFO"))
     {
-        sys->compactStats_ = sys->allocate<uint64_t>(8);
-        queue->memset(sys->compactStats_, 0, 8*sizeof(uint64_t));
+        sys->compactStats_ = sys->allocate<uint64_t>(10);
+        queue->memset(sys->compactStats_, 0, 10*sizeof(uint64_t));
     }
     // The parameters of Coulomb of all blocks are made in the first update
     sys->chargesChanged_ = sys->allocate<char>(std::max<size_t>(nblock, 1));
@@ -2125,15 +2151,17 @@ void destroySystem(System *system)
     if (system && system->compactStats_)
     {
         // For developers, see compactRanges
-        uint64_t s[8];
+        uint64_t s[10];
         system->queue_->memcpy(s, system->compactStats_, sizeof(s)).wait();
         fprintf(stderr, "GPU system: energy kernel %lu calls, %.0f of %lu work items in use per call; "
                 "force kernel %lu calls, %.0f of %lu; row kernel %lu calls, %.0f of %lu rows; "
-                "Coulomb parameter kernel %lu calls, %.0f of %lu own parameters\n",
+                "Coulomb parameter kernel %lu calls, %.0f of %lu own parameters; "
+                "shell kernel %lu relaxations, %.0f of %lu work items\n",
                 s[0], s[0] ? 1.0*s[1]/s[0] : 0.0, system->nwork_,
                 s[2], s[2] ? 1.0*s[3]/s[2] : 0.0, system->natomWork_,
                 s[4], s[4] ? 1.0*s[5]/s[4] : 0.0, system->nrowRecipe_,
-                s[6], s[6] ? 1.0*s[7]/s[6] : 0.0, system->nparam_);
+                s[6], s[6] ? 1.0*s[7]/s[6] : 0.0, system->nparam_,
+                s[8], s[8] ? 1.0*s[9]/s[8] : 0.0, system->nshellRowWork_);
     }
     delete system;
 }
@@ -4803,6 +4831,35 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             }
         });
     };
+    // The groups of blocks with blocks in use, and those blocks, in the
+    // same order, see System::shellPackMembers_: each work item computes
+    // what it computed without, in other lanes
+    auto     dPM  = sys->shellPackMembers_;
+    auto     dPN  = sys->shellPackN_;
+    auto     dPU  = sys->shellPackUsed_;
+    auto     dPS  = sys->shellPackStart_;
+    auto     dPH  = sys->shellPackHint_;
+    const uint32_t sgw = sys->shellGroup_;
+    if (dPM)
+    {
+        compactRanges(queue, nsg, [=](uint32_t gi) -> uint64_t
+        {
+            const DeviceShellGroup &g = dSG[gi];
+            uint32_t                n = 0;
+            for (uint32_t k = 0; k < g.nmember; k++)
+            {
+                uint32_t bi = dSM[g.firstMember + k];
+                if (dU[bi])
+                {
+                    dPM[g.firstMember + n] = bi;
+                    n++;
+                }
+            }
+            dPN[gi] = n;
+            uint64_t lanes = (static_cast<uint64_t>(n)*g.nslot + sgw - 1)/sgw*sgw;
+            return lanes*dB[dSM[g.firstMember]].nshellRow;
+        }, sys->shellPackCount_, dPU, dPS, dPH, sys->compactStats_ ? sys->compactStats_ + 8 : nullptr);
+    }
     // After a poll, the slots left, of which the interactions of each shell
     // are computed side by side, see SplitUnit, while there are few
     uint32_t nsplitShell    = 0;
@@ -4823,18 +4880,37 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             // in a single row, as the rows are padded to those: they have
             // the same shell and the same interactions, each in its own
             // block and slot.
+            // With the blocks in use only, see System::shellPackMembers_,
+            // the work items after those of the groups in use do nothing.
             queue->parallel_for(sycl::range<1>(sys->nshellRowWork_), [=](sycl::id<1> id)
             {
-                uint64_t                w     = id[0];
-                const DeviceShellGroup &g     = dSG[findRangeFrom(dSG, nsg, w, &DeviceShellGroup::workOffset, dHSR)];
-                uint64_t                local = w - g.workOffset;
-                uint64_t                row   = local / g.lanes;
-                uint32_t                lane  = static_cast<uint32_t>(local % g.lanes);
-                if (lane >= g.nmember*g.nslot)
+                uint64_t local = id[0];
+                uint32_t gi, nmember;
+                if (dPM)
+                {
+                    if (local >= dPS[nsg])
+                    {
+                        return;
+                    }
+                    gi      = dPU[compactRange(dPS, dPH, &local)];
+                    nmember = dPN[gi];
+                }
+                else
+                {
+                    gi       = findRangeFrom(dSG, nsg, local, &DeviceShellGroup::workOffset, dHSR);
+                    local   -= dSG[gi].workOffset;
+                    nmember  = dSG[gi].nmember;
+                }
+                const DeviceShellGroup &g     = dSG[gi];
+                const uint32_t          lanes = dPM ? (nmember*g.nslot + sgw - 1)/sgw*sgw : g.lanes;
+                uint64_t                row   = local / lanes;
+                uint32_t                lane  = static_cast<uint32_t>(local % lanes);
+                if (lane >= nmember*g.nslot)
                 {
                     return;
                 }
-                const DeviceSystemBlock &b = dB[dSM[g.firstMember + lane/g.nslot]];
+                uint32_t                 member = g.firstMember + lane/g.nslot;
+                const DeviceSystemBlock &b      = dB[dPM ? dPM[member] : dSM[member]];
                 uint64_t                 c = lane % g.nslot;
                 if (dDone[b.slotOffset + c])
                 {

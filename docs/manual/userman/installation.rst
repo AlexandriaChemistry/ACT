@@ -646,6 +646,10 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | in each update, instead of only the rows of the parameters     |
    |                         | that changed and those of the shells.                          |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_SHELL_PACK   | The forces on the shells on the GPU have work items for the    |
+   |                         | conformations of all replicas of a molecule, instead of those  |
+   |                         | of the replicas in use only.                                   |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_SHELL_START  | In a step of a Monte Carlo chain on the GPU, the forces on     |
    |                         | all particles are computed before the relaxation of the        |
    |                         | shells, instead of those on the shells, and those on the       |
