@@ -193,6 +193,55 @@ const std::vector<BoundsDevComputer::ChargeBound> &BoundsDevComputer::cachedBoun
 * BEGIN: EspDevComputer                    *
 * * * * * * * * * * * * * * * * * * * * * */
 
+TargetIncrease EspDevComputer::moleculeIncrease(MsgHandler          *msghandler,
+                                                const ForceComputer *forceComputer,
+                                                ACTMol              *actmol,
+                                                const ForceField    *forcefield) const
+{
+    TargetIncrease inc = { eRMS::ESP, 0.0, 0.0 };
+    auto topology = actmol->topology();
+    std::vector<gmx::RVec> forces(topology->atoms().size());
+    std::map<InteractionType, double> energies;
+    bool doForce = forcefield->polarizable() || topology->hasVsites();
+    // Loop over zero or more ESP data sets.
+    for (auto &qc : *actmol->qProps())
+    {
+        QgenResp *qgr = qc.qgenResp();
+        if (qgr->nEsp() == 0)
+        {
+            continue;
+        }
+        qgr->updateAtomCharges(msghandler, actmol->atomsConst());
+        // Need to call the force routine to update shells and/or vsites
+        if (doForce)
+        {
+            auto coords = qgr->coords();
+            forceComputer->compute(msghandler, forcefield, topology, &coords,
+                                   &forces, &energies);
+            qgr->updateAtomCoords(coords);
+        }
+        // Refresh both ordinary and second-charge widths, independently of the fit selection.
+        qgr->updateZeta(actmol->atomsConst(), forcefield);
+        // In training only the charges change in most steps, see EspKernelTable
+        qgr->calcPot(msghandler, forcefield->epsilonr(), true);
+        double rrms     = 0;
+        double cosangle = 0;
+        double mae, mse;
+        double rms   = qgr->getStatistics(msghandler, &rrms, &cosangle, &mae, &mse);
+        double myRms = convertToGromacs(rms, "Hartree/e");
+        auto   nEsp  = static_cast<double>(qgr->nEsp());
+        inc.weight += nEsp;
+        inc.loss   += gmx::square(myRms)*nEsp;
+        if (msghandler->debug())
+        {
+            msghandler->writeDebug(gmx::formatString("%s ESPrms = %g cosangle = %g\n",
+                                                     actmol->getMolname().c_str(),
+                                                     myRms, cosangle));
+        }
+    }
+    return inc;
+}
+
 void EspDevComputer::calcDeviation(MsgHandler                    *msghandler,
                                    const ForceComputer           *forceComputer,
                                    const std::vector<ACTMol *>   &actmols,
@@ -200,49 +249,11 @@ void EspDevComputer::calcDeviation(MsgHandler                    *msghandler,
                                    const ForceField              *forcefield,
                                    gmx_unused LossFunction        lossFunction)
 {
-    for(auto actmol : actmols)
+    const auto ft = targets->find(eRMS::ESP);
+    for (auto actmol : actmols)
     {
-        double rrms     = 0;
-        double cosangle = 0;
-        auto qProps   = actmol->qProps();
-        auto topology = actmol->topology();
-        std::vector<gmx::RVec> forces(topology->atoms().size());
-        std::map<InteractionType, double> energies;
-        bool doForce = forcefield->polarizable() || topology->hasVsites();
-        // Loop over zero or more ESP data sets.
-        for(auto qc = qProps->begin(); qc < qProps->end(); qc++)
-        {
-            QgenResp *qgr = qc->qgenResp();
-            if (qgr->nEsp() == 0)
-            {
-                continue;
-            }
-            auto coords = qgr->coords();
-            qgr->updateAtomCharges(msghandler, actmol->atomsConst());
-            // Need to call the force routine to update shells and/or vsites
-            if (doForce)
-            {
-                forceComputer->compute(msghandler, forcefield, topology, &coords,
-                                       &forces, &energies);
-                qgr->updateAtomCoords(coords);
-            }
-            double epsilonr;
-            epsilonr = forcefield->epsilonr();
-            // Refresh both ordinary and second-charge widths, independently of the fit selection.
-            qgr->updateZeta(actmol->atomsConst(), forcefield);
-            qgr->calcPot(msghandler, epsilonr);
-            double mae, mse;
-            double rms   = qgr->getStatistics(msghandler, &rrms, &cosangle, &mae, &mse);
-            double myRms = convertToGromacs(rms, "Hartree/e");
-            size_t nEsp  = qgr->nEsp();
-            (*targets).find(eRMS::ESP)->second.increase(nEsp, gmx::square(myRms)*nEsp);
-            if (msghandler->debug())
-            {
-                msghandler->writeDebug(gmx::formatString("%s ESPrms = %g cosangle = %g\n",
-                                                         actmol->getMolname().c_str(),
-                                                         myRms, cosangle));
-            }
-        }
+        const auto inc = moleculeIncrease(msghandler, forceComputer, actmol, forcefield);
+        ft->second.increase(inc.weight, inc.loss);
     }
 }
 

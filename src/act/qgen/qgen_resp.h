@@ -35,6 +35,7 @@
 #ifndef ACT_QGEN_RESP_H
 #define ACT_QGEN_RESP_H
 
+#include <cstddef>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -104,6 +105,64 @@ private:
     double    vCalc_ = 0;
     //! The electron density in the point
     double    rho_   = 0;
+};
+
+/*! \brief The potential of unit charges of the atoms at the ESP points
+ *
+ * With it QgenResp::calcPot only multiplies with the charges as long as
+ * the coordinates, widths and rows of the charges stay the same, as in a
+ * training in which only the charges change. All tables of a process
+ * together stay below ACT_ESP_KERNEL_MB megabytes (default 256, 0 turns
+ * the tables off). A copy starts empty.
+ */
+class EspKernelTable
+{
+    public:
+        EspKernelTable() = default;
+        //! A copy starts empty, it computes its own table when needed
+        EspKernelTable(const EspKernelTable &) {}
+        //! The table is not copied
+        EspKernelTable &operator=(const EspKernelTable &other)
+        {
+            if (this != &other)
+            {
+                clear();
+            }
+            return *this;
+        }
+        ~EspKernelTable() { clear(); }
+
+        //! Release the table and its memory
+        void clear();
+
+        /*! \brief Make room for a table
+         * \param[in] npoint  Number of ESP points
+         * \param[in] ncolumn Number of columns, of the charges
+         * \return Whether there is room within the limit of the process
+         */
+        bool reserve(size_t npoint, size_t ncolumn);
+
+        //! The potential of unit charge of column c at point i is values[i*ncolumn + c]
+        std::vector<double>    values;
+        //! Number of columns
+        size_t                 ncolumn = 0;
+        //! For each atom the column of its second charge, or -1 if it had none
+        std::vector<int>       columnVS;
+        //! The coordinates of the atoms the table was computed for
+        std::vector<gmx::RVec> x;
+        //! The widths of the atoms the table was computed for
+        std::vector<double>    zeta;
+        //! The widths of the second charges the table was computed for
+        std::vector<double>    zetaVS;
+        //! The rows of the atoms the table was computed for
+        std::vector<int>       row;
+        //! The rows of the second charges the table was computed for
+        std::vector<int>       rowVS;
+        //! The charge distribution type the table was computed for
+        ChargeDistributionType type = ChargeDistributionType::Point;
+    private:
+        //! Bytes of this table counted in the limit of the process
+        size_t                 bytes_ = 0;
 };
 
 /*! \brief Class to fit and evaluate charges against an electrostatic potential
@@ -237,9 +296,12 @@ class QgenResp
         /*! \brief Compute the electrostatic potential based on charges.
          * \param[in] msg_handler For warnings etc.
          * \param[in] epsilonr    Relative dielectric constant
+         * \param[in] keepKernel  Whether to keep the potential of unit
+         *                        charges for the next call, see EspKernelTable
          */
         void calcPot(MsgHandler *msg_handler,
-                     double      epsilonr);
+                     double      epsilonr,
+                     bool        keepKernel = false);
 
         /*! \brief Read the grid and the potential from a cube file
          * \param[in] fn       The file name, with as many atoms as this
@@ -414,6 +476,19 @@ class QgenResp
         std::vector<EspPoint>    ep_;
         //! For each atom the index of the atom whose charge it must equal
         std::vector<size_t>      symmetricAtoms_;
+        //! The potential of unit charges, see calcPot
+        EspKernelTable           kernel_;
+
+        /*! \brief Whether kernel_ holds the potentials of the charges as they are now
+         * \return true if it does
+         */
+        bool kernelValid() const;
+
+        /*! \brief Compute kernel_, if there is room
+         * \param[in] msg_handler For warnings etc.
+         * \return Whether kernel_ was computed
+         */
+        bool makeKernel(MsgHandler *msg_handler);
 };
 
 } // namespace

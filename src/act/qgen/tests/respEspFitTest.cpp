@@ -44,6 +44,7 @@
 #include "act/basics/interactiontype.h"
 #include "act/basics/msg_handler.h"
 #include "act/forcefield/forcefield.h"
+#include "act/forcefield/particletype.h"
 #include "act/forces/forcecomputer.h"
 #include "act/molprop/molprop.h"
 #include "act/molprop/molprop_xml.h"
@@ -346,6 +347,63 @@ protected:
             EXPECT_GT(rms, 1e-3);
         }
     }
+
+    /*! \brief Test that the potentials with the table of unit charge
+     * potentials are those without it, also after the charges, the
+     * coordinates or the widths changed, see EspKernelTable
+     * \param[in] ffName  Force field file in this directory, without .xml
+     * \param[in] molname Name of the molecule in the molprop file
+     */
+    void testKernelTable(const std::string &ffName,
+                         const std::string &molname)
+    {
+        EspFit fit;
+        if (!fitCharges(ffName, molname, &fit))
+        {
+            return;
+        }
+        MsgHandler msghandler;
+        QgenResp  *qr   = fit.qresp;
+        // A copy that keeps its table between calls, it starts without
+        QgenResp   kept = *qr;
+        const auto same = [&](const char *what)
+        {
+            SCOPED_TRACE(what);
+            QgenResp direct = *qr;
+            direct.calcPot(&msghandler, fit.epsilonr);
+            for (int call = 0; call < 2; call++)
+            {
+                kept.calcPot(&msghandler, fit.epsilonr, true);
+                for (size_t i = 0; i < qr->nEsp(); i++)
+                {
+                    ASSERT_EQ(direct.espPoint(i).vCalc(), kept.espPoint(i).vCalc())
+                        << "point " << i << " call " << call;
+                }
+            }
+        };
+        same("fitted charges");
+        auto atoms = fit.actmol.atomsConst();
+        for (size_t a = 0; a < atoms.size(); a++)
+        {
+            atoms[a].setCharge(atoms[a].charge() + 0.01*static_cast<double>(a % 3) - 0.01);
+        }
+        qr->updateAtomCharges(&msghandler, atoms);
+        kept.updateAtomCharges(&msghandler, atoms);
+        same("other charges");
+        auto x = qr->coords();
+        x[0][XX] += 0.01;
+        qr->updateAtomCoords(x);
+        kept.updateAtomCoords(x);
+        same("other coordinates");
+        auto        *zeta = fit.pd->findParticleType(atoms[0].ffType())->parameter(zetaName);
+        const double old  = zeta->value();
+        zeta->forceSetValue(1.1*old + 1);
+        qr->updateZeta(atoms, fit.pd);
+        kept.updateZeta(atoms, fit.pd);
+        zeta->forceSetValue(old);
+        same("other widths");
+        EXPECT_TRUE(msghandler.ok());
+    }
 };
 
 TEST_F (RespEspFitTest, PointButanol)
@@ -408,6 +466,16 @@ TEST_F (RespEspFitTest, RefitPolarizableGaussianAcetoneEpsilon4)
 TEST_F (RespEspFitTest, RefitChargedPointWater)
 {
     testRefit("ESP-p", "water", 1);
+}
+
+TEST_F (RespEspFitTest, KernelTablePointButanol)
+{
+    testKernelTable("ESP-p", "1-butanol");
+}
+
+TEST_F (RespEspFitTest, KernelTablePolarizableGaussianAcetone)
+{
+    testKernelTable("ESP-pg", "acetone");
 }
 
 } // namespace
