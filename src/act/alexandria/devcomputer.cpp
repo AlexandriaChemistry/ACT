@@ -222,7 +222,8 @@ TargetIncrease EspDevComputer::moleculeIncrease(MsgHandler          *msghandler,
         }
         // Refresh both ordinary and second-charge widths, independently of the fit selection.
         qgr->updateZeta(actmol->atomsConst(), forcefield);
-        qgr->calcPot(msghandler, forcefield->epsilonr());
+        // In training only the charges change in most steps, see EspKernelTable
+        qgr->calcPot(msghandler, forcefield->epsilonr(), true);
         double rrms     = 0;
         double cosangle = 0;
         double mae, mse;
