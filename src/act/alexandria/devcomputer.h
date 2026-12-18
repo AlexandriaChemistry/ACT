@@ -249,6 +249,17 @@ public:
                        LossFunction                   lossFunction) override;
 };
 
+//! An increase of a fitting target by one molecule, see FittingTarget::increase
+struct TargetIncrease
+{
+    //! The target
+    eRMS   rms;
+    //! The weight
+    double weight;
+    //! The loss
+    double loss;
+};
+
 /*!
  * DevComputer that computes the deviation of the electrostatic potential -> eRMS::ESP
  */
@@ -278,6 +289,18 @@ public:
                        const ForceField              *forcefield,
                        LossFunction                   lossFunction) override;
 
+    /*! \brief Compute the electrostatic potential of one molecule
+     * \param[in] msghandler    For status and debug output
+     * \param[in] forceComputer The utility to compute forces and energies, used to relax shells and vsites
+     * \param[in] actmol        The molecule
+     * \param[in] forcefield    The force field containing the newest parameters
+     * \return The number of ESP points and the sum of the squared deviations,
+     *         which calcDeviation adds to the eRMS::ESP target
+     */
+    TargetIncrease moleculeIncrease(MsgHandler          *msghandler,
+                                    const ForceComputer *forceComputer,
+                                    ACTMol              *actmol,
+                                    const ForceField    *forcefield) const;
 };
 
 /*!
@@ -317,17 +340,6 @@ public:
  * DevComputer that computes the deviation of the molecular multipole -> 
  * eRMS::DIPOLE, eRMS::QUAD etc.
  */
-//! An increase of a fitting target by one molecule, see FittingTarget::increase
-struct TargetIncrease
-{
-    //! The target
-    eRMS   rms;
-    //! The weight
-    double weight;
-    //! The loss
-    double loss;
-};
-
 class MultiPoleDevComputer : public DevComputer
 {
 private:

@@ -897,6 +897,7 @@ bool ACMFitnessComputer::hostSkipCandidate(CalcDev task, bool gpuCharges) const
                        {
                            return (dynamic_cast<ForceEnergyDevComputer *>(d) != nullptr ||
                                    dynamic_cast<MultiPoleDevComputer *>(d) != nullptr ||
+                                   dynamic_cast<EspDevComputer *>(d) != nullptr ||
                                    dynamic_cast<BoundsDevComputer *>(d) != nullptr);
                        });
 }
@@ -1091,6 +1092,21 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
     };
     // The moments of the molecules computed are those of their charges, see computeMultipoles
     const bool momentsComputed = !dt->gpuCharges;
+    // For the DevComputers with one increase per molecule
+    const auto perMolecule = [&](size_t d, const auto &increase)
+    {
+        for (size_t m = 0; m < nmol; m++)
+        {
+            if (!dt->active[m])
+            {
+                ForceEnergyDevComputer::addIncreases(cached(m).increases[d], targets);
+                continue;
+            }
+            fresh[m][d].push_back(increase(selected[m]));
+            ForceEnergyDevComputer::addIncreases(fresh[m][d], targets);
+            compare(m, d);
+        }
+    };
     for (size_t d = 0; d < ndev; d++)
     {
         const ScopedTimer timer(devTimers_[d]);
@@ -1112,19 +1128,19 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
         else if (auto mdc = dynamic_cast<MultiPoleDevComputer *>(mydev))
         {
             mdc->setMomentsComputed(momentsComputed);
-            for (size_t m = 0; m < nmol; m++)
-            {
-                if (!dt->active[m])
-                {
-                    ForceEnergyDevComputer::addIncreases(cached(m).increases[d], targets);
-                    continue;
-                }
-                fresh[m][d].push_back(mdc->moleculeIncrease(msghandler, forceComp_, selected[m],
-                                                            sii_->forcefield(), lossFunction_));
-                ForceEnergyDevComputer::addIncreases(fresh[m][d], targets);
-                compare(m, d);
-            }
+            perMolecule(d, [&](ACTMol *mol)
+                        {
+                            return mdc->moleculeIncrease(msghandler, forceComp_, mol,
+                                                         sii_->forcefield(), lossFunction_);
+                        });
             mdc->setMomentsComputed(false);
+        }
+        else if (auto edc = dynamic_cast<EspDevComputer *>(mydev))
+        {
+            perMolecule(d, [&](ACTMol *mol)
+                        {
+                            return edc->moleculeIncrease(msghandler, forceComp_, mol, sii_->forcefield());
+                        });
         }
         else if (auto bdc = dynamic_cast<BoundsDevComputer *>(mydev))
         {
