@@ -243,6 +243,12 @@ class QtypeProps
      */
     const std::vector<double> getMultipole(MsgHandler *msghandler, MolPropObservable mpo) const;
 
+    /*! \brief The values of a multipole, without a copy
+     * \param[in] mpo The multipole, which must be there, see hasMultipole
+     * \return The values
+     */
+    const std::vector<double> &multipole(MolPropObservable mpo) const { return multipoles_.at(mpo); }
+
     /*! \brief Set multipole values
      * \param[in] msghandler For error messages
      * \param[in] mpo  The type of multipole

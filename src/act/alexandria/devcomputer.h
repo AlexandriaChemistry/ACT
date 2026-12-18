@@ -317,11 +317,24 @@ public:
  * DevComputer that computes the deviation of the molecular multipole -> 
  * eRMS::DIPOLE, eRMS::QUAD etc.
  */
+//! An increase of a fitting target by one molecule, see FittingTarget::increase
+struct TargetIncrease
+{
+    //! The target
+    eRMS   rms;
+    //! The weight
+    double weight;
+    //! The loss
+    double loss;
+};
+
 class MultiPoleDevComputer : public DevComputer
 {
 private:
     //! The MolPropObservable, e.g. quadrupole
     MolPropObservable mpo_;
+    //! Whether the moments of the charge properties are those of the current charges, see setMomentsComputed
+    bool              momentsComputed_ = false;
 public:
 
     /*! \brief Create a new MultiPoleDevComputer
@@ -350,8 +363,36 @@ public:
                        LossFunction                   lossFunction) override;
 
 
+    /*! \brief The increase of the target by one molecule
+     * As calcDeviation does for each molecule, such that adding it with
+     * FittingTarget::increase gives the same target.
+     * \param[in]  msghandler    For status and output
+     * \param[in]  forceComputer The utility to compute forces and energies, used to place shells and vsites
+     * \param[in]  actmol        The molecule
+     * \param[in]  forcefield    The force field containing the newest parameters
+     * \param[in]  lossFunction  Functional form of the loss function
+     * \return The increase
+     */
+    TargetIncrease moleculeIncrease(MsgHandler          *msghandler,
+                                    const ForceComputer *forceComputer,
+                                    ACTMol              *actmol,
+                                    const ForceField    *forcefield,
+                                    LossFunction         lossFunction) const;
+
+    /*! \brief Whether the caller computed the moments of the charge properties
+     * With the charges of the atoms, as ACMFitnessComputer::computeMultipoles
+     * does, such that they are used as they are for molecules without shells
+     * and virtual sites. Otherwise each DevComputer computes them, on a copy
+     * of the charge properties.
+     * \param[in] computed Whether they are computed
+     */
+    void setMomentsComputed(bool computed) { momentsComputed_ = computed; }
+
     //! \return The multipole
     MolPropObservable observable() const { return mpo_; }
+
+    //! \return The fitting target of the multipole
+    eRMS target() const;
 };
 
 /*!
@@ -479,15 +520,7 @@ public:
     void setComputeEnergies(bool compute) { computeEnergies_ = compute; }
 
     //! An increase of a fitting target, see FittingTarget::increase
-    struct TargetIncrease
-    {
-        //! The target
-        eRMS   rms;
-        //! The weight
-        double weight;
-        //! The loss
-        double loss;
-    };
+    using TargetIncrease = alexandria::TargetIncrease;
 
     /*! \brief The increases of the targets by one molecule, from its energies and forces
      * As calcDeviation does for each molecule, in the same order, such that
