@@ -1690,8 +1690,9 @@ void hostSkipMatches(gmx::test::TestFileManager *fileManager, const UpdateCase &
 
 // Test: The processor skips the molecules whose parameters did not change,
 // with the same results as when it computes all, for monomers with their
-// energies and forces as targets and for dimers with virtual sites and
-// several van der Waals potentials with their interaction energies
+// energies and forces, or their dipoles and quadrupoles, as targets and for
+// dimers with virtual sites and several van der Waals potentials with their
+// interaction energies
 TEST_F(ParameterUpdateTest, HostSkipMatchesAll)
 {
     auto cases = updateCases();
@@ -1699,6 +1700,18 @@ TEST_F(ParameterUpdateTest, HostSkipMatchesAll)
         SCOPED_TRACE("alcohols with forces");
         auto uc    = cases["alcohols"];
         uc.targets = { eRMS::EPOT, eRMS::Force2 };
+        hostSkipMatches(&fileManager_, uc);
+    }
+    {
+        SCOPED_TRACE("alcohols with multipoles");
+        auto uc    = cases["alcohols"];
+        uc.targets = { eRMS::MU, eRMS::QUAD };
+        hostSkipMatches(&fileManager_, uc);
+    }
+    {
+        SCOPED_TRACE("alcohols with energies and multipoles");
+        auto uc    = cases["alcohols"];
+        uc.targets = { eRMS::EPOT, eRMS::MU, eRMS::QUAD };
         hostSkipMatches(&fileManager_, uc);
     }
     for (const std::string label : { "hf-lj14-7-vsites", "hf-TT2b", "hf-rules3-LJ12_6" })

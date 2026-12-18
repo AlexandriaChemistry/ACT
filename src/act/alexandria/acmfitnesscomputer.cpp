@@ -896,6 +896,7 @@ bool ACMFitnessComputer::hostSkipCandidate(CalcDev task, bool gpuCharges) const
                        [](DevComputer *d)
                        {
                            return (dynamic_cast<ForceEnergyDevComputer *>(d) != nullptr ||
+                                   dynamic_cast<MultiPoleDevComputer *>(d) != nullptr ||
                                    dynamic_cast<BoundsDevComputer *>(d) != nullptr);
                        });
 }
@@ -1057,13 +1058,40 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
     auto             *targets = dt->targets;
     const auto       &selected = dt->selected;
     const size_t      nmol    = selected.size();
-    std::vector<std::vector<ForceEnergyDevComputer::TargetIncrease>> fresh(nmol);
+    const size_t      ndev    = devComputers_.size();
+    // For each molecule computed the increases of each DevComputer
+    std::vector<std::vector<std::vector<TargetIncrease>>> fresh(nmol, std::vector<std::vector<TargetIncrease>>(ndev));
     std::vector<double> bounds(nmol, 0.0);
     const auto cached = [&](size_t m) -> const HostCacheEntry &
     {
         return cache[m][dt->hit[m]];
     };
-    for (size_t d = 0; d < devComputers_.size(); d++)
+    // Compare with the increases kept for the same parameters
+    const auto compare = [&](size_t m, size_t d)
+    {
+        if (!check || dt->hit[m] < 0)
+        {
+            return;
+        }
+        const auto &kept = cached(m).increases;
+        const auto &now  = fresh[m][d];
+        bool        same = d < kept.size() && kept[d].size() == now.size();
+        for (size_t i = 0; same && i < now.size(); i++)
+        {
+            same = (kept[d][i].rms == now[i].rms && kept[d][i].weight == now[i].weight &&
+                    kept[d][i].loss == now[i].loss);
+        }
+        hostChecks_ += 1;
+        if (!same)
+        {
+            hostDiffer_ += 1;
+            fprintf(stderr, "Host skip check: %s differs from the deviations kept for the same parameters\n",
+                    selected[m]->getMolname().c_str());
+        }
+    };
+    // The moments of the molecules computed are those of their charges, see computeMultipoles
+    const bool momentsComputed = !dt->gpuCharges;
+    for (size_t d = 0; d < ndev; d++)
     {
         const ScopedTimer timer(devTimers_[d]);
         auto *mydev = devComputers_[d];
@@ -1073,31 +1101,30 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
             {
                 if (!dt->active[m])
                 {
-                    ForceEnergyDevComputer::addIncreases(cached(m).increases, targets);
-                    nHostSkipped_ += 1;
+                    ForceEnergyDevComputer::addIncreases(cached(m).increases[d], targets);
                     continue;
                 }
-                fe->moleculeIncreases(msghandler, selected[m], *targets, lossFunction_, &fresh[m]);
-                ForceEnergyDevComputer::addIncreases(fresh[m], targets);
-                nHostComputed_ += 1;
-                if (check && dt->hit[m] >= 0)
-                {
-                    const auto &old  = cached(m).increases;
-                    bool        same = old.size() == fresh[m].size();
-                    for (size_t i = 0; same && i < old.size(); i++)
-                    {
-                        same = (old[i].rms == fresh[m][i].rms && old[i].weight == fresh[m][i].weight &&
-                                old[i].loss == fresh[m][i].loss);
-                    }
-                    hostChecks_ += 1;
-                    if (!same)
-                    {
-                        hostDiffer_ += 1;
-                        fprintf(stderr, "Host skip check: %s differs from the deviations kept for the same parameters\n",
-                                selected[m]->getMolname().c_str());
-                    }
-                }
+                fe->moleculeIncreases(msghandler, selected[m], *targets, lossFunction_, &fresh[m][d]);
+                ForceEnergyDevComputer::addIncreases(fresh[m][d], targets);
+                compare(m, d);
             }
+        }
+        else if (auto mdc = dynamic_cast<MultiPoleDevComputer *>(mydev))
+        {
+            mdc->setMomentsComputed(momentsComputed);
+            for (size_t m = 0; m < nmol; m++)
+            {
+                if (!dt->active[m])
+                {
+                    ForceEnergyDevComputer::addIncreases(cached(m).increases[d], targets);
+                    continue;
+                }
+                fresh[m][d].push_back(mdc->moleculeIncrease(msghandler, forceComp_, selected[m],
+                                                            sii_->forcefield(), lossFunction_));
+                ForceEnergyDevComputer::addIncreases(fresh[m][d], targets);
+                compare(m, d);
+            }
+            mdc->setMomentsComputed(false);
         }
         else if (auto bdc = dynamic_cast<BoundsDevComputer *>(mydev))
         {
@@ -1119,6 +1146,17 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
                 }
                 target->second.increase(1, bounds[m]);
             }
+        }
+    }
+    for (size_t m = 0; m < nmol; m++)
+    {
+        if (dt->active[m])
+        {
+            nHostComputed_ += 1;
+        }
+        else
+        {
+            nHostSkipped_ += 1;
         }
     }
     // Keep the new ones, and the last other one of each molecule
@@ -1335,7 +1373,11 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
                 continue;
             }
 
-            computeMultipoles(targets, &(*actmol));
+            // Those of the molecules skipped are kept, see finishHostDeviation
+            if (active)
+            {
+                computeMultipoles(targets, &(*actmol));
+            }
 
             if (devComputers_.empty())
             {
@@ -1364,6 +1406,7 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
         for (auto molptr : skipped)
         {
             updateMolecule(msghandler, molptr, molptr - &(*mymols->begin()), itUpdate, gpuCharges, needQProps, allTypes);
+            computeMultipoles(targets, molptr);
         }
         skipped.clear();
         std::fill(dt->active.begin(), dt->active.end(), 1);
@@ -2287,8 +2330,18 @@ double ACMFitnessComputer::finishDeviation(MsgHandler *msghandler, DeviationTask
             haveCompact = fe->calcDeviationCompact(forceComp_, selected, &compact, lossFunction_);
             haveGpu     = fe->calcDeviationGpu(forceComp_, &onGpu);
         }
+        // On the processor the moments are those of the charges of the
+        // molecules, see computeMultipoles
+        if (mdc)
+        {
+            mdc->setMomentsComputed(!dt->gpuCharges);
+        }
         mydev->calcDeviation(msghandler, forceComp_, selected, targets,
                              sii_->forcefield(), lossFunction_);
+        if (mdc)
+        {
+            mdc->setMomentsComputed(false);
+        }
         // Whether the energy targets are the same as those of calcDeviation
         const auto compare = [targets](const std::map<eRMS, FittingTarget> &other, const char *what, int *differ)
         {

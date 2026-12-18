@@ -152,7 +152,8 @@ private:
     {
         bool                                                valid = false;
         std::vector<double>                                 key;
-        std::vector<ForceEnergyDevComputer::TargetIncrease> increases;
+        //! For each DevComputer, see devComputers_
+        std::vector<std::vector<TargetIncrease>>            increases;
         //! The penalty of the charges, see BoundsDevComputer::moleculeBound
         double                                              bound = 0;
     };

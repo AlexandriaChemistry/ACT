@@ -307,6 +307,79 @@ void PolarDevComputer::calcDeviation(MsgHandler                    *msghandler,
 * BEGIN: MultiPoleDevComputer              *
 * * * * * * * * * * * * * * * * * * * * * */
 
+eRMS MultiPoleDevComputer::target() const
+{
+    switch (mpo_)
+    {
+    case MolPropObservable::DIPOLE:
+        return eRMS::MU;
+    case MolPropObservable::QUADRUPOLE:
+        return eRMS::QUAD;
+    case MolPropObservable::OCTUPOLE:
+        return eRMS::OCT;
+    case MolPropObservable::HEXADECAPOLE:
+        return eRMS::HEXADEC;
+    default:
+        GMX_THROW(gmx::InvalidInputError(gmx::formatString("Not support MolPropObservable %s", mpo_name(mpo_))));
+    }
+}
+
+TargetIncrease MultiPoleDevComputer::moleculeIncrease(MsgHandler          *msghandler,
+                                                      const ForceComputer *forceComputer,
+                                                      ACTMol              *actmol,
+                                                      const ForceField    *forcefield,
+                                                      LossFunction         lossFunction) const
+{
+    int    ndiff    = 0;
+    double delta    = 0;
+    auto   topology = actmol->topology();
+    bool   doForce  = forcefield->polarizable() || topology->hasVsites();
+    for (auto &qp : *actmol->qProps())
+    {
+        // Only the structures with a reference, without copies of the others
+        const auto &qqm = qp.qPqmConst();
+        if (!qqm.hasMultipole(mpo_) || !qp.qPactConst().hasMultipole(mpo_))
+        {
+            continue;
+        }
+        const auto &qelec = qqm.multipole(mpo_);
+        const auto  add   = [&](const QtypeProps &qcalc)
+        {
+            const auto &calc = qcalc.multipole(mpo_);
+            for (size_t mm = 0; mm < qelec.size(); mm++)
+            {
+                delta += loss(lossFunction, 1, calc[mm] - qelec[mm]);
+            }
+        };
+        if (doForce)
+        {
+            // The shells and virtual sites are placed on a copy
+            auto qact = qp.qPactConst();
+            qact.setQ(*actmol->atoms());
+            std::vector<gmx::RVec>            forces(actmol->atomsConst().size());
+            std::map<InteractionType, double> energies;
+            auto                              myx = qact.x();
+            forceComputer->compute(msghandler, forcefield, topology, &myx, &forces, &energies);
+            qact.setX(myx);
+            qact.calcMoments();
+            add(qact);
+        }
+        else if (momentsComputed_)
+        {
+            add(qp.qPactConst());
+        }
+        else
+        {
+            auto qcalc = qp.qPact();
+            qcalc->setQ(*actmol->atoms());
+            qcalc->calcMoments();
+            add(*qcalc);
+        }
+        ndiff += 1;
+    }
+    return { target(), static_cast<double>(ndiff), delta };
+}
+
 void MultiPoleDevComputer::calcDeviation(MsgHandler                    *msghandler,
                                          const ForceComputer           *forceComputer,
                                          const std::vector<ACTMol *>   &actmols,
@@ -314,59 +387,11 @@ void MultiPoleDevComputer::calcDeviation(MsgHandler                    *msghandl
                                          const ForceField              *forcefield,
                                          LossFunction                   lossFunction)
 {
-    for(auto actmol : actmols)
+    const auto ft = targets->find(target());
+    for (auto actmol : actmols)
     {
-        auto   qProps   = actmol->qProps();
-        int    ndiff    = 0;
-        double delta    = 0;
-        auto   topology = actmol->topology();
-        bool doForce    = forcefield->polarizable() || topology->hasVsites();
-        for(auto qp = qProps->begin(); qp < qProps->end(); ++qp)
-        {
-            const auto qqm  = qp->qPqmConst();
-            auto qact = qp->qPactConst();
-            if (qqm.hasMultipole(mpo_) && qact.hasMultipole(mpo_))
-            {
-                auto qelec = qqm.getMultipole(msghandler, mpo_);
-                //! \todo Compute this only once if both dipole and quadrupole are used in fitting
-                qact.setQ(*actmol->atoms());
-                if (doForce)
-                {
-                    std::vector<gmx::RVec>            forces(actmol->atomsConst().size());
-                    std::map<InteractionType, double> energies;
-                    auto                              myx = qact.x();
-                    forceComputer->compute(msghandler, forcefield, topology, &myx, &forces, &energies);
-                    qact.setX(myx);
-                }
-                qact.calcMoments();
-                auto qcalc = qact.getMultipole(msghandler, mpo_);
-                for (size_t mm = 0; mm < qelec.size(); mm++)
-                {
-                    delta += loss(lossFunction, 1, qcalc[mm] - qelec[mm]);
-                }
-                ndiff += 1;
-            }
-        }
-        // Not correct, but just to make compiler happy.
-        eRMS rms = eRMS::TOT;
-        switch (mpo_)
-        {
-        case MolPropObservable::DIPOLE:
-            rms = eRMS::MU;
-            break;
-        case MolPropObservable::QUADRUPOLE:
-            rms = eRMS::QUAD;
-            break;
-        case MolPropObservable::OCTUPOLE:
-            rms = eRMS::OCT;
-            break;
-        case MolPropObservable::HEXADECAPOLE:
-            rms = eRMS::HEXADEC;
-            break;
-        default: // throws
-            msghandler->fatal(gmx::formatString("Not support MolPropObservable %s", mpo_name(mpo_)));
-        }
-        (*targets).find(rms)->second.increase(ndiff, delta);
+        const auto inc = moleculeIncrease(msghandler, forceComputer, actmol, forcefield, lossFunction);
+        ft->second.increase(inc.weight, inc.loss);
     }
 }
 
