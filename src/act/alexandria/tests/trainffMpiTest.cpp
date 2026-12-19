@@ -1776,6 +1776,73 @@ TEST_F(TrainFFMpiTest, ChainWithoutShellsGpu)
     trainfftest::barrier();
 }
 
+/*! \brief Train a force field without shells on energies and forces, and on dipoles
+ * Checks what the log file says about the GPU and the processor, and
+ * which of them ran the Monte Carlo steps.
+ * \param[in] fileManager The files of the test
+ */
+void checkTrainingDevice(gmx::test::TestFileManager *fileManager)
+{
+    const bool gpu    = gpuTraining();
+    const auto mpFile = hydrogenMonomers(fileManager);
+    const Options options = {
+        { "-seed", "219463979" },
+        { "-v", "3" },
+        { "-optimizer", "HYBRID" },
+        { "-pop_size", "6" },
+        { "-max_generations", "1" },
+        { "-norandom_init", "" },
+        { "-n_crossovers", "1" },
+        { "-max_iter", "1" },
+        { "-temp", "0.025" },
+        { "-max_test_generations", "1" },
+        { "-sensitivity", "No" },
+        { "-fit", "kb bondlength kt angle sigma epsilon" }
+    };
+    auto energies = options, dipoles = options;
+    energies.emplace_back("-fc_epot", "1");
+    energies.emplace_back("-fc_force", "1");
+    dipoles.emplace_back("-fc_mu", "1");
+    const auto first  = trainfftest::runTrainFF(fileManager, "device-note-1", "ACS-g1.xml",
+                                                "booze-mono", energies, mpFile);
+    // The alcohols with dipoles
+    const auto second = trainfftest::runTrainFF(fileManager, "device-note-2", "ACS-g1.xml",
+                                                "testAlcohol", dipoles);
+    EXPECT_EQ(0, first.status);
+    EXPECT_EQ(0, second.status);
+    if (gmx_node_rank() == 0)
+    {
+        const std::string onGpu       = "The GPU computes the training, for this force field without shells";
+        const std::string onProcessor = "The processor computes the training, not a GPU: ";
+        EXPECT_TRUE(logHas(first, gpu ? onGpu : onProcessor));
+        EXPECT_FALSE(logHas(first, gpu ? onProcessor : onGpu));
+        EXPECT_EQ(gpu, gpuChainCalls(first.log) > 0) << "The Monte Carlo steps ran on the wrong device";
+        EXPECT_TRUE(logHas(second, onProcessor + (gpu ? "without shells the GPU needs energies or forces" : "")));
+        EXPECT_FALSE(logHas(second, onGpu));
+        EXPECT_EQ(0, gpuChainCalls(second.log)) << "The GPU chain ran for the dipoles alone";
+    }
+    trainfftest::barrier();
+}
+
+// Test: The log file says whether the GPU or the processor computes the
+// training. Without a GPU that is the processor.
+TEST_F(TrainFFMpiTest, TrainingDeviceNote)
+{
+    checkTrainingDevice(&fileManager());
+}
+
+// Test: A force field without shells is trained on the GPU by default, if
+// the energies or the forces are a target, and on the processor if only the
+// dipoles are, and the log file says which.
+TEST_F(TrainFFMpiTest, TrainingDeviceNoteGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    checkTrainingDevice(&fileManager());
+}
+
 /*! \brief Compare the points of the sensitivity analysis of two trainings
  * \param[in] chain The training with the chains on the GPU
  * \param[in] steps The training with separate evaluations

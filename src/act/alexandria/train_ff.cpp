@@ -236,6 +236,54 @@ bool OptACM::forcesOnProcessor()
     return force && force->weight() > 0 && std::getenv("ACT_NO_GPU_FORCES") != nullptr;
 }
 
+std::string OptACM::gpuTrainingNote()
+{
+    const ForceField *pd = sii_->forcefield();
+    // With -nogpu_master the master has turned its GPU off, and does not
+    // know those of the other processes
+    const bool  othersOnly = commRec_.isParallel() && !bch_.gpuMaster();
+    std::string why;
+    if (!ACT_GPU_SYCL)
+    {
+        why = "this program was built without GPU support";
+    }
+    else if (GMX_DOUBLE)
+    {
+        why = "a GPU is used in single precision builds only";
+    }
+    else if (!msghandler_.gpuAllowed())
+    {
+        why = "-nogpu was given";
+    }
+    else if (!bch_.gpuResident())
+    {
+        why = "-nogpu_resident was given";
+    }
+    else if (!ForceComputer::gpuTrainable(pd))
+    {
+        why = "the GPU needs a force field with SQE charges and bond corrections, and point charges, Gaussian charges or Slater charges of the first row";
+    }
+    else if (!ACMFitnessComputer::gpuWanted(pd, sii_))
+    {
+        why = "without shells the GPU needs energies or forces as a target, the dipoles, quadrupoles and electrostatic potential alone are computed faster on the processor";
+    }
+    else if (forcesOnProcessor())
+    {
+        why = "ACT_NO_GPU_FORCES is set";
+    }
+    else if (!othersOnly && !gpu::useGpu())
+    {
+        why = "no GPU is used, see Code used at the start of this file";
+    }
+    if (!why.empty())
+    {
+        return gmx::formatString("The processor computes the training, not a GPU: %s.", why.c_str());
+    }
+    return gmx::formatString("The GPU computes the training%s, for this force field %s shells, see -gpu_resident.",
+                             othersOnly ? " in the processes that have one, not in the master (-nogpu_master)" : "",
+                             pd->polarizable() ? "with" : "without");
+}
+
 void OptACM::countGpus(const std::vector<t_filenm> &filenames)
 {
     // Whether the GPU trains the force field, as ForceComputer::gpuCharges
@@ -804,6 +852,11 @@ int OptACM::initMaster(const std::vector<t_filenm> &fnm,
             tw->writeString("Appending a CurvatureTerminator to the list of terminators...\n");
         }
         terminators_.push_back(new ga::CurvatureTerminator(gach_.maxLocalMinimumGenerations()));
+    }
+
+    if (tw)
+    {
+        tw->writeLine(gpuTrainingNote());
     }
 
     // Initialize the optimizer

@@ -195,6 +195,15 @@ public:
      */
     bool forcesOnProcessor();
 
+    /*! \brief Tell whether the GPU or the processor computes the training
+     * By default the GPU, if there is one, for force fields with and
+     * without shells, see ForceComputer::gpuTrainable and
+     * ACMFitnessComputer::gpuWanted. If not, the note gives the reason.
+     * For the master, when the force field and the targets are known.
+     * \return a line for the log file
+     */
+    std::string gpuTrainingNote();
+
     /*! \brief Count the GPUs that train, for -lockstep 0
      * The master finds out whether the GPU trains the force field, and
      * what is known about the GPUs, see GpuLimits, and tells the others.
