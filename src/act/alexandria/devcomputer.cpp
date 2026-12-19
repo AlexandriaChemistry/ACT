@@ -943,6 +943,25 @@ void ForceEnergyDevComputer::calcDeviation(MsgHandler                     *msgha
     }
 }
 
+void ForceEnergyDevComputer::sumIncreases(std::vector<TargetIncrease> *increases)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < increases->size(); i++)
+    {
+        const auto &inc = (*increases)[i];
+        if (n > 0 && (*increases)[n-1].rms == inc.rms)
+        {
+            (*increases)[n-1].weight += inc.weight;
+            (*increases)[n-1].loss   += inc.loss;
+        }
+        else
+        {
+            (*increases)[n++] = inc;
+        }
+    }
+    increases->resize(n);
+}
+
 void ForceEnergyDevComputer::addIncreases(const std::vector<TargetIncrease> &increases,
                                           std::map<eRMS, FittingTarget>     *targets)
 {

@@ -150,6 +150,15 @@ private:
         std::vector<const ACTMol *>  mols;
         //! For each the optimized parameters it depends on
         std::vector<std::vector<int>> deps;
+        //! For each optimized parameter the molecules that depend on it
+        std::vector<std::vector<int>> molecules;
+        /*! \brief The parameters of the evaluation before, if it finished
+         * Each molecule then has its deviations for these first in
+         * hostCache_, such that only the molecules that depend on a
+         * parameter with another value have to be looked up, see
+         * prepareDeviation. Empty if there are none.
+         */
+        std::vector<double>           lastValues;
     };
     //! The dependencies of each dataset
     std::map<iMolSelect, HostDependencies>         hostDeps_;
@@ -556,7 +565,10 @@ public:
         //! For each molecule: whether it is computed, the values of the parameters
         //! it depends on, and the entry of molCache_ with its deviations if it is not computed
         std::vector<char>                active;
+        //! Empty for a molecule skipped by the processor whose parameters are those of the evaluation before
         std::vector<std::vector<double>> keys;
+        //! The parameters of this evaluation if the processor skips molecules, see HostDependencies::lastValues
+        std::vector<double>              hostValues;
         std::vector<int>                 hit;
         //! Whether the keys are known, such that the deviations can be kept
         bool                             haveKeys = false;

@@ -1026,6 +1026,8 @@ void ACMFitnessComputer::buildHostDependencies(MsgHandler                      *
     auto      &hd   = hostDeps_[ims];
     hd.mols.assign(selected.begin(), selected.end());
     hd.deps.assign(selected.size(), {});
+    hd.molecules.assign(values.size(), {});
+    hd.lastValues.clear();
     hostCache_[ims].assign(selected.size(), {});
     size_t ndep     = 0;
     auto  &optIndex = *sii_->optIndexPtr();
@@ -1051,6 +1053,8 @@ void ACMFitnessComputer::buildHostDependencies(MsgHandler                      *
             {
                 deps.push_back(k);
             }
+            hd.molecules[k].resize(selected.size());
+            std::iota(hd.molecules[k].begin(), hd.molecules[k].end(), 0);
             ndep += selected.size();
             continue;
         }
@@ -1063,6 +1067,7 @@ void ACMFitnessComputer::buildHostDependencies(MsgHandler                      *
             if (sig[m] != base[m])
             {
                 hd.deps[m].push_back(k);
+                hd.molecules[k].push_back(m);
                 ndep += 1;
             }
         }
@@ -1091,8 +1096,16 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
     const auto       &selected = dt->selected;
     const size_t      nmol    = selected.size();
     const size_t      ndev    = devComputers_.size();
-    // For each molecule computed the increases of each DevComputer
-    std::vector<std::vector<std::vector<TargetIncrease>>> fresh(nmol, std::vector<std::vector<TargetIncrease>>(ndev));
+    // For each molecule computed the increases of each DevComputer, the sum
+    // for each target of a DevComputer: the molecules skipped then add little
+    std::vector<std::vector<std::vector<TargetIncrease>>> fresh(nmol);
+    for (size_t m = 0; m < nmol; m++)
+    {
+        if (dt->active[m])
+        {
+            fresh[m].resize(ndev);
+        }
+    }
     std::vector<double> bounds(nmol, 0.0);
     const auto cached = [&](size_t m) -> const HostCacheEntry &
     {
@@ -1152,6 +1165,7 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
                     continue;
                 }
                 fe->moleculeIncreases(msghandler, selected[m], *targets, lossFunction_, &fresh[m][d]);
+                ForceEnergyDevComputer::sumIncreases(&fresh[m][d]);
                 ForceEnergyDevComputer::addIncreases(fresh[m][d], targets);
                 compare(m, d);
             }
@@ -1222,6 +1236,12 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
             entries[1] = std::move(entries[0]);
             entries[0] = { true, dt->keys[m], std::move(fresh[m]), bounds[m] };
         }
+    }
+    // Each molecule now has the deviations for these parameters first
+    const auto hd = hostDeps_.find(dt->ims);
+    if (hostDeps_.end() != hd && nmol == cache.size() && nmol == hd->second.mols.size())
+    {
+        hd->second.lastValues = std::move(dt->hostValues);
     }
 }
 
@@ -1339,8 +1359,36 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
     if (haveHostDeps && hostCache_[ims].size() != hostDeps->second.mols.size())
     {
         hostCache_[ims].assign(hostDeps->second.mols.size(), {});
+        hostDeps->second.lastValues.clear();
     }
     std::vector<double>   values = (haveDeps || haveHostDeps) ? parameterValues() : std::vector<double>();
+    // The molecules whose parameters are those of the evaluation before,
+    // which has their deviations first in the cache, see finishHostDeviation:
+    // all but those that depend on a parameter that changed. Then the cost of
+    // an evaluation does not grow with the number of molecules times the
+    // number of parameters each depends on.
+    std::vector<char>     hostSame;
+    if (haveHostDeps)
+    {
+        auto &hd = hostDeps->second;
+        if (!hostCheck && !values.empty() && hd.lastValues.size() == values.size() &&
+            hd.molecules.size() == values.size())
+        {
+            hostSame.assign(hd.mols.size(), 1);
+            for (size_t k = 0; k < values.size(); k++)
+            {
+                if (values[k] != hd.lastValues[k])
+                {
+                    for (auto m : hd.molecules[k])
+                    {
+                        hostSame[m] = 0;
+                    }
+                }
+            }
+        }
+        // Until this evaluation finished
+        hd.lastValues.clear();
+    }
     std::vector<ACTMol *> skipped;
     // When the GPU makes the rows of its parameter tables from the force
     // field, the topologies only need the parameters that the processor uses,
@@ -1392,7 +1440,13 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
                 active = !(canSkip && hit >= 0 &&
                            actmol->fragmentHandler()->sqeOnGpu(sii_->forcefield()));
             }
-            if (haveHostDeps && m < hostDeps->second.mols.size() && hostDeps->second.mols[m] == &(*actmol))
+            if (haveHostDeps && m < hostSame.size() && hostSame[m] && hostDeps->second.mols[m] == &(*actmol))
+            {
+                // Its key is that of the first set kept
+                hit    = 0;
+                active = false;
+            }
+            else if (haveHostDeps && m < hostDeps->second.mols.size() && hostDeps->second.mols[m] == &(*actmol))
             {
                 for (auto k : hostDeps->second.deps[m])
                 {
@@ -1517,6 +1571,10 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
     }
     dt->skipping     = canSkip && consistent && gpuOk;
     dt->hostSkipping = hostConsistent;
+    if (hostConsistent)
+    {
+        dt->hostValues = std::move(values);
+    }
     if (!dt->skipping && !dt->hostSkipping)
     {
         std::fill(dt->active.begin(), dt->active.end(), 1);
