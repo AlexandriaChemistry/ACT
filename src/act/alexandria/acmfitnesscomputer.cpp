@@ -1869,6 +1869,15 @@ void ACMFitnessComputer::runChains(MsgHandler                                   
     }
     gs->chainBegin(allSteps, sii_->stepSize(), sii_->lowerBound(), sii_->upperBound(), bounded,
                    sii_->weightedTemperature(), allChi2, allHaveBest, allBestChi2);
+    if (gs->chainNarrow())
+    {
+        // Without moving shells the steps compute the molecules that depend
+        // on their parameter only: first those that have no deviations
+        // kept of the parameters at the start, mostly none
+        gs->chainPrimeBegin(pd);
+        forceComp_->chainEvaluateGpu(pd, chainMols_);
+        gs->chainPrimeEnd();
+    }
     std::vector<int> changed(nrep);
     for (size_t s = 0; s < nstep; s++)
     {

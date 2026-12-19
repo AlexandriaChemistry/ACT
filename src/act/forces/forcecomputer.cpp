@@ -2315,6 +2315,14 @@ void ForceComputer::chainEvaluateGpu(const ForceField *pd, const std::vector<ACT
         auto &tops = molptr->fragmentHandler()->topologies();
         nEval_ += gs.nreplica()*molptr->conformationData(0)->nconf()*(tops.size() + (tops.size() > 1 ? 1 : 0));
     }
+    if (gs.chainNarrowSteps())
+    {
+        // Without moving shells, over the molecules that depend on the
+        // parameter of the step only, see GpuTrainingSystem::chainNarrow
+        gs.chainEvaluateNarrow();
+        gs.setDeviationsOnly(false);
+        return;
+    }
     const bool keepShells = keepShells_;
     gs.resetShells();
     gs.resetShellFailures();
