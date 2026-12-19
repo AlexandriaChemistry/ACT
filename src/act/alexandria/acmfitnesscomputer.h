@@ -42,6 +42,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "act/alexandria/loss_function.h"
@@ -116,6 +117,11 @@ private:
     //! The molecules of molDeps_ and the version of the GPU system, see ForceComputer::gpuVersion
     std::vector<const ACTMol *>                    depsMols_;
     size_t                                         depsVersion_ = 0;
+    /*! \brief The dependencies found for each set of molecules and number of parameters
+     * These are found again when the molecules on the GPU are made again
+     * for a set, as when the datasets alternate.
+     */
+    std::map<std::pair<std::vector<const ACTMol *>, size_t>, std::vector<std::vector<int>>> depsKept_;
     //! The deviations of a molecule for a set of the parameters it depends on
     struct MolCacheEntry
     {

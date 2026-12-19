@@ -336,9 +336,16 @@ public:
      * get the same results.
      * \param[in] pd The force field
      * \param[in] fc To construct the virtual sites of the structures the charges are generated for
+     * \param[in] changed  If not nullptr, for each molecule whether its
+     *                     parameters may have changed since \p previous was made
+     * \param[in] previous The signatures of before, which the molecules that
+     *                     did not change keep. Without these all are made.
      * \return a hash of the parameters of each molecule
      */
-    std::vector<uint64_t> moleculeSignatures(const ForceField *pd, const ForceComputer *fc);
+    std::vector<uint64_t> moleculeSignatures(const ForceField            *pd,
+                                             const ForceComputer         *fc,
+                                             const std::vector<char>     *changed  = nullptr,
+                                             const std::vector<uint64_t> *previous = nullptr);
 
     //! \return a number that changes when the system is made again, see prepare
     size_t version() const;

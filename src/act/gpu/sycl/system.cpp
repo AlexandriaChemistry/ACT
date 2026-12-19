@@ -4669,7 +4669,9 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     *nFailed   = 0;
     auto *queue = sys->queue_;
     uint64_t nslotAll = sys->nslotAll_;
-    if (nslotAll == 0)
+    // Without shells that move there is nothing to relax, as for a force
+    // field without polarization
+    if (nslotAll == 0 || sys->nmovingPart_ == 0)
     {
         return;
     }

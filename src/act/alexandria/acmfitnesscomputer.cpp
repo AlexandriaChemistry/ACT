@@ -41,6 +41,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <set>
 #include <string>
 #include <utility>
@@ -809,28 +810,46 @@ void ACMFitnessComputer::buildDependencies(MsgHandler                      *msgh
     const ScopedTimer   scoped(timer);
     auto pd      = sii_->forcefield();
     auto mymols  = molgen_->actmolsPtr();
+    // All parameters must be in the force field for updateForceField
+    std::vector<double> values = parameterValues();
+    const std::pair<std::vector<const ACTMol *>, size_t> key = {
+        std::vector<const ACTMol *>(selected.begin(), selected.end()), values.size()
+    };
+    // Those found before for these molecules: the molecules on the GPU are
+    // made again each time another dataset is computed
+    const auto kept = depsKept_.find(key);
+    if (depsKept_.end() != kept)
+    {
+        molDeps_     = kept->second;
+        depsMols_    = key.first;
+        depsVersion_ = forceComp_->gpuVersion();
+        molCache_.clear();
+        return;
+    }
+    // Which molecules were filled or got other charges, only those can
+    // have another signature
+    std::vector<char> changed(selected.size(), 0);
     const auto refresh = [&]()
     {
-        for (auto molptr : selected)
+        for (size_t m = 0; m < selected.size(); m++)
         {
-            updateMolecule(msghandler, molptr, molptr - &(*mymols->begin()), itUpdate, true, needQProps);
+            auto molptr = selected[m];
+            changed[m]  = updateMolecule(msghandler, molptr, molptr - &(*mymols->begin()), itUpdate, true, needQProps) ? 1 : 0;
         }
     };
-    // All parameters must be in the force field for updateForceField
-    std::vector<double> values;
     {
         const std::set<int> all;
-        values = parameterValues();
         sii_->updateForceField(msghandler, all, values);
         refresh();
     }
-    auto base = forceComp_->gpuMoleculeSignatures(pd);
+    const auto base = forceComp_->gpuMoleculeSignatures(pd);
     molDeps_.assign(selected.size(), {});
     if (base.size() != selected.size())
     {
         return;
     }
-    size_t ndep    = 0;
+    auto   current  = base;
+    size_t ndep     = 0;
     auto  &optIndex = *sii_->optIndexPtr();
     for (size_t k = 0; k < values.size(); k++)
     {
@@ -857,14 +876,15 @@ void ACMFitnessComputer::buildDependencies(MsgHandler                      *msgh
             ndep += selected.size();
             continue;
         }
-        auto changed = values;
-        changed[k]   = nv;
-        sii_->updateForceField(msghandler, { static_cast<int>(k) }, changed);
+        auto other = values;
+        other[k]   = nv;
+        sii_->updateForceField(msghandler, { static_cast<int>(k) }, other);
         refresh();
-        auto sig = forceComp_->gpuMoleculeSignatures(pd);
+        // The molecules that the parameter before changed are made again too
+        current = forceComp_->gpuMoleculeSignatures(pd, &changed, &current);
         for (size_t m = 0; m < selected.size(); m++)
         {
-            if (sig[m] != base[m])
+            if (current[m] != base[m])
             {
                 molDeps_[m].push_back(k);
                 ndep += 1;
@@ -873,9 +893,20 @@ void ACMFitnessComputer::buildDependencies(MsgHandler                      *msgh
         sii_->updateForceField(msghandler, { static_cast<int>(k) }, values);
     }
     refresh();
-    depsMols_.assign(selected.begin(), selected.end());
+    current = forceComp_->gpuMoleculeSignatures(pd, &changed, &current);
+    depsMols_    = key.first;
     depsVersion_ = forceComp_->gpuVersion();
     molCache_.clear();
+    if (current != base)
+    {
+        // The molecules are not the same as before: all are computed in each evaluation
+        msghandler->msg(ACTStatus::Warning, "The molecules changed while the dependencies on the parameters were found, all are computed in each evaluation");
+        std::vector<int> allParameters(values.size());
+        std::iota(allParameters.begin(), allParameters.end(), 0);
+        molDeps_.assign(selected.size(), allParameters);
+        return;
+    }
+    depsKept_[key] = molDeps_;
     if (msghandler->info() && !values.empty())
     {
         msghandler->write(gmx::formatString("A change of one parameter changes %.1f of the %zu molecules on average, only those are computed again",

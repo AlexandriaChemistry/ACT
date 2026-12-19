@@ -4754,7 +4754,8 @@ void GpuTrainingSystem::computeDeviations() {}
 bool GpuTrainingSystem::deviationSums(std::vector<std::pair<double, double>> *) const { return false; }
 bool GpuTrainingSystem::moleculeDeviations(size_t, GpuMoleculeDeviations *) const { return false; }
 void GpuTrainingSystem::setActiveMolecules(int, const std::vector<char> &) {}
-std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField *, const ForceComputer *) { return {}; }
+std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField *, const ForceComputer *,
+                                                            const std::vector<char> *, const std::vector<uint64_t> *) { return {}; }
 size_t GpuTrainingSystem::version() const { return 0; }
 bool GpuTrainingSystem::recipeRows() const { return false; }
 bool GpuTrainingSystem::chargeRecipes() const { return false; }
@@ -6353,11 +6354,25 @@ void GpuTrainingSystem::setActiveMolecules(int replica, const std::vector<char> 
     }
 }
 
-std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField *pd, const ForceComputer *fc)
+std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField            *pd,
+                                                            const ForceComputer         *fc,
+                                                            const std::vector<char>     *changed,
+                                                            const std::vector<uint64_t> *previous)
 {
     auto &im     = *impl_;
     auto  active = im.active;
     im.active.clear();
+    // Only the molecules that changed, once all were staged
+    const bool part = (changed && previous && changed->size() == im.mols.size() &&
+                       previous->size() == im.mols.size() && !im.stagedAll.empty() && im.stagedAll[0]);
+    if (part)
+    {
+        im.active.assign(im.blocks.size(), 0);
+        for (size_t b = 0; b < im.nblockReplica; b++)
+        {
+            im.active[b] = (*changed)[im.blocks[b].mol];
+        }
+    }
     // The rows on the processor, which the signatures are made of, also if
     // the GPU makes them from the recipes
     im.hostRows = true;
@@ -6374,10 +6389,22 @@ std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField *pd
         }
         return h;
     };
-    const auto           &st = im.staged[0];
-    std::vector<uint64_t> sig(im.mols.size(), 14695981039346656037ULL);
+    const auto           &st    = im.staged[0];
+    const uint64_t        start = 14695981039346656037ULL;
+    std::vector<uint64_t> sig(im.mols.size(), start);
+    if (part)
+    {
+        for (size_t k = 0; k < im.mols.size(); k++)
+        {
+            sig[k] = (*changed)[k] ? start : (*previous)[k];
+        }
+    }
     for (size_t b = 0; b < im.nblockReplica; b++)
     {
+        if (part && !(*changed)[im.blocks[b].mol])
+        {
+            continue;
+        }
         const auto &seg = im.segments[b];
         auto       &h   = sig[im.blocks[b].mol];
         h = hash(h, st.tables.data() + seg.table, seg.ntable*sizeof(float));
@@ -6387,6 +6414,10 @@ std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField *pd
     }
     for (size_t k = 0; k < im.mols.size(); k++)
     {
+        if (part && !(*changed)[k])
+        {
+            continue;
+        }
         for (auto v : im.molValues[k])
         {
             if (v < st.acmValues.size())

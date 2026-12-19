@@ -701,12 +701,17 @@ private:
 
     /*! \brief A signature of the parameters of each molecule on the GPU
      * See GpuTrainingSystem::moleculeSignatures.
-     * \param[in] pd The force field
+     * \param[in] pd       The force field
+     * \param[in] changed  If not nullptr, for each molecule whether its
+     *                     parameters may have changed since \p previous was made
+     * \param[in] previous The signatures of before
      * \return the signatures, empty without molecules on the GPU
      */
-    std::vector<uint64_t> gpuMoleculeSignatures(const ForceField *pd) const
+    std::vector<uint64_t> gpuMoleculeSignatures(const ForceField            *pd,
+                                                const std::vector<char>     *changed  = nullptr,
+                                                const std::vector<uint64_t> *previous = nullptr) const
     {
-        return gpuSystem_ ? gpuSystem_->moleculeSignatures(pd, this) : std::vector<uint64_t>();
+        return gpuSystem_ ? gpuSystem_->moleculeSignatures(pd, this, changed, previous) : std::vector<uint64_t>();
     }
 
     //! \return a number that changes when the molecules on the GPU are made again
