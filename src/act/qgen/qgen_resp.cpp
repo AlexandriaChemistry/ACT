@@ -456,72 +456,85 @@ bool EspKernelTable::reserve(size_t npoint, size_t ncol)
     return true;
 }
 
-bool QgenResp::kernelValid() const
+bool QgenResp::updateKernel(MsgHandler *msg_handler, double *flops)
 {
-    if (kernel_.values.empty() || kernel_.type != ChargeDistributionType_ ||
-        kernel_.x.size() != nAtom_ || kernel_.values.size() != nEsp()*kernel_.ncolumn)
+    *flops = 0;
+    // The layout: one column per atom and one per second charge
+    bool layout = (!kernel_.values.empty() && kernel_.type == ChargeDistributionType_ &&
+                   kernel_.x.size() == nAtom_ && kernel_.values.size() == nEsp()*kernel_.ncolumn);
+    for (size_t j = 0; layout && j < nAtom_; j++)
     {
-        return false;
+        layout = (qVS_[j] == 0 || kernel_.columnVS[j] >= 0);
     }
-    for (size_t j = 0; j < nAtom_; j++)
+    if (!layout)
     {
-        for (int m = 0; m < DIM; m++)
+        std::vector<int> columnVS(nAtom_, -1);
+        size_t           ncol = nAtom_;
+        for (size_t j = 0; j < nAtom_; j++)
         {
-            if (kernel_.x[j][m] != x_[j][m])
+            if (qVS_[j] != 0)
             {
-                return false;
+                columnVS[j] = static_cast<int>(ncol++);
             }
         }
-        if (kernel_.zeta[j] != zeta_[j] || kernel_.row[j] != row_[j])
+        if (!kernel_.reserve(nEsp(), ncol))
         {
             return false;
         }
-        if (qVS_[j] != 0 &&
-            (kernel_.columnVS[j] < 0 || kernel_.zetaVS[j] != zetaVS_[j] || kernel_.rowVS[j] != rowVS_[j]))
-        {
-            return false;
-        }
+        kernel_.columnVS = std::move(columnVS);
+        kernel_.type     = ChargeDistributionType_;
     }
-    return true;
-}
-
-bool QgenResp::makeKernel(MsgHandler *msg_handler)
-{
-    // One column per atom and one per second charge
-    std::vector<int> columnVS(nAtom_, -1);
-    size_t           ncol = nAtom_;
+    // The columns to compute: the atom, and whether it is its second charge
+    std::vector<std::pair<size_t, bool>> todo;
     for (size_t j = 0; j < nAtom_; j++)
     {
-        if (qVS_[j] != 0)
+        bool sameX = layout;
+        for (int m = 0; sameX && m < DIM; m++)
         {
-            columnVS[j] = static_cast<int>(ncol++);
+            sameX = (kernel_.x[j][m] == x_[j][m]);
+        }
+        if (!sameX || kernel_.zeta[j] != zeta_[j] || kernel_.row[j] != row_[j])
+        {
+            todo.emplace_back(j, false);
+            *flops += calcJFlops(ChargeDistributionType_, zeta_[j]);
+        }
+        // Also if the second charge is zero now, since x is that of both
+        if (kernel_.columnVS[j] >= 0 &&
+            (!sameX || kernel_.zetaVS[j] != zetaVS_[j] || kernel_.rowVS[j] != rowVS_[j]))
+        {
+            todo.emplace_back(j, true);
+            *flops += calcJFlops(ChargeDistributionType_, zetaVS_[j]);
         }
     }
-    if (!kernel_.reserve(nEsp(), ncol))
+    *flops *= nEsp();
+    if (todo.empty())
     {
-        return false;
+        return true;
     }
-    kernel_.columnVS = std::move(columnVS);
-    kernel_.x        = x_;
-    kernel_.zeta     = zeta_;
-    kernel_.zetaVS   = zetaVS_;
-    kernel_.row      = row_;
-    kernel_.rowVS    = rowVS_;
-    kernel_.type     = ChargeDistributionType_;
+    const size_t ncol = kernel_.ncolumn;
     for (size_t i = 0; i < nEsp(); i++)
     {
         const auto espx = ep_[i].esp();
         double    *k    = kernel_.values.data() + i*ncol;
-        for (size_t j = 0; j < nAtom_; j++)
+        for (const auto &t : todo)
         {
-            k[j] = calcJ(msg_handler, ChargeDistributionType_, espx, x_[j], zeta_[j], row_[j]);
-            if (kernel_.columnVS[j] >= 0)
+            const size_t j = t.first;
+            if (t.second)
             {
                 k[kernel_.columnVS[j]] = calcJ(msg_handler, ChargeDistributionType_, espx,
                                                x_[j], zetaVS_[j], rowVS_[j]);
             }
+            else
+            {
+                k[j] = calcJ(msg_handler, ChargeDistributionType_, espx, x_[j], zeta_[j], row_[j]);
+            }
         }
     }
+    kernel_.x      = x_;
+    kernel_.zeta   = zeta_;
+    kernel_.zetaVS = zetaVS_;
+    kernel_.row    = row_;
+    kernel_.rowVS  = rowVS_;
     return true;
 }
 
@@ -529,29 +542,21 @@ void QgenResp::calcPot(MsgHandler *msg_handler,
                        double      epsilonr,
                        bool        keepKernel)
 {
-    // With the potentials of unit charges of before, or new ones, only
-    // the charges are multiplied with them
-    bool useKernel = false;
-    bool newKernel = false;
-    if (keepKernel)
-    {
-        useKernel = kernelValid();
-        if (!useKernel)
-        {
-            useKernel = newKernel = makeKernel(msg_handler);
-        }
-    }
+    // With the potentials of unit charges, of which only those that
+    // changed are computed, only the charges are multiplied with them
+    double kernelFlops = 0;
+    bool   useKernel   = keepKernel && updateKernel(msg_handler, &kernelFlops);
     // The operations for one ESP point
     double flops = 0;
     for (size_t j = 0; j < nAtom_; j++)
     {
-        flops += ((useKernel && !newKernel) ? 0 : calcJFlops(ChargeDistributionType_, zeta_[j])) + 4;
+        flops += (useKernel ? 0 : calcJFlops(ChargeDistributionType_, zeta_[j])) + 4;
         if (qVS_[j] != 0)
         {
-            flops += ((useKernel && !newKernel) ? 0 : calcJFlops(ChargeDistributionType_, zetaVS_[j])) + 4;
+            flops += (useKernel ? 0 : calcJFlops(ChargeDistributionType_, zetaVS_[j])) + 4;
         }
     }
-    Timings::instance().addFlops(flops*nEsp());
+    Timings::instance().addFlops(flops*nEsp() + kernelFlops);
     double scale_factor = 1.0/epsilonr;
     
     // Loop over ESP points
