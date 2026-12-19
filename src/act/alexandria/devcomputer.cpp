@@ -943,6 +943,25 @@ void ForceEnergyDevComputer::calcDeviation(MsgHandler                     *msgha
     }
 }
 
+void ForceEnergyDevComputer::sumIncreases(std::vector<TargetIncrease> *increases)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < increases->size(); i++)
+    {
+        const auto &inc = (*increases)[i];
+        if (n > 0 && (*increases)[n-1].rms == inc.rms)
+        {
+            (*increases)[n-1].weight += inc.weight;
+            (*increases)[n-1].loss   += inc.loss;
+        }
+        else
+        {
+            (*increases)[n++] = inc;
+        }
+    }
+    increases->resize(n);
+}
+
 void ForceEnergyDevComputer::addIncreases(const std::vector<TargetIncrease> &increases,
                                           std::map<eRMS, FittingTarget>     *targets)
 {
@@ -1053,14 +1072,24 @@ void ForceEnergyDevComputer::moleculeIncreases(MsgHandler                       
         const auto &have  = ref.have[0];
         const auto &w     = ref.weight;
         size_t      nconf = std::min(cdata->confs.size(), ener.nconf());
+        // The conformations of the molecule summed first, in their order,
+        // as addGpuDeviations and the chain on the GPU, see
+        // gpu::ChainView::gatherPair, such that all give the same sum
+        double      mw    = 0, ml = 0;
+        bool        any   = false;
         for(size_t i = 0; i < nconf; i++)
         {
             // std::isfinite checks for both Inf and NaN values.
             if (have[i] && epot.has(i) && std::isfinite(epot.act[i]))
             {
-                double myloss = w[i] * loss(lossFunction, 1, eqm[i]-epot.act[i]);
-                increases->push_back({ eRMS::EPOT, w[i], myloss });
+                mw += w[i];
+                ml += w[i] * loss(lossFunction, 1, eqm[i]-epot.act[i]);
+                any = true;
             }
+        }
+        if (any)
+        {
+            increases->push_back({ eRMS::EPOT, mw, ml });
         }
     }
 }
@@ -1437,14 +1466,25 @@ void ForceEnergyDevComputer::addGpuDeviations(const std::vector<const GpuMolecul
     }
     if (et.epot)
     {
+        // The conformations of each molecule first, in their order, then
+        // the molecules: the chain on the GPU sums them so, see
+        // gpu::ChainView::gatherPair, since the sum over all conformations of
+        // all molecules in each step took most of its time
         double sw = 0, sl = 0;
         for (const auto *dev : molecules)
         {
-            for (size_t c = 0; dev->epot && c < dev->epotTerms.size(); c += 2)
+            if (!dev->epot)
             {
-                sw += dev->epotTerms[c];
-                sl += dev->epotTerms[c + 1];
+                continue;
             }
+            double mw = 0, ml = 0;
+            for (size_t c = 0; c < dev->epotTerms.size(); c += 2)
+            {
+                mw += dev->epotTerms[c];
+                ml += dev->epotTerms[c + 1];
+            }
+            sw += mw;
+            sl += ml;
         }
         targets->find(eRMS::EPOT)->second.increase(sw, sl);
     }
@@ -1575,14 +1615,17 @@ bool ForceEnergyDevComputer::calcDeviationCompact(const ForceComputer           
             const auto &have  = ref.have[0];
             const auto &w     = ref.weight;
             size_t      nconf = std::min(cdata->confs.size(), epot ? epot->act.size() : 0);
+            // The conformations of the molecule summed first, as moleculeIncreases
+            double      mw    = 0, ml = 0;
             for (size_t i = 0; i < nconf; i++)
             {
                 if (have[i] && std::isfinite(epot->act[i]))
                 {
-                    double myloss = w[i] * loss(lossFunction, 1, eqm[i]-epot->act[i]);
-                    te->second.increase(w[i], myloss);
+                    mw += w[i];
+                    ml += w[i] * loss(lossFunction, 1, eqm[i]-epot->act[i]);
                 }
             }
+            te->second.increase(mw, ml);
         }
     }
     return true;

@@ -1834,6 +1834,62 @@ struct ChainResults
     bool                haveBest  = false;
 };
 
+/*! \brief Whether the steps of the chain can run over the candidates of each step only
+ * The molecules that depend on the parameter that a step changes, instead
+ * of all molecules of all replicas, such that the time of a step follows
+ * the molecules that its parameter changes instead of the size of the
+ * system. For systems without moving shells and without dimers. The
+ * steps then need chainPrime first.
+ * \param[in] system The system
+ * \return Whether createChain made the candidates of the parameters
+ */
+bool chainNarrow(const System *system);
+
+/*! \brief Whether the steps of the chain run over the candidates, see chainNarrow, after chainPrime
+ * \param[in] system The system
+ */
+bool chainNarrowSteps(const System *system);
+
+/*! \brief Make the sets kept those of the parameters at the start of the chain, see chainNarrow
+ * After chainSetParameters, chainSetCache, chainSetSteps, chainSkip and
+ * an evaluation with the masks of the chain, as that of a step: the first
+ * set kept of each molecule is then that of the parameters of its
+ * replica, which the steps over the candidates keep so, see
+ * chainNarrowAfter. Does nothing unless chainNarrow.
+ * \param[in] system The system
+ */
+void chainPrime(System *system);
+
+/*! \brief Which candidates of a step to compute, as chainSkip, after chainStepBefore and updateParameters
+ * The candidates of the step before it that are not those of this step
+ * are computed no longer.
+ * \param[in] system The system
+ * \param[in] step   The step
+ */
+void chainNarrowSkip(System *system, size_t step);
+
+/*! \brief The energies, and the forces if asked, of the candidates of a step that are computed
+ * As computeBlocksKeep, once, for systems without moving shells.
+ * \param[in] system The system
+ * \param[in] step   The step
+ * \param[in] forces Whether to compute the forces
+ */
+void chainNarrowCompute(System *system, size_t step, bool forces);
+
+/*! \brief The deviations of the candidates of a step that are computed, as computeDeviations, on the GPU
+ * \param[in] system The system
+ * \param[in] step   The step
+ */
+void chainNarrowDeviations(System *system, size_t step);
+
+/*! \brief After the evaluation of a step over its candidates, as chainStepAfter
+ * The parameters with the lowest chi squared are made by chainResults.
+ * \param[in] system The system
+ * \param[in] step   The step
+ * \param[in] failed Whether the evaluation failed
+ */
+void chainNarrowAfter(System *system, size_t step, bool failed);
+
 /*! \brief The results of the steps of a replica, waits for the GPU
  * \param[in]  system  The system
  * \param[in]  replica The replica

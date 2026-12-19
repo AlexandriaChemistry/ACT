@@ -42,6 +42,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "act/alexandria/loss_function.h"
@@ -116,6 +117,11 @@ private:
     //! The molecules of molDeps_ and the version of the GPU system, see ForceComputer::gpuVersion
     std::vector<const ACTMol *>                    depsMols_;
     size_t                                         depsVersion_ = 0;
+    /*! \brief The dependencies found for each set of molecules and number of parameters
+     * These are found again when the molecules on the GPU are made again
+     * for a set, as when the datasets alternate.
+     */
+    std::map<std::pair<std::vector<const ACTMol *>, size_t>, std::vector<std::vector<int>>> depsKept_;
     //! The deviations of a molecule for a set of the parameters it depends on
     struct MolCacheEntry
     {
@@ -144,6 +150,15 @@ private:
         std::vector<const ACTMol *>  mols;
         //! For each the optimized parameters it depends on
         std::vector<std::vector<int>> deps;
+        //! For each optimized parameter the molecules that depend on it
+        std::vector<std::vector<int>> molecules;
+        /*! \brief The parameters of the evaluation before, if it finished
+         * Each molecule then has its deviations for these first in
+         * hostCache_, such that only the molecules that depend on a
+         * parameter with another value have to be looked up, see
+         * prepareDeviation. Empty if there are none.
+         */
+        std::vector<double>           lastValues;
     };
     //! The dependencies of each dataset
     std::map<iMolSelect, HostDependencies>         hostDeps_;
@@ -339,6 +354,18 @@ public:
      */
     static bool gpuMultipolesWanted(StaticIndividualInfo *sii);
 
+    /*! \brief Whether the GPU is to compute the training
+     * For a polarizable force field always, if it can, see
+     * ForceComputer::gpuTrainable. Without shells, only if energies or
+     * forces are a target: the dipoles, quadrupoles and the ESP alone are
+     * then computed on the processor, which skips the molecules whose
+     * parameters did not change, see hostSkipCandidate.
+     * \param[in] pd  The force field
+     * \param[in] sii The information with the targets of the training set
+     * \return whether it is
+     */
+    static bool gpuWanted(const ForceField *pd, StaticIndividualInfo *sii);
+
     /*! \brief Whether the charge properties of the molecules are needed
      * They are needed for the targets of the ESP and the multipoles that
      * have a weight, if the molecules of the dataset have data for them. A
@@ -446,6 +473,16 @@ public:
      */
     bool chainsReady(size_t nset) const { return chainsOk_ && nset == chainsSets_; }
 
+    /*! \brief Whether the same evaluation once more may allow the chain on the GPU
+     * The first evaluation of the molecules on the GPU finds which
+     * parameters each depends on, see buildDependencies, which the chain
+     * needs. The molecules are made again each time another dataset was
+     * computed, as the test set after the steps of each individual.
+     * \return whether the dependencies were found in the evaluation before,
+     *         and the chain was not turned off
+     */
+    bool chainRetry() const;
+
     /*! \brief Run steps of the Monte Carlo chain on the GPU, see MCMCMutator::mutate
      * Each step changes a parameter, evaluates the training set as
      * calcDeviation and applies the Metropolis criterion, all on the GPU. The
@@ -528,7 +565,10 @@ public:
         //! For each molecule: whether it is computed, the values of the parameters
         //! it depends on, and the entry of molCache_ with its deviations if it is not computed
         std::vector<char>                active;
+        //! Empty for a molecule skipped by the processor whose parameters are those of the evaluation before
         std::vector<std::vector<double>> keys;
+        //! The parameters of this evaluation if the processor skips molecules, see HostDependencies::lastValues
+        std::vector<double>              hostValues;
         std::vector<int>                 hit;
         //! Whether the keys are known, such that the deviations can be kept
         bool                             haveKeys = false;
@@ -594,6 +634,8 @@ public:
 
     //! Whether the evaluation before allows the steps of the chain on the GPU, see chainReady
     bool                  chainOk_ = false;
+    //! Whether the evaluation before found the dependencies of the molecules on the GPU, see chainRetry
+    bool                  depsFound_ = false;
     //! Whether the evaluation of several sets before allows the chains of the replicas, and of how many, see chainsReady
     bool                  chainsOk_   = false;
     size_t                chainsSets_ = 0;

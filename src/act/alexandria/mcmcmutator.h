@@ -258,7 +258,9 @@ private:
      * same. Unlike ACT_GPU_CHAIN_CHECK, the chain is used for the
      * training as without the check, so it runs with the state it
      * carries from one step to the next. The steps that differ are
-     * written to the standard error.
+     * written to the standard error. An evaluation takes the deviations
+     * kept of the molecules whose parameters did not change; with the
+     * value full for ACT_GPU_CHAIN_VERIFY it computes all molecules.
      * \param[in] msghandler For messages
      * \param[in] start      The parameters before the first step
      * \param[in] steps      The steps of the chain

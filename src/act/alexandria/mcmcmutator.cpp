@@ -199,6 +199,13 @@ void MCMCMutator::mutate(MsgHandler                *msghandler,
     auto ims  = iMolSelect::Train;
     fitComp_->distributeTasks(cd);
     auto chi2 = fitComp_->calcDeviation(msghandler, cd, ims);
+    if (!evaluateTestSet_ && !fitComp_->chainReady() && fitComp_->chainRetry())
+    {
+        // The molecules on the GPU were made again, such that the steps
+        // could not run there: they can after one more evaluation
+        fitComp_->distributeTasks(cd);
+        chi2 = fitComp_->calcDeviation(msghandler, cd, ims);
+    }
     state.prevEval[ims] = chi2;
     genome->setFitness(ims, chi2);
     if (evaluateTestSet_)
@@ -326,6 +333,15 @@ void MCMCMutator::verifyChain(MsgHandler                         *msghandler,
     std::vector<double> current  = start;
     size_t              ndiffer  = 0;
     double              largest  = 0;
+    // With the value full, all molecules are computed in each of these
+    // evaluations, instead of taking those kept of the molecules whose
+    // parameters did not change, see ACT_NO_GPU_SKIP
+    const std::string   mode(std::getenv("ACT_GPU_CHAIN_VERIFY") ? std::getenv("ACT_GPU_CHAIN_VERIFY") : "");
+    const bool          full     = mode == "full" && std::getenv("ACT_NO_GPU_SKIP") == nullptr;
+    if (full)
+    {
+        setenv("ACT_NO_GPU_SKIP", "1", 1);
+    }
     for (size_t s = 0; s < steps.size() && s < results.chi2.size(); s++)
     {
         std::vector<double> trial = current;
@@ -351,8 +367,12 @@ void MCMCMutator::verifyChain(MsgHandler                         *msghandler,
             current = trial;
         }
     }
-    fprintf(stderr, "GPU chain verify: %zu steps evaluated again, %zu differ, largest relative difference %.3g\n",
-            std::min(steps.size(), results.chi2.size()), ndiffer, largest);
+    if (full)
+    {
+        unsetenv("ACT_NO_GPU_SKIP");
+    }
+    fprintf(stderr, "GPU chain verify: %zu steps evaluated again%s, %zu differ, largest relative difference %.3g\n",
+            std::min(steps.size(), results.chi2.size()), full ? " with all molecules" : "", ndiffer, largest);
 }
 
 void MCMCMutator::mutateOnGpu(MsgHandler  *msghandler,
@@ -418,6 +438,11 @@ void MCMCMutator::mutateLockstep(MsgHandler                       *msghandler,
     auto       fitComp  = mutators[0]->fitComp_;
     const auto imsTrain = iMolSelect::Train;
     auto       chi2     = fitComp->calcDeviations(msghandler, params, imsTrain, true);
+    if (!fitComp->chainsReady(n) && fitComp->chainRetry())
+    {
+        // As in mutate
+        chi2 = fitComp->calcDeviations(msghandler, params, imsTrain, true);
+    }
     for (size_t i = 0; i < n; i++)
     {
         states[i].prevEval[imsTrain] = chi2[i];

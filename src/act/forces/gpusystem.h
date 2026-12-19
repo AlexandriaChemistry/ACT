@@ -336,9 +336,16 @@ public:
      * get the same results.
      * \param[in] pd The force field
      * \param[in] fc To construct the virtual sites of the structures the charges are generated for
+     * \param[in] changed  If not nullptr, for each molecule whether its
+     *                     parameters may have changed since \p previous was made
+     * \param[in] previous The signatures of before, which the molecules that
+     *                     did not change keep. Without these all are made.
      * \return a hash of the parameters of each molecule
      */
-    std::vector<uint64_t> moleculeSignatures(const ForceField *pd, const ForceComputer *fc);
+    std::vector<uint64_t> moleculeSignatures(const ForceField            *pd,
+                                             const ForceComputer         *fc,
+                                             const std::vector<char>     *changed  = nullptr,
+                                             const std::vector<uint64_t> *previous = nullptr);
 
     //! \return a number that changes when the system is made again, see prepare
     size_t version() const;
@@ -565,6 +572,27 @@ public:
      * \param[in] pd     The force field, for the dielectric constant
      */
     void chainPropose(size_t step, const std::vector<int> &params, const ForceField *pd);
+
+    /*! \brief Whether the steps of the chain can run over the molecules that depend on the parameter of each step only
+     * See gpu::chainNarrow: for systems without moving shells and without
+     * dimers. The chain then starts with chainPrimeBegin, an evaluation as
+     * that of a step, see ForceComputer::chainEvaluateGpu, and chainPrimeEnd.
+     */
+    bool chainNarrow() const;
+
+    //! Whether the steps run over these molecules only, after chainPrimeEnd
+    bool chainNarrowSteps() const;
+
+    /*! \brief Prepare the evaluation at the parameters at the start of the chain, after chainBegin, see chainNarrow
+     * \param[in] pd The force field, for the dielectric constant
+     */
+    void chainPrimeBegin(const ForceField *pd);
+
+    //! Keep the deviations of that evaluation, see gpu::chainPrime
+    void chainPrimeEnd();
+
+    //! Evaluate the step that chainPropose made over the molecules that depend on its parameter, if chainNarrowSteps
+    void chainEvaluateNarrow();
 
     /*! \brief The chi squared of the evaluation of a step and the Metropolis criterion
      * \param[in] step   The step

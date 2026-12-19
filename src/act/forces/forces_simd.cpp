@@ -4754,7 +4754,8 @@ void GpuTrainingSystem::computeDeviations() {}
 bool GpuTrainingSystem::deviationSums(std::vector<std::pair<double, double>> *) const { return false; }
 bool GpuTrainingSystem::moleculeDeviations(size_t, GpuMoleculeDeviations *) const { return false; }
 void GpuTrainingSystem::setActiveMolecules(int, const std::vector<char> &) {}
-std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField *, const ForceComputer *) { return {}; }
+std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField *, const ForceComputer *,
+                                                            const std::vector<char> *, const std::vector<uint64_t> *) { return {}; }
 size_t GpuTrainingSystem::version() const { return 0; }
 bool GpuTrainingSystem::recipeRows() const { return false; }
 bool GpuTrainingSystem::chargeRecipes() const { return false; }
@@ -4801,6 +4802,11 @@ void GpuTrainingSystem::chainBegin(const std::vector<gpu::ChainStep> &, const st
                                    const std::vector<double> &, const std::vector<char> &,
                                    const std::vector<double> &) {}
 void GpuTrainingSystem::chainPropose(size_t, const std::vector<int> &, const ForceField *) {}
+bool GpuTrainingSystem::chainNarrow() const { return false; }
+bool GpuTrainingSystem::chainNarrowSteps() const { return false; }
+void GpuTrainingSystem::chainPrimeBegin(const ForceField *) {}
+void GpuTrainingSystem::chainPrimeEnd() {}
+void GpuTrainingSystem::chainEvaluateNarrow() {}
 void GpuTrainingSystem::chainFinish(size_t, const std::vector<int> &, bool) {}
 void GpuTrainingSystem::chainEnd(std::vector<gpu::ChainResults> *results) { results->clear(); }
 void GpuTrainingSystem::copyRelaxedMonomerShells() {}
@@ -4890,6 +4896,8 @@ public:
     bool                  acmGenerated = false;
     //! The number of replicas and of the blocks of each, those of a replica follow each other
     size_t                nreplica = 1, nblockReplica = 0;
+    //! The step of the chain that chainPropose made last
+    size_t                chainStep = 0;
     //! The replica whose energies are in the molecules, see selectReplica
     size_t                resident = 0;
     //! The energies of the replicas that are not in the molecules, three per molecule
@@ -5794,10 +5802,9 @@ bool GpuTrainingSystem::prepare(const ForceField *pd, const std::vector<ACTMol *
     im.nconf.clear();
     im.maxShellDistance2 = maxShellDistance*maxShellDistance;
     im.whyNot.clear();
-    if (!gpu::useGpu() || !pd->polarizable())
+    if (!gpu::useGpu())
     {
         // Without a GPU there is nothing to explain
-        im.whyNot = gpu::useGpu() ? "the force field is not polarizable" : "";
         return false;
     }
     for (size_t k = 0; k < allmols.size(); k++)
@@ -6354,11 +6361,25 @@ void GpuTrainingSystem::setActiveMolecules(int replica, const std::vector<char> 
     }
 }
 
-std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField *pd, const ForceComputer *fc)
+std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField            *pd,
+                                                            const ForceComputer         *fc,
+                                                            const std::vector<char>     *changed,
+                                                            const std::vector<uint64_t> *previous)
 {
     auto &im     = *impl_;
     auto  active = im.active;
     im.active.clear();
+    // Only the molecules that changed, once all were staged
+    const bool part = (changed && previous && changed->size() == im.mols.size() &&
+                       previous->size() == im.mols.size() && !im.stagedAll.empty() && im.stagedAll[0]);
+    if (part)
+    {
+        im.active.assign(im.blocks.size(), 0);
+        for (size_t b = 0; b < im.nblockReplica; b++)
+        {
+            im.active[b] = (*changed)[im.blocks[b].mol];
+        }
+    }
     // The rows on the processor, which the signatures are made of, also if
     // the GPU makes them from the recipes
     im.hostRows = true;
@@ -6375,10 +6396,22 @@ std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField *pd
         }
         return h;
     };
-    const auto           &st = im.staged[0];
-    std::vector<uint64_t> sig(im.mols.size(), 14695981039346656037ULL);
+    const auto           &st    = im.staged[0];
+    const uint64_t        start = 14695981039346656037ULL;
+    std::vector<uint64_t> sig(im.mols.size(), start);
+    if (part)
+    {
+        for (size_t k = 0; k < im.mols.size(); k++)
+        {
+            sig[k] = (*changed)[k] ? start : (*previous)[k];
+        }
+    }
     for (size_t b = 0; b < im.nblockReplica; b++)
     {
+        if (part && !(*changed)[im.blocks[b].mol])
+        {
+            continue;
+        }
         const auto &seg = im.segments[b];
         auto       &h   = sig[im.blocks[b].mol];
         h = hash(h, st.tables.data() + seg.table, seg.ntable*sizeof(float));
@@ -6388,6 +6421,10 @@ std::vector<uint64_t> GpuTrainingSystem::moleculeSignatures(const ForceField *pd
     }
     for (size_t k = 0; k < im.mols.size(); k++)
     {
+        if (part && !(*changed)[k])
+        {
+            continue;
+        }
         for (auto v : im.molValues[k])
         {
             if (v < st.acmValues.size())
@@ -7097,11 +7134,16 @@ bool GpuTrainingSystem::deviationSums(std::vector<std::pair<double, double>> *su
             }
             else if (j == im.devTargets && dev.epot)
             {
+                // The conformations of each molecule first, as
+                // ForceEnergyDevComputer::addGpuDeviations
+                double mw = 0, ml = 0;
                 for (size_t c = 0; c < dev.epotTerms.size(); c += 2)
                 {
-                    sw += dev.epotTerms[c];
-                    sl += dev.epotTerms[c + 1];
+                    mw += dev.epotTerms[c];
+                    ml += dev.epotTerms[c + 1];
                 }
+                sw += mw;
+                sl += ml;
             }
         }
         sums->emplace_back(sw, sl);
@@ -7627,17 +7669,42 @@ bool GpuTrainingSystem::setChain(const GpuChainSetup &setup)
             acmIndex[k] = a - im.acmValues.begin();
         }
     }
+    // A parameter without a value on the GPU is one of the processor only,
+    // unless no molecule depends on it, as that of a particle type that only
+    // molecules of another dataset have: a step that changes it changes
+    // nothing else, its value is kept with those of the chain
+    std::vector<char> used(setup.nparam, 0);
+    for (const auto &deps : setup.deps)
+    {
+        for (auto d : deps)
+        {
+            if (d >= 0 && static_cast<size_t>(d) < setup.nparam)
+            {
+                used[d] = 1;
+            }
+        }
+    }
     size_t none = 0;
     for (size_t k = 0; k < setup.nparam; k++)
     {
-        none += (recipeSlot[k] < 0 && acmIndex[k] < 0) ? 1 : 0;
+        none += (recipeSlot[k] < 0 && acmIndex[k] < 0 && used[k]) ? 1 : 0;
     }
     im.chainMapped = (none == 0 && setup.params.size() == setup.nparam);
+    if (std::getenv("ACT_GPU_CHAIN_WHY"))
+    {
+        size_t unused = 0;
+        for (size_t k = 0; k < setup.nparam; k++)
+        {
+            unused += (recipeSlot[k] < 0 && acmIndex[k] < 0 && !used[k]) ? 1 : 0;
+        }
+        fprintf(stderr, "GPU chain: %zu of %zu parameters have no value on the GPU and no molecule that depends on them\n",
+                unused, setup.nparam);
+    }
     if (none > 0 && std::getenv("ACT_GPU_CHAIN_WHY"))
     {
         for (size_t k = 0; k < setup.nparam && k < setup.params.size(); k++)
         {
-            if (recipeSlot[k] < 0 && acmIndex[k] < 0)
+            if (recipeSlot[k] < 0 && acmIndex[k] < 0 && used[k])
             {
                 fprintf(stderr, "GPU chain: parameter %zu (%g, %s) has no value on the GPU\n", k,
                         setup.params[k] ? setup.params[k]->value() : 0.0,
@@ -7814,21 +7881,84 @@ std::pair<bool, bool> GpuTrainingSystem::Impl::chainChanges(const std::vector<in
     return { q, v };
 }
 
+bool GpuTrainingSystem::chainNarrow() const
+{
+    return gpu::chainNarrow(impl_->system);
+}
+
+bool GpuTrainingSystem::chainNarrowSteps() const
+{
+    return gpu::chainNarrowSteps(impl_->system);
+}
+
+void GpuTrainingSystem::chainPrimeBegin(const ForceField *pd)
+{
+    auto &im = *impl_;
+    // The rows of the values on the GPU, which are those of the parameters
+    // of the chain, see chainCapable, and the molecules without a set kept
+    // of these parameters
+    gpu::chainMarkChanged(im.system, false, false);
+    gpu::updateParameters(im.system, nullptr, nullptr, ONE_4PI_EPS0, pd->epsilonr());
+    gpu::chainSkip(im.system, true);
+}
+
+void GpuTrainingSystem::chainPrimeEnd()
+{
+    gpu::chainPrime(impl_->system);
+}
+
 void GpuTrainingSystem::chainPropose(size_t step, const std::vector<int> &params, const ForceField *pd)
 {
     auto &im = *impl_;
+    im.chainStep = step;
     gpu::chainStepBefore(im.system, step);
     const auto qv = im.chainChanges(params);
     gpu::chainMarkChanged(im.system, qv.first, qv.second);
     // As uploadParameters, all from the values on the GPU
     gpu::updateParameters(im.system, nullptr, nullptr, ONE_4PI_EPS0, pd->epsilonr());
-    gpu::chainSkip(im.system, true);
+    if (gpu::chainNarrowSteps(im.system))
+    {
+        gpu::chainNarrowSkip(im.system, step);
+    }
+    else
+    {
+        gpu::chainSkip(im.system, true);
+    }
+}
+
+void GpuTrainingSystem::chainEvaluateNarrow()
+{
+    auto &im = *impl_;
+    // As ForceComputer::chainEvaluateGpu without shells: the energies once,
+    // and all kernels over the candidates of the step only, apart from
+    // those of the virtual sites and the multipoles, which the masks of the
+    // chain limit to the molecules computed
+    gpu::constructVsites(im.system);
+    const bool forces = deviationForces();
+    im.countFlops(-1, forces ? 0 : 1);
+    gpu::chainNarrowCompute(im.system, im.chainStep, forces);
+    if (forces)
+    {
+        gpu::spreadVsiteForces(im.system, im.mask(-1));
+    }
+    gpu::chainNarrowDeviations(im.system, im.chainStep);
+    if (im.multipolesReady)
+    {
+        gpu::computeMultipoles(im.system, im.mask(-2), nullptr);
+    }
 }
 
 void GpuTrainingSystem::chainFinish(size_t step, const std::vector<int> &params, bool failed)
 {
     auto &im = *impl_;
-    gpu::chainStepAfter(im.system, step, failed);
+    if (gpu::chainNarrowSteps(im.system))
+    {
+        gpu::chainNarrowAfter(im.system, step, failed);
+    }
+    else
+    {
+        gpu::chainStepAfter(im.system, step, failed);
+    }
     if (failed)
     {
         // The relaxation stopped at the displacement, see relax, before the

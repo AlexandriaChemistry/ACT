@@ -308,6 +308,36 @@ void chainStepAfter(System *, size_t, bool)
 {
 }
 
+bool chainNarrow(const System *)
+{
+    return false;
+}
+
+bool chainNarrowSteps(const System *)
+{
+    return false;
+}
+
+void chainPrime(System *)
+{
+}
+
+void chainNarrowSkip(System *, size_t)
+{
+}
+
+void chainNarrowCompute(System *, size_t, bool)
+{
+}
+
+void chainNarrowDeviations(System *, size_t)
+{
+}
+
+void chainNarrowAfter(System *, size_t, bool)
+{
+}
+
 void chainResults(System *, size_t, ChainResults *results)
 {
     *results = ChainResults();

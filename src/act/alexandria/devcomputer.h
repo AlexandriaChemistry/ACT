@@ -550,6 +550,15 @@ public:
                            LossFunction                         lossFunction,
                            std::vector<TargetIncrease>         *increases);
 
+    /*! \brief Replace successive increases of the same target by their sum
+     * Such that adding the increases of a molecule kept from an evaluation
+     * before takes little time, see ACMFitnessComputer::finishHostDeviation.
+     * Adding the sums gives the targets of the increases one by one up to
+     * the rounding of the sums.
+     * \param[inout] increases The increases, see moleculeIncreases
+     */
+    static void sumIncreases(std::vector<TargetIncrease> *increases);
+
     /*! \brief Add increases to the targets, in their order
      * \param[in]    increases The increases, see moleculeIncreases
      * \param[inout] targets   The fitting targets

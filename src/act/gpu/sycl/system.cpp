@@ -868,6 +868,21 @@ public:
     uint64_t                        nshellRecipe_ = 0, nvsiteRecipe_ = 0;
     //! Whether updateRecipeValues gave values of which the rows were not made yet
     bool                            recipeValuesChanged_ = false;
+    /*! \brief Whether the charges of a block may have changed since updateParameters made the parameters of Coulomb
+     * Known on the host, such that the kernels of these parameters are not
+     * started when chargesChanged_ is zero for all blocks, as in the steps
+     * of a chain that change no charge.
+     */
+    bool                            chargesMaybe_ = true;
+    /*! \brief Whether a value of the recipes of the charges may have changed since they were made, see computeChargeRecipes
+     * In the steps of a chain only if the parameter of a replica is such
+     * a value, see chainChargeRecipes, or if chainMarkChanged says so.
+     */
+    bool                            chargeRecipesDue_ = true;
+    //! For each value of the recipes of a replica whether a recipe of a charge uses it, on the host, see createChargeRecipes
+    std::vector<char>               chargeSlotUsedHost_;
+    //! For each parameter of the chain its value of the recipes, on the host, see ChainSystem::recipeSlot
+    std::vector<int32_t>            chainRecipeSlotHost_;
     //! The virtual sites, as on the device
     std::vector<DeviceVsite>        vsitesHost_;
     //! The charge generation, see createAcm
@@ -1228,6 +1243,53 @@ public:
     char                           *chainAccepted_   = nullptr, *chainNewBest_ = nullptr;
     double                         *chainStepChi2_   = nullptr, *chainTrial_ = nullptr;
     double                         *chainBest_       = nullptr;
+    /*! \brief The candidates of the steps of a chain: the molecules that depend on each parameter
+     * A step changes one parameter of each replica, and the molecules that
+     * do not depend on it keep their deviations. With these lists the
+     * kernels of a step run over the work of the candidates of the step
+     * only, instead of over that of all molecules of all replicas, most of
+     * which would stop at once: the time of a step then follows the
+     * molecules that a parameter changes instead of the size of the system.
+     * The lists are those of replica 0, the molecules of the other
+     * replicas follow from them. For each parameter chainCandRow_ has
+     * where its molecules start in chainCandMol_, with one more entry after
+     * the last molecule of each row for the totals. chainCandCum_ has, for
+     * each kind of work (see CandidateKind) one after the other, the work
+     * of the molecules of the row before each entry, such that a work item
+     * finds its molecule by bisection, see CandidateView::find. Of each
+     * step chainCandStart_ has where the work of each replica starts, for
+     * each kind, made on the GPU by chainNarrowBefore; those of the even
+     * and the odd steps apart, such that a step can go over the
+     * candidates of the step before it too. Used if chainNarrow_, for
+     * systems without moving shells and without dimers, see createChain;
+     * for developers, ACT_NO_GPU_CHAIN_NARROW runs the kernels over all
+     * molecules as before.
+     */
+    bool                            chainNarrow_      = false;
+    //! Whether the sets kept were made those of the parameters at the start of the chain, see chainPrime
+    bool                            chainPrimed_      = false;
+    uint32_t                       *chainCandRow_     = nullptr;
+    uint32_t                       *chainCandMol_     = nullptr;
+    uint32_t                       *chainCandCum_     = nullptr;
+    uint64_t                       *chainCandStart_   = nullptr;
+    size_t                          nchainCandEntry_  = 0;
+    //! The molecules of a replica of the chain
+    size_t                          nchainMolReplica_ = 0;
+    //! The work of each kind of the candidates of each parameter, on the host, for the number of work items of the kernels
+    std::vector<uint64_t>           chainCandTotalHost_;
+    //! The parameter of each step of each replica, on the host, see chainSetSteps
+    std::vector<uint32_t>           chainStepParamHost_;
+    //! The parameters of the replicas at the start of the chain, on the host, see chainResults
+    std::vector<double>             chainStartHost_;
+    //! The work items of each kind of the step last made by chainNarrowBefore, and those of the molecules of the step before it
+    std::vector<uint64_t>           chainCandWork_;
+    uint64_t                        chainCandMolBefore_ = 0;
+    //! The blocks of each molecule of the chain, four each: the monomers, the dimer and the structures of the multipoles, -1 if none
+    int32_t                        *chainMolBlocks_   = nullptr;
+    //! Where the chunks of the lists of each block start among those of all, and after the last those of all, see DeviceList::workOffset
+    uint64_t                       *chainBlockWork_   = nullptr;
+    //! The conformations of each molecule with reference forces, on the host, see createDeviations
+    std::vector<uint32_t>           devForceConfHost_;
     /*! \brief The lists and the blocks in use, one after the other, see compactRanges
      * The energy kernel and the force kernel of computeBlocksLow run over
      * the work items of these only, instead of over those of all lists or
@@ -1491,6 +1553,180 @@ inline uint32_t compactRange(const uint64_t *start, const uint32_t *hint, uint64
     }
     return k;
 }
+
+//! The kinds of work of the candidates of a step of the chain, see System::chainCandRow_
+enum CandidateKind : int
+{
+    //! The molecules
+    candMol = 0,
+    //! The chunks of interactions times slots of the lists of their blocks, see DeviceList::workOffset
+    candChunk,
+    //! The slots of their blocks
+    candSlot,
+    //! The particles times slots of their blocks
+    candAtom,
+    //! The conformations of their potential energy
+    candEpot,
+    //! The conformations of their reference forces
+    candForce,
+    //! The values of a set kept
+    candKeep,
+    //! The number of kinds
+    candKinds
+};
+
+//! A work item of a candidate of a step of the chain, see CandidateView::find
+struct CandidateItem
+{
+    //! The molecule, of all replicas, or the block
+    uint64_t index;
+    //! The work item among those of the molecule or the block
+    uint32_t local;
+};
+
+//! The candidates of a step of the chain on the device, for its kernels, see System::chainCandRow_
+struct CandidateView
+{
+    const ChainStep         *steps;
+    const uint32_t          *row;
+    const uint32_t          *mol;
+    const uint32_t          *cum;
+    //! Where the work of each replica starts in this step, for each kind
+    const uint64_t          *start;
+    const int32_t           *molBlocks;
+    const uint64_t          *blockWork;
+    const DeviceSystemBlock *blocks;
+    size_t                   nstep;
+    size_t                   nentry;
+    size_t                   nrep;
+    //! The molecules of a replica
+    size_t                   nmol0;
+    //! The step
+    size_t                   step;
+
+    //! The parameter that the step changes of a replica
+    uint32_t parameter(size_t r) const
+    {
+        return steps[r*nstep + step].param;
+    }
+
+    /*! \brief The molecule of a work item of the step
+     * The result is returned by value: with the address of a variable of
+     * the kernel taken, the compiler may keep it in local memory.
+     * \param[in]  kind  The kind of work
+     * \param[in]  w     The work item, below the number of work items of the kind of the step
+     * \return The molecule, of all replicas, and the work item among those of the molecule
+     */
+    CandidateItem find(int kind, uint64_t w) const
+    {
+        // The last replica that starts at or before the work item: one
+        // without work starts where the next one does
+        const uint64_t *p  = start + kind*(nrep + 1);
+        uint32_t        lo = 0, hi = static_cast<uint32_t>(nrep);
+        while (hi - lo > 1)
+        {
+            uint32_t mid = (lo + hi)/2;
+            if (p[mid] <= w)
+            {
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        const size_t    r = lo;
+        const uint32_t  j = parameter(r);
+        const uint32_t  t = static_cast<uint32_t>(w - p[r]);
+        const uint32_t *c = cum + kind*nentry;
+        // The last molecule of the row that starts at or before it, the
+        // entry after the last molecule has the total
+        lo = row[j];
+        hi = row[j + 1] - 1;
+        while (hi - lo > 1)
+        {
+            uint32_t mid = (lo + hi)/2;
+            if (c[mid] <= t)
+            {
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        return { r*nmol0 + mol[lo], t - c[lo] };
+    }
+
+    //! Whether a molecule is a candidate of the step
+    bool has(size_t m) const
+    {
+        const uint32_t j  = parameter(m/nmol0);
+        const uint32_t m0 = static_cast<uint32_t>(m % nmol0);
+        uint32_t       lo = row[j], hi = row[j + 1] - 1;
+        if (hi == lo)
+        {
+            return false;
+        }
+        while (hi - lo > 1)
+        {
+            uint32_t mid = (lo + hi)/2;
+            if (mol[mid] <= m0)
+            {
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        return mol[lo] == m0;
+    }
+
+    /*! \brief The block of a work item of the chunks, the slots or the particles of the step
+     * \param[in] kind candChunk, candSlot or candAtom
+     * \param[in] w    The work item, below the number of work items of the kind of the step
+     * \return The block and the work item among those of the block
+     */
+    CandidateItem block(int kind, uint64_t w) const
+    {
+        const CandidateItem it    = find(kind, w);
+        uint32_t            found = 0;
+        uint32_t            l     = it.local;
+        bool                done  = false;
+        for (int what = 0; what < 4; what++)
+        {
+            int32_t b = molBlocks[4*it.index + what];
+            if (b < 0 || done)
+            {
+                continue;
+            }
+            uint32_t n = 0;
+            if (kind == candChunk)
+            {
+                n = static_cast<uint32_t>(blockWork[b + 1] - blockWork[b]);
+            }
+            else if (kind == candSlot)
+            {
+                n = blocks[b].nslot;
+            }
+            else
+            {
+                n = blocks[b].natom*blocks[b].nslot;
+            }
+            if (l < n)
+            {
+                found = static_cast<uint32_t>(b);
+                done  = true;
+            }
+            else
+            {
+                l -= n;
+            }
+        }
+        return { found, l };
+    }
+};
 
 /*! \brief The range of the first of each wavefrontSize work items, for findRangeFrom
  * \param[in] sys   The system, which owns the device memory
@@ -2330,6 +2566,7 @@ static void vsitesDirty(System *sys, int64_t block)
 //! The charges of all blocks changed, see System::chargesChanged_
 static void allChargesChanged(System *sys)
 {
+    sys->chargesMaybe_ = true;
     sys->queue_->memset(sys->chargesChanged_, 1, std::max<size_t>(sys->nblock_, 1));
 }
 
@@ -2441,7 +2678,8 @@ void generateAcmCharges(System *sys)
     {
         return;
     }
-    sys->acmChanged_ = false;
+    sys->acmChanged_   = false;
+    sys->chargesMaybe_ = true;
     auto      *queue  = sys->queue_;
     const bool keys   = sys->acmFromChain_ && prepareAcmKeys(sys);
     sys->acmFromChain_ = false;
@@ -3258,6 +3496,21 @@ void createChargeRecipes(System *sys, const ChargeRecipe *charges, size_t n)
     sys->upload(sys->chargeRecipeBlock_, block.data(), block.size());
     sys->queue_->wait_and_throw();
     acmInputChanged(sys);
+    sys->chargeRecipesDue_ = true;
+    sys->chargeSlotUsedHost_.clear();
+    for (size_t i = 0; i < n; i++)
+    {
+        if (charges[i].slot < 0)
+        {
+            continue;
+        }
+        size_t slot = static_cast<size_t>(charges[i].slot);
+        if (slot >= sys->chargeSlotUsedHost_.size())
+        {
+            sys->chargeSlotUsedHost_.resize(slot + 1, 0);
+        }
+        sys->chargeSlotUsedHost_[slot] = 1;
+    }
 }
 
 /*! \brief Write the fixed parts of the charges from the values, see createChargeRecipes
@@ -3265,6 +3518,8 @@ void createChargeRecipes(System *sys, const ChargeRecipe *charges, size_t n)
  */
 static void computeChargeRecipes(System *sys)
 {
+    sys->chargesMaybe_     = true;
+    sys->chargeRecipesDue_ = false;
     uint64_t nv  = sys->nrecipeValue_;
     auto     dC  = sys->chargeRecipes_;
     auto     dF  = sys->recipeFactors_;
@@ -3422,6 +3677,7 @@ void updateRecipeValues(System *sys, const double *values)
     }
     sys->upload(sys->recipeValues_, values, sys->nrecipeValue_*sys->nrecipeReplica_);
     sys->recipeValuesChanged_ = true;
+    sys->chargeRecipesDue_    = true;
     acmInputChanged(sys);
 }
 
@@ -3710,7 +3966,7 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     {
         computeRecipeSets(sys);
     }
-    if (recipes && sys->nchargeRecipe_ > 0)
+    if (recipes && sys->nchargeRecipe_ > 0 && sys->chargeRecipesDue_)
     {
         // The charges are generated again if acmChargesChanged says so
         computeChargeRecipes(sys);
@@ -3737,6 +3993,11 @@ void updateParameters(System *sys, const float *tables, const double *charges,
     if (sys->updateAll_)
     {
         allChargesChanged(sys);
+    }
+    if (!sys->chargesMaybe_)
+    {
+        // No block has charges that changed, see System::chargesMaybe_
+        return;
     }
     uint32_t nl  = sys->nlist_;
     auto     dL  = sys->lists_;
@@ -3829,6 +4090,7 @@ void updateParameters(System *sys, const float *tables, const double *charges,
         }
     });
     queue->memset(dCh, 0, std::max<size_t>(sys->nblock_, 1));
+    sys->chargesMaybe_ = false;
 }
 
 void updateMovingShells(System *sys, const MovingShell *shells, size_t n)
@@ -4004,7 +4266,8 @@ void computeBlocks(System *sys, const char *use, double *const *energies, bool f
 }
 
 static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, const double **energies, bool forces,
-                             double *keep = nullptr, bool shellsOnly = false, const char *slots = nullptr);
+                             double *keep = nullptr, bool shellsOnly = false, const char *slots = nullptr,
+                             const CandidateView *narrow = nullptr, const uint64_t *narrowWork = nullptr);
 
 void computeBlocksInPlace(System *sys, const char *use, const double **energies, bool forces)
 {
@@ -4036,9 +4299,16 @@ void computeBlocksKeep(System *sys, const char *use, bool forces, bool before, b
  *                          energies of these blocks, see computeBlocksKeep
  * \param[in]  slots        If not nullptr, on the device, for each slot of all
  *                          blocks whether its forces are computed
+ * \param[in]  narrow       If not nullptr, the candidates of a step of the chain:
+ *                          the kernels run over their work only, the sums of the
+ *                          lists without shells are made again for those whose
+ *                          parameters changed, see System::listDirty_, the
+ *                          energies are kept and the mask is that of the chain
+ * \param[in]  narrowWork   The work items of each kind of the candidates, see CandidateKind
  */
 static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, const double **energies, bool forces,
-                             double *keep, bool shellsOnly, const char *slots)
+                             double *keep, bool shellsOnly, const char *slots,
+                             const CandidateView *narrow, const uint64_t *narrowWork)
 {
     auto *queue = sys->queue_;
     auto  dU    = sys->deviceMask(use, sys->nblock_);
@@ -4091,7 +4361,7 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
         const bool before   = keep && keep == sys->energiesBefore_ && !shellsOnly;
         auto       dLB      = before ? sys->listBefore_ : nullptr;
         auto       dDirty   = sys->listDirty_;
-        auto       dReuse   = before ? dDirty : nullptr;
+        auto       dReuse   = (before || narrow) ? dDirty : nullptr;
         const auto computed = [=](const DeviceList &l, uint32_t li) -> bool
         {
             if (!dU[l.block] || (shellsOnly && !l.shells))
@@ -4101,8 +4371,134 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
             return l.shells ? (!dLB || dLB[li]) : (!dReuse || dReuse[li]);
         };
         uint64_t nwork = sys->nwork_, nlistSlot = sys->nlistSlot_;
+        // The energy sums of chunk w of the interactions of a list in a slot, see DeviceList::workOffset
+        const auto chunkEnergy = [=](uint32_t li, uint64_t w)
+        {
+            const DeviceList        &l  = dL[li];
+            const DeviceSystemBlock &b  = dB[l.block];
+            uint64_t                 local = w - l.workOffset;
+            uint64_t                 first = local / b.nslot * energyChunk;
+            uint64_t                 last  = sycl::min<uint64_t>(first + energyChunk, l.n);
+            uint64_t                 c  = local % b.nslot;
+            uint64_t                 st = b.stride;
+            const int64_t           *x  = dX + b.xOffset + c;
+            double sum[pairEnergyTerms] = { 0, 0, 0 };
+            for (uint64_t e = first; e < last; e++)
+            {
+                float en[pairEnergyTerms] = { 0, 0, 0 };
+                if (l.bonded)
+                {
+                    const DeviceBond &be = dEnt.bonds[l.entryOffset + e];
+                    float r[3][3], f[4][3];
+                    for (int k = 1; k < 4; k++)
+                    {
+                        for (int d = 0; d < 3; d++)
+                        {
+                            r[k-1][d] = differenceNm(x[(3*be.a[k]+d)*st], x[(3*be.a[0]+d)*st]);
+                        }
+                    }
+                    en[0] = bondedInteraction(static_cast<BondedKernel>(l.kernel),
+                                              entryParams(dEnt, l, l.entryOffset + e, dEnt.bondIndex), r, f);
+                }
+                else
+                {
+                    const DevicePair &pe = dEnt.pairs[l.entryOffset + e];
+                    float rsq = 0;
+                    for (int d = 0; d < 3; d++)
+                    {
+                        float dd = differenceNm(x[(3*pe.i+d)*st], x[(3*pe.j+d)*st]);
+                        rsq += dd*dd;
+                    }
+                    (void) pairInteraction(static_cast<PairKernel>(l.kernel),
+                                           entryParams(dEnt, l, l.entryOffset + e, dEnt.pairIndex), rsq, en);
+                }
+                for (uint32_t t = 0; t < pairEnergyTerms; t++)
+                {
+                    sum[t] += en[t];
+                }
+            }
+            // Over all terms, such that sum stays in registers: with the
+            // number of terms of the list as bound it was in local memory
+            for (uint32_t t = 0; t < pairEnergyTerms; t++)
+            {
+                if (t < l.nterm)
+                {
+                    dEC[t*nwork + w] = sum[t];
+                }
+            }
+        };
+        // The lists of a block, for the sums of the candidates
+        auto dFLn = sys->firstListDev_;
+        if (narrow)
+        {
+            // Over the work of the candidates of the step only, see System::chainCandRow_
+            const CandidateView cv = *narrow;
+            if (narrowWork[candChunk] > 0)
+            {
+                queue->parallel_for(sycl::range<1>(narrowWork[candChunk]), [=](sycl::id<1> id)
+                {
+                    const CandidateItem it = cv.block(candChunk, id[0]);
+                    uint64_t            w  = cv.blockWork[it.index] + it.local;
+                    uint32_t            li = findRangeFrom(dL, nl, w, &DeviceList::workOffset, dHLW);
+                    if (computed(dL[li], li))
+                    {
+                        chunkEnergy(li, w);
+                    }
+                });
+            }
+            if (narrowWork[candSlot] > 0)
+            {
+                // The sums of the lists and then the energy arrays of a slot
+                // of a block, as the two kernels below, in their order
+                queue->parallel_for(sycl::range<1>(narrowWork[candSlot]), [=](sycl::id<1> id)
+                {
+                    const CandidateItem it = cv.block(candSlot, id[0]);
+                    const uint32_t      bi = static_cast<uint32_t>(it.index);
+                    const uint32_t      c  = it.local;
+                    if (!dU[bi])
+                    {
+                        return;
+                    }
+                    const DeviceSystemBlock &b = dB[bi];
+                    for (uint32_t li = dFLn[bi]; li < dFLn[bi+1]; li++)
+                    {
+                        const DeviceList &l = dL[li];
+                        if (c == 0 && dDirty && computed(l, li))
+                        {
+                            // Its sums are made now
+                            dDirty[li] = 0;
+                        }
+                        uint64_t nchunk = (l.n + energyChunk - 1)/energyChunk;
+                        for (uint32_t t = 0; t < pairEnergyTerms; t++)
+                        {
+                            double sum = 0;
+                            for (uint64_t k = 0; t < l.nterm && k < nchunk; k++)
+                            {
+                                sum += dEC[t*nwork + l.workOffset + k*b.nslot + c];
+                            }
+                            dELs[t*nlistSlot + l.listSlotOffset + c] = sum;
+                        }
+                    }
+                    for (uint32_t eidx = 0; eidx < b.nenergy; eidx++)
+                    {
+                        for (uint32_t t = 0; t < pairEnergyTerms; t++)
+                        {
+                            double sum = 0;
+                            for (uint32_t li = dFLn[bi]; li < dFLn[bi+1]; li++)
+                            {
+                                if (dL[li].energyIndex == eidx)
+                                {
+                                    sum += dELs[t*nlistSlot + dL[li].listSlotOffset + c];
+                                }
+                            }
+                            dE[dES[bi] + (eidx*pairEnergyTerms + t)*b.stride + c] = sum;
+                        }
+                    }
+                });
+            }
+        }
         // The energy sums of each chunk of interactions in each slot
-        if (nwork > 0)
+        if (nwork > 0 && !narrow)
         {
             // The sums of the lists without shells are still there if
             // nothing but shells moved, they are summed again below
@@ -4144,62 +4540,11 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                         return;
                     }
                 }
-                const DeviceList        &l  = dL[li];
-                const DeviceSystemBlock &b  = dB[l.block];
-                uint64_t                 local = w - l.workOffset;
-                uint64_t                 first = local / b.nslot * energyChunk;
-                uint64_t                 last  = sycl::min<uint64_t>(first + energyChunk, l.n);
-                uint64_t                 c  = local % b.nslot;
-                uint64_t                 st = b.stride;
-                const int64_t           *x  = dX + b.xOffset + c;
-                double sum[pairEnergyTerms] = { 0, 0, 0 };
-                for (uint64_t e = first; e < last; e++)
-                {
-                    float en[pairEnergyTerms] = { 0, 0, 0 };
-                    if (l.bonded)
-                    {
-                        const DeviceBond &be = dEnt.bonds[l.entryOffset + e];
-                        float r[3][3], f[4][3];
-                        for (int k = 1; k < 4; k++)
-                        {
-                            for (int d = 0; d < 3; d++)
-                            {
-                                r[k-1][d] = differenceNm(x[(3*be.a[k]+d)*st], x[(3*be.a[0]+d)*st]);
-                            }
-                        }
-                        en[0] = bondedInteraction(static_cast<BondedKernel>(l.kernel),
-                                                  entryParams(dEnt, l, l.entryOffset + e, dEnt.bondIndex), r, f);
-                    }
-                    else
-                    {
-                        const DevicePair &pe = dEnt.pairs[l.entryOffset + e];
-                        float rsq = 0;
-                        for (int d = 0; d < 3; d++)
-                        {
-                            float dd = differenceNm(x[(3*pe.i+d)*st], x[(3*pe.j+d)*st]);
-                            rsq += dd*dd;
-                        }
-                        (void) pairInteraction(static_cast<PairKernel>(l.kernel),
-                                               entryParams(dEnt, l, l.entryOffset + e, dEnt.pairIndex), rsq, en);
-                    }
-                    for (uint32_t t = 0; t < pairEnergyTerms; t++)
-                    {
-                        sum[t] += en[t];
-                    }
-                }
-                // Over all terms, such that sum stays in registers: with the
-                // number of terms of the list as bound it was in local memory
-                for (uint32_t t = 0; t < pairEnergyTerms; t++)
-                {
-                    if (t < l.nterm)
-                    {
-                        dEC[t*nwork + w] = sum[t];
-                    }
-                }
+                chunkEnergy(li, w);
             });
         }
         // The sums of each list in each slot, in the order of the interactions
-        if (nlistSlot > 0)
+        if (nlistSlot > 0 && !narrow)
         {
             queue->parallel_for(sycl::range<1>(nlistSlot), [=](sycl::id<1> id)
             {
@@ -4231,7 +4576,7 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
         }
         // The energy arrays of each block: the sums of its lists of the same
         // interaction type, in their order
-        if (sys->nenergyWork_ > 0)
+        if (sys->nenergyWork_ > 0 && !narrow)
         {
             auto dEW = sys->energyWork_;
             auto dFL = sys->firstListDev_;
@@ -4305,7 +4650,26 @@ static void computeBlocksLow(System *sys, const char *use, bool wantEnergies, co
                 dFF[b.xOffset + (3*a+m)*st + c] = ffix[m];
             }
         };
-        if (slots && sys->stalledSlots_)
+        if (narrow)
+        {
+            // Only the particles of the candidates of the step, see System::chainCandRow_
+            const CandidateView cv = *narrow;
+            if (narrowWork[candAtom] > 0)
+            {
+                queue->parallel_for(sycl::range<1>(narrowWork[candAtom]), [=](sycl::id<1> id)
+                {
+                    const CandidateItem it = cv.block(candAtom, id[0]);
+                    if (!dU[it.index])
+                    {
+                        return;
+                    }
+                    const DeviceSystemBlock &b = dB[it.index];
+                    // The particle of this work item, see System::atomOrder_
+                    atomForce(b, it.local % b.nslot, dAO[b.entryAtomOffset + it.local / b.nslot]);
+                });
+            }
+        }
+        else if (slots && sys->stalledSlots_)
         {
             // Only the particles of the slots asked for, one slot after the
             // other, see compactRanges: in the relaxation, those of the slots
@@ -4669,7 +5033,9 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     *nFailed   = 0;
     auto *queue = sys->queue_;
     uint64_t nslotAll = sys->nslotAll_;
-    if (nslotAll == 0)
+    // Without shells that move there is nothing to relax, as for a force
+    // field without polarization
+    if (nslotAll == 0 || sys->nmovingPart_ == 0)
     {
         return;
     }
@@ -5951,6 +6317,11 @@ void createDeviations(System *sys, const DeviationSystem &d)
     sys->devForceTerms_     = sys->allocate<double>(2*sys->devNForceConf_);
     sys->devForceSums_      = sys->allocate<double>(2*d.nforce);
     sys->upload(sys->devForces_, d.forces, d.nforce);
+    sys->devForceConfHost_.resize(d.nforce);
+    for (size_t k = 0; k < d.nforce; k++)
+    {
+        sys->devForceConfHost_[k] = d.forces[k].nconf;
+    }
     sys->upload(sys->devForceReference_, d.forceReference, d.nforceReference);
     sys->upload(sys->devForceHave_, d.forceHave, d.nforceHave);
     sys->upload(sys->devForceAtoms_, d.forceAtoms, d.nforceAtom);
@@ -6045,8 +6416,20 @@ void keepEnergies(System *sys, const char *use, bool before)
     });
 }
 
-void computeDeviations(System *sys, const char *use, double *dimerSums, double *epotTerms,
-                       double *forceSums)
+/*! \brief As computeDeviations, or for the candidates of a step of the chain only
+ * \param[in]  sys        The system
+ * \param[in]  use        Whether to use each block
+ * \param[out] dimerSums  As computeDeviations
+ * \param[out] epotTerms  As computeDeviations
+ * \param[out] forceSums  As computeDeviations
+ * \param[in]  narrow     If not nullptr, the candidates of a step of the chain,
+ *                        see System::chainCandRow_: the terms of the
+ *                        conformations of these only, without dimers, and
+ *                        the sums of the forces are left to chainNarrowAfter
+ * \param[in]  narrowWork The work items of each kind of the candidates
+ */
+static void computeDeviationsLow(System *sys, const char *use, double *dimerSums, double *epotTerms,
+                                 double *forceSums, const CandidateView *narrow, const uint64_t *narrowWork)
 {
     const auto &d       = sys->dev_;
     auto        dU      = sys->deviceMask(use, sys->nblock_);
@@ -6247,12 +6630,11 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
     // The weight and loss of the potential energy of each conformation of each topology
     if (nmc > 0)
     {
-        queue->parallel_for(sycl::range<1>(nmc), [=](sycl::id<1> id)
+        const auto epotTerm = [=](uint64_t gc)
         {
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-            uint64_t                 gc = id[0];
             const DeviationMonomer  &mo = dMo[dMOC[gc]];
             if (!dU[mo.block])
             {
@@ -6279,7 +6661,28 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
             }
             dETe[2*gc]     = wq;
             dETe[2*gc + 1] = lq;
-        });
+        };
+        if (narrow)
+        {
+            // The conformations of the candidates of the step
+            const CandidateView cv  = *narrow;
+            auto                dCM = sys->chainMols_;
+            if (narrowWork[candEpot] > 0)
+            {
+                queue->parallel_for(sycl::range<1>(narrowWork[candEpot]), [=](sycl::id<1> id)
+                {
+                    const CandidateItem it = cv.find(candEpot, id[0]);
+                    epotTerm(dMo[dCM[it.index].monomer].confOffset + it.local);
+                });
+            }
+        }
+        else
+        {
+            queue->parallel_for(sycl::range<1>(nmc), [=](sycl::id<1> id)
+            {
+                epotTerm(id[0]);
+            });
+        }
     }
     // The sum over the conformations of each dimer in order, as addLosses
     if (ndimer > 0 && ntarget > 0 && sys->dimerLocal_)
@@ -6354,12 +6757,11 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
     uint64_t nfc  = sys->devNForceConf_;
     if (nfc > 0)
     {
-        queue->parallel_for(sycl::range<1>(nfc), [=](sycl::id<1> id)
+        const auto forceTerm = [=](uint64_t gc)
         {
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-            uint64_t                 gc = id[0];
             const DeviationForce    &fo = dFo[dFOC[gc]];
             if (!dU[fo.block])
             {
@@ -6390,6 +6792,26 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
             }
             dFTe[2*gc]     = www;
             dFTe[2*gc + 1] = lss;
+        };
+        if (narrow)
+        {
+            // The conformations of the candidates of the step, their sums
+            // are made by chainNarrowAfter
+            const CandidateView cv  = *narrow;
+            auto                dCM = sys->chainMols_;
+            if (narrowWork[candForce] > 0)
+            {
+                queue->parallel_for(sycl::range<1>(narrowWork[candForce]), [=](sycl::id<1> id)
+                {
+                    const CandidateItem it = cv.find(candForce, id[0]);
+                    forceTerm(dFo[dCM[it.index].force].confOffset + it.local);
+                });
+            }
+            return;
+        }
+        queue->parallel_for(sycl::range<1>(nfc), [=](sycl::id<1> id)
+        {
+            forceTerm(id[0]);
         });
         // The sum over the conformations of each molecule in order
         queue->parallel_for(sycl::range<1>(nfo), [=](sycl::id<1> id)
@@ -6440,6 +6862,12 @@ void computeDeviations(System *sys, const char *use, double *dimerSums, double *
     std::copy(hS, hS + nd, dimerSums);
     std::copy(hS + nd, hS + nd + ne, epotTerms);
     std::copy(hS + nd + ne, hS + nd + ne + nf, forceSums);
+}
+
+void computeDeviations(System *sys, const char *use, double *dimerSums, double *epotTerms,
+                       double *forceSums)
+{
+    computeDeviationsLow(sys, use, dimerSums, epotTerms, forceSums, nullptr, nullptr);
 }
 
 void createMultipoles(System *sys, const MultipoleSystem &mp)
@@ -6588,6 +7016,208 @@ void computeMultipoles(System *sys, const char *use, double *sums)
 uint64_t blockAtomOffset(const System *sys, size_t block)
 {
     return sys->blocksHost_[block].atomOffset;
+}
+
+/*! \brief Make the candidates of the steps of the chain, see System::chainCandRow_
+ * Without them, if the molecules of the replicas are not the same one
+ * after the other, with moving shells or with dimers, the kernels of the
+ * steps run over all molecules.
+ * \param[in] sys The system, with the chain
+ * \param[in] c   The chain
+ */
+static void createCandidates(System *sys, const ChainSystem &c)
+{
+    sys->release(sys->chainCandRow_);
+    sys->release(sys->chainCandMol_);
+    sys->release(sys->chainCandCum_);
+    sys->release(sys->chainCandStart_);
+    sys->release(sys->chainMolBlocks_);
+    sys->release(sys->chainBlockWork_);
+    sys->chainNarrow_ = false;
+    sys->chainPrimed_ = false;
+    sys->chainCandTotalHost_.clear();
+    const size_t nrep  = std::max<size_t>(c.nreplica, 1);
+    const size_t nb    = sys->nblock_;
+    const size_t np    = c.nparam;
+    const size_t nmol0 = c.nmol/nrep;
+    if (c.nmol == 0 || c.nmol % nrep != 0 || np == 0 || nb == 0 || sys->nmovingPart_ > 0 || sys->dev_.ndimer > 0 ||
+        std::getenv("ACT_NO_GPU_CHAIN_NARROW"))
+    {
+        return;
+    }
+    // The blocks of each molecule
+    std::vector<int32_t> molBlocks(4*c.nmol, -1);
+    for (size_t b = 0; b < nb; b++)
+    {
+        int32_t m = c.blockMol[b], what = c.blockWhat[b];
+        if (m < 0)
+        {
+            continue;
+        }
+        if (static_cast<size_t>(m) >= c.nmol || what < 0 || what > 3 || molBlocks[4*m + what] >= 0)
+        {
+            return;
+        }
+        molBlocks[4*m + what] = static_cast<int32_t>(b);
+    }
+    // Where the chunks of each block start, those of a block without lists where those of the next
+    std::vector<uint64_t> blockWork(nb + 1, sys->nwork_);
+    for (size_t b = 0; b < nb; b++)
+    {
+        if (sys->firstList_[b] < sys->listsHost_.size())
+        {
+            blockWork[b] = sys->listsHost_[sys->firstList_[b]].workOffset;
+        }
+    }
+    // The work of each kind of each molecule
+    std::vector<uint64_t> work(candKinds*c.nmol, 0);
+    for (size_t m = 0; m < c.nmol; m++)
+    {
+        const auto &cm = c.mols[m];
+        uint64_t   *w  = work.data() + candKinds*m;
+        w[candMol]     = 1;
+        for (int what = 0; what < 4; what++)
+        {
+            int32_t b = molBlocks[4*m + what];
+            if (b >= 0)
+            {
+                const auto &db = sys->blocksHost_[b];
+                w[candChunk]  += blockWork[b + 1] - blockWork[b];
+                w[candSlot]   += db.nslot;
+                w[candAtom]   += static_cast<uint64_t>(db.natom)*db.nslot;
+            }
+        }
+        w[candEpot]  = cm.monomer >= 0 ? cm.nepot : 0;
+        w[candForce] = (cm.force >= 0 && static_cast<size_t>(cm.force) < sys->devForceConfHost_.size())
+            ? sys->devForceConfHost_[cm.force] : 0;
+        w[candKeep]  = sys->chainSizeHost_[m];
+    }
+    // The molecules of each replica as those of replica 0
+    for (size_t m = nmol0; m < c.nmol; m++)
+    {
+        const auto &cm = c.mols[m], &c0 = c.mols[m % nmol0];
+        if (cm.replica != m/nmol0 || cm.depOffset != c0.depOffset || cm.ndep != c0.ndep || cm.skippable != c0.skippable ||
+            !std::equal(work.begin() + candKinds*m, work.begin() + candKinds*(m + 1), work.begin() + candKinds*(m % nmol0)))
+        {
+            return;
+        }
+    }
+    // The molecules of replica 0 that depend on each parameter, in their
+    // order, and those that are always computed, see ChainMolecule::skippable
+    std::vector<std::vector<uint32_t>> rows(np);
+    for (size_t m = 0; m < nmol0; m++)
+    {
+        const auto &cm = c.mols[m];
+        if (cm.replica != 0)
+        {
+            return;
+        }
+        for (size_t j = 0; j < np && !cm.skippable; j++)
+        {
+            rows[j].push_back(static_cast<uint32_t>(m));
+        }
+        for (uint32_t i = 0; i < cm.ndep && cm.skippable; i++)
+        {
+            uint32_t d = c.deps[cm.depOffset + i];
+            if (d < np && (rows[d].empty() || rows[d].back() != m))
+            {
+                rows[d].push_back(static_cast<uint32_t>(m));
+            }
+        }
+    }
+    size_t nentry = 0;
+    for (auto &row : rows)
+    {
+        // A parameter listed twice by a molecule
+        std::sort(row.begin(), row.end());
+        row.erase(std::unique(row.begin(), row.end()), row.end());
+        nentry += row.size() + 1;
+    }
+    std::vector<uint32_t> rowStart(np + 1, 0), mol(nentry, 0), cum(candKinds*nentry, 0);
+    sys->chainCandTotalHost_.assign(candKinds*np, 0);
+    size_t e = 0;
+    for (size_t j = 0; j < np; j++)
+    {
+        rowStart[j] = static_cast<uint32_t>(e);
+        uint64_t total[candKinds] = { 0 };
+        for (size_t i = 0; i <= rows[j].size(); i++, e++)
+        {
+            for (int k = 0; k < candKinds; k++)
+            {
+                if (total[k] > std::numeric_limits<uint32_t>::max())
+                {
+                    sys->chainCandTotalHost_.clear();
+                    return;
+                }
+                cum[k*nentry + e] = static_cast<uint32_t>(total[k]);
+            }
+            if (i < rows[j].size())
+            {
+                mol[e] = rows[j][i];
+                for (int k = 0; k < candKinds; k++)
+                {
+                    total[k] += work[candKinds*rows[j][i] + k];
+                }
+            }
+        }
+        for (int k = 0; k < candKinds; k++)
+        {
+            sys->chainCandTotalHost_[k*np + j] = total[k];
+        }
+    }
+    rowStart[np] = static_cast<uint32_t>(e);
+    sys->nchainCandEntry_  = nentry;
+    sys->nchainMolReplica_ = nmol0;
+    sys->chainCandRow_     = sys->allocate<uint32_t>(np + 1);
+    sys->chainCandMol_     = sys->allocate<uint32_t>(nentry);
+    sys->chainCandCum_     = sys->allocate<uint32_t>(candKinds*nentry);
+    sys->chainCandStart_   = sys->allocate<uint64_t>(2*candKinds*(nrep + 1));
+    sys->chainMolBlocks_   = sys->allocate<int32_t>(4*c.nmol);
+    sys->chainBlockWork_   = sys->allocate<uint64_t>(nb + 1);
+    sys->upload(sys->chainCandRow_, rowStart.data(), np + 1);
+    sys->upload(sys->chainCandMol_, mol.data(), nentry);
+    sys->upload(sys->chainCandCum_, cum.data(), candKinds*nentry);
+    sys->upload(sys->chainMolBlocks_, molBlocks.data(), 4*c.nmol);
+    sys->upload(sys->chainBlockWork_, blockWork.data(), nb + 1);
+    sys->queue_->memset(sys->chainCandStart_, 0, 2*candKinds*(nrep + 1)*sizeof(uint64_t));
+    sys->queue_->wait_and_throw();
+    sys->chainNarrow_ = true;
+    if (std::getenv("ACT_GPU_SYSTEM_INFO"))
+    {
+        // For developers: the part of the system that a step computes on average
+        double mean[candKinds] = { 0 };
+        for (int k = 0; k < candKinds; k++)
+        {
+            for (size_t j = 0; j < np; j++)
+            {
+                mean[k] += static_cast<double>(sys->chainCandTotalHost_[k*np + j])/np;
+            }
+        }
+        fprintf(stderr, "GPU chain: candidates of a parameter on average %.1f of %zu molecules, %.0f of %lu chunks, "
+                "%.0f of %lu particles times slots\n", mean[candMol], nmol0, mean[candChunk],
+                static_cast<unsigned long>(sys->nwork_/nrep), mean[candAtom],
+                static_cast<unsigned long>(sys->natomWork_/nrep));
+    }
+}
+
+//! The candidates of a step of the chain, see System::chainCandRow_
+static CandidateView candidateView(const System *sys, size_t step)
+{
+    CandidateView v;
+    v.steps     = sys->chainSteps_;
+    v.row       = sys->chainCandRow_;
+    v.mol       = sys->chainCandMol_;
+    v.cum       = sys->chainCandCum_;
+    v.start     = sys->chainCandStart_ ? sys->chainCandStart_ + (step & 1)*candKinds*(sys->nchainReplica_ + 1) : nullptr;
+    v.molBlocks = sys->chainMolBlocks_;
+    v.blockWork = sys->chainBlockWork_;
+    v.blocks    = sys->blocks_;
+    v.nstep     = sys->nchainStep_;
+    v.nentry    = sys->nchainCandEntry_;
+    v.nrep      = sys->nchainReplica_;
+    v.nmol0     = sys->nchainMolReplica_;
+    v.step      = step;
+    return v;
 }
 
 void createChain(System *sys, const ChainSystem &c)
@@ -6743,7 +7373,8 @@ void createChain(System *sys, const ChainSystem &c)
                 switch (c.terms[t].kind)
                 {
                 case chainTermDimer:  n = cm.dimer >= 0 ? 1 : 0; break;
-                case chainTermEpot:   n = cm.monomer >= 0 ? cm.nepot : 0; break;
+                // The sums over its conformations, see ChainView::gatherPair
+                case chainTermEpot:   n = cm.monomer >= 0 ? 1 : 0; break;
                 case chainTermBounds: n = 1; break;
                 case chainTermMultipole: n = cm.multipole ? 1 : 0; break;
                 case chainTermForce:  n = cm.force >= 0 ? 1 : 0; break;
@@ -6776,6 +7407,8 @@ void createChain(System *sys, const ChainSystem &c)
     {
         std::vector<int32_t> none(c.nparam, -1);
         sys->upload(sys->chainRecipeSlot_, c.recipeSlot ? c.recipeSlot : none.data(), c.nparam);
+        sys->chainRecipeSlotHost_.assign(c.recipeSlot ? c.recipeSlot : none.data(),
+                                         (c.recipeSlot ? c.recipeSlot : none.data()) + c.nparam);
         sys->upload(sys->chainAcmIndex_, c.acmIndex ? c.acmIndex : none.data(), c.nparam);
         sys->queue_->wait_and_throw();
     }
@@ -6792,6 +7425,7 @@ void createChain(System *sys, const ChainSystem &c)
     sys->queue_->memset(sys->chainActive_, 1, std::max<size_t>(c.nmol, 1));
     sys->queue_->memset(sys->chainHit_, 0xff, std::max<size_t>(c.nmol, 1)*sizeof(int32_t));
     sys->queue_->wait_and_throw();
+    createCandidates(sys, c);
 }
 
 size_t chainEntrySize(const System *sys, size_t mol)
@@ -6801,6 +7435,7 @@ size_t chainEntrySize(const System *sys, size_t mol)
 
 void chainSetCache(System *sys, const double *values, const char *valid)
 {
+    sys->chainPrimed_ = false;
     if (sys->chainCacheSize_ > 0)
     {
         sys->queue_->memcpy(sys->chainCache_, values, sys->chainCacheSize_*sizeof(double));
@@ -6831,9 +7466,12 @@ void chainSetParameters(System *sys, const double *params)
     {
         sys->queue_->memcpy(sys->chainParams_, params, sys->nchainReplica_*sys->nchainParam_*sizeof(double));
         sys->queue_->wait_and_throw();
+        // Those at the start of the steps, see chainResults
+        sys->chainStartHost_.assign(params, params + sys->nchainReplica_*sys->nchainParam_);
     }
     // The parameters are no longer those of the keys of the charges
     acmInputChanged(sys);
+    sys->chainPrimed_ = false;
 }
 
 void chainApply(System *sys, int param, bool charges, bool vsites)
@@ -6871,11 +7509,14 @@ void chainApply(System *sys, int param, bool charges, bool vsites)
     // the GPU may change here without a change of a parameter of the chain
     acmInputChanged(sys);
     chainMarkChanged(sys, charges, vsites);
+    sys->chargeRecipesDue_ = true;
 }
 
 void chainMarkChanged(System *sys, bool charges, bool vsites)
 {
     sys->recipeValuesChanged_ = sys->nrowRecipe_ > 0;
+    // The charges of the recipes only from a parameter of the charges
+    sys->chargeRecipesDue_    = sys->chargeRecipesDue_ || charges;
     // Until updateParameters made them; only if the GPU constructs the
     // virtual sites, see createAcmVsites
     if (vsites && sys->acmVsites_ != nullptr)
@@ -6944,6 +7585,13 @@ void chainSetSteps(System *sys, const ChainStep *steps, size_t nstep,
         state.insert(state.end(), { chi2[r], bestChi2[r], haveBest[r] ? 1.0 : 0.0, 0.0 });
     }
     sys->upload(sys->chainSteps_, steps, nrep*nstep);
+    sys->chainStepParamHost_.resize(nrep*nstep);
+    for (size_t i = 0; i < nrep*nstep; i++)
+    {
+        sys->chainStepParamHost_[i] = steps[i].param;
+    }
+    sys->chainCandWork_.assign(candKinds, 0);
+    sys->chainCandMolBefore_ = 0;
     sys->upload(sys->chainStepSize_, stepSize, np);
     sys->upload(sys->chainLower_, lower, np);
     sys->upload(sys->chainUpper_, upper, np);
@@ -6992,6 +7640,29 @@ void chainResults(System *sys, size_t replica, ChainResults *r)
     r->finalChi2 = state[0];
     r->bestChi2  = state[1];
     r->haveBest  = state[2] != 0;
+    if (chainNarrowSteps(sys) && sys->chainStartHost_.size() >= p0 + np && sys->chainStepParamHost_.size() >= s0 + n)
+    {
+        // The parameters with the lowest chi squared are not copied in each
+        // step then: those after the last step that gave one
+        std::vector<double> current(sys->chainStartHost_.begin() + p0, sys->chainStartHost_.begin() + p0 + np);
+        r->best     = current;
+        size_t last = n;
+        for (size_t s = 0; s < n; s++)
+        {
+            last = r->newBest[s] ? s : last;
+        }
+        for (size_t s = 0; last < n && s <= last; s++)
+        {
+            if (r->accepted[s])
+            {
+                current[sys->chainStepParamHost_[s0 + s]] = r->trial[s];
+            }
+        }
+        if (last < n)
+        {
+            r->best = current;
+        }
+    }
 }
 
 //! The device data of the chain, for its kernels, see createChain
@@ -7140,7 +7811,7 @@ struct ChainView
             }
             else if (kind == chainTermEpot)
             {
-                n = cm.monomer >= 0 ? cm.nepot : 0;
+                n = cm.monomer >= 0 ? 1 : 0;
             }
             else if (kind == chainTermBounds)
             {
@@ -7182,10 +7853,20 @@ struct ChainView
         }
         else if (term.kind == chainTermEpot)
         {
-            const double *v = fresh ? epotTerms + 2*cm.epotOffset
-                                    : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0);
-            g[0] = v[2*c];
-            g[1] = v[2*c + 1];
+            // The terms of the conformations of the molecule summed in
+            // their order, as ForceEnergyDevComputer::addGpuDeviations: the
+            // sum of a term over the molecules then takes a pair for each
+            // molecule instead of one for each conformation
+            const double *v  = fresh ? epotTerms + 2*cm.epotOffset
+                                     : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0);
+            double        sw = 0, sl = 0;
+            for (uint32_t k = 0; k < cm.nepot; k++)
+            {
+                sw += v[2*k];
+                sl += v[2*k + 1];
+            }
+            g[0] = sw;
+            g[1] = sl;
         }
         else if (term.kind == chainTermBounds)
         {
@@ -7499,6 +8180,137 @@ struct ChainView
         }
         e0[i] = boundNow[m];
     }
+
+    //! The pairs of weight and loss of a molecule for each term from a set kept, as gatherPair for a molecule that is not computed
+    void gatherKept(size_t m, const double *kept) const
+    {
+        const ChainMolecule &cm = mols[m];
+        uint64_t             sz = size(m);
+        for (uint32_t t = 0; t < nterm; t++)
+        {
+            const ChainTerm &term = terms[t];
+            double          *g    = gather + 2*pos[t*nmol + m];
+            if (term.kind == chainTermDimer && cm.dimer >= 0)
+            {
+                const double *v = kept + cm.ndep + 2*term.index;
+                g[0] = v[0];
+                g[1] = v[1];
+            }
+            else if (term.kind == chainTermEpot && cm.monomer >= 0)
+            {
+                // As gatherPair
+                const double *v  = kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0);
+                double        sw = 0, sl = 0;
+                for (uint32_t k = 0; k < cm.nepot; k++)
+                {
+                    sw += v[2*k];
+                    sl += v[2*k + 1];
+                }
+                g[0] = sw;
+                g[1] = sl;
+            }
+            else if (term.kind == chainTermBounds)
+            {
+                g[0] = 1;
+                g[1] = kept[sz - 1];
+            }
+            else if (term.kind == chainTermMultipole && cm.multipole)
+            {
+                const double *v = kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0) + (cm.monomer >= 0 ? 2*cm.nepot : 0);
+                g[0] = v[2*term.index];
+                g[1] = v[2*term.index + 1];
+            }
+            else if (term.kind == chainTermForce && cm.force >= 0)
+            {
+                const double *v = kept + forceAt(m);
+                g[0] = v[0];
+                g[1] = v[1];
+            }
+        }
+    }
+
+    //! Value i of the set of the deviations of a molecule computed now, as keepEntry keeps it
+    double freshValue(size_t m, uint64_t i, int64_t param, double value) const
+    {
+        const ChainMolecule &cm = mols[m];
+        uint64_t             k  = i;
+        if (k < cm.ndep)
+        {
+            uint32_t d = deps[cm.depOffset + k];
+            return (static_cast<int64_t>(d) == param) ? value : params[cm.replica*nparam + d];
+        }
+        k -= cm.ndep;
+        if (cm.dimer >= 0)
+        {
+            if (k < 2*ntarget)
+            {
+                return dimerSums[2*static_cast<uint64_t>(cm.dimer)*ntarget + k];
+            }
+            k -= 2*ntarget;
+        }
+        if (cm.monomer >= 0)
+        {
+            if (k < 2*cm.nepot)
+            {
+                return epotTerms[2*cm.epotOffset + k];
+            }
+            k -= 2*cm.nepot;
+        }
+        if (cm.multipole)
+        {
+            if (k < 4)
+            {
+                return multipoles[4*m + k];
+            }
+            k -= 4;
+        }
+        if (cm.force >= 0 && k < 2)
+        {
+            return forceSums[2*static_cast<uint64_t>(cm.force) + k];
+        }
+        return boundNow[m];
+    }
+
+    /*! \brief Keep value i of the deviations of a candidate of a step, once the step is accepted or rejected
+     * The first set kept of each molecule is that of the parameters of its
+     * replica, before and after each step, such that a molecule that does
+     * not depend on the parameter of a step needs nothing, see
+     * System::chainCandRow_, and a candidate is computed unless the value
+     * of the parameter did not change, see chainNarrowSkip. Of a molecule
+     * computed, an accepted step moves the first set to the second and
+     * keeps the deviations as the first, a rejected one keeps nothing: its
+     * values are not tried again. The pairs of weight and loss of a
+     * rejected step are made those of the first set again, by the work
+     * item of the first value.
+     * \param[in] m        The molecule
+     * \param[in] i        The value in the set kept, below size(m)
+     * \param[in] param    The parameter of the step
+     * \param[in] value    Its value tried
+     * \param[in] accepted Whether the step was accepted
+     */
+    void keepStep(size_t m, uint64_t i, int64_t param, double value, bool accepted) const
+    {
+        double *e0 = cache + entry[m];
+        if (!accepted)
+        {
+            if (i == 0)
+            {
+                gatherKept(m, e0);
+            }
+            return;
+        }
+        if (active[m])
+        {
+            double *e1 = e0 + size(m);
+            e1[i]      = e0[i];
+            e0[i]      = freshValue(m, i, param, value);
+            if (i == 0)
+            {
+                valid[2*m + 1] = valid[2*m];
+                valid[2*m]     = 1;
+            }
+        }
+    }
 };
 
 //! The view of the chain of a system
@@ -7548,6 +8360,8 @@ static ChainView chainView(System *sys)
 //! The work items of a group of the sums of the terms of the chain, and the pairs of a chunk, see ChainView::termSumLocal
 static constexpr uint32_t termGroupSize = 64;
 
+static void chainTermSums(System *sys);
+
 /*! \brief The bounds of the molecules and the weighted chi squared of each term, on the GPU
  * The values of the molecules are gathered in parallel, each term is
  * summed in the order of the molecules by a thread of its own, such that
@@ -7593,6 +8407,13 @@ static void chainSums(System *sys)
             v.gatherOf(id[0]);
         });
     }
+    chainTermSums(sys);
+}
+
+//! The weighted chi squared of each term of each replica from the pairs gathered, see chainSums
+static void chainTermSums(System *sys)
+{
+    auto v = chainView(sys);
     if (v.nterm > 0 && sys->termLocal_)
     {
         // A work-group for each term of each replica, see ChainView::termSumLocal
@@ -7750,8 +8571,28 @@ void chainComputeChi2(System *sys, bool keep)
     }
 }
 
+/*! \brief Have the charges of the recipes made again if the parameter of a step is a value of them, see System::chargeRecipesDue_
+ * Before the evaluation of the step, and after it for the value of a rejected change.
+ * \param[in] sys  The system
+ * \param[in] step The step
+ */
+static void chainChargeRecipes(System *sys, size_t step)
+{
+    size_t nstep = sys->nchainStep_;
+    for (size_t r = 0; r < sys->nchainReplica_ && !sys->chargeRecipesDue_ && sys->nchargeRecipe_ > 0; r++)
+    {
+        uint32_t j    = sys->chainStepParamHost_[r*nstep + step];
+        int32_t  slot = j < sys->chainRecipeSlotHost_.size() ? sys->chainRecipeSlotHost_[j] : -1;
+        if (slot >= 0 && static_cast<size_t>(slot) < sys->chargeSlotUsedHost_.size() && sys->chargeSlotUsedHost_[static_cast<size_t>(slot)])
+        {
+            sys->chargeRecipesDue_ = true;
+        }
+    }
+}
+
 void chainStepBefore(System *sys, size_t step)
 {
+    chainChargeRecipes(sys, step);
     // The change of the parameter of each replica, as MCMCMutator::changeParam,
     // and its values, as chainApply
     auto   dS   = sys->chainSteps_;
@@ -7769,11 +8610,44 @@ void chainStepBefore(System *sys, size_t step)
     size_t np   = sys->nchainParam_, nstep = sys->nchainStep_;
     size_t nrv  = sys->nchainRecipeValue_, nav = sys->nchainAcmValue_;
     size_t nrep = sys->nchainReplica_;
-    sys->queue_->parallel_for(sycl::range<1>(nrep), [=](sycl::id<1> id)
+    // With the candidates of the steps, one more work item for each kind of
+    // work: where that of each replica starts in this step, see
+    // System::chainCandStart_, and their numbers for the kernels
+    const bool          narrow = chainNarrowSteps(sys);
+    const CandidateView cv     = candidateView(sys, step);
+    auto                dCS    = narrow ? sys->chainCandStart_ + (step & 1)*candKinds*(nrep + 1) : nullptr;
+    if (narrow)
+    {
+        sys->chainCandMolBefore_ = step > 0 ? sys->chainCandWork_[candMol] : 0;
+        for (int k = 0; k < candKinds; k++)
+        {
+            uint64_t total = 0;
+            for (size_t r = 0; r < nrep; r++)
+            {
+                total += sys->chainCandTotalHost_[k*np + sys->chainStepParamHost_[r*nstep + step]];
+            }
+            sys->chainCandWork_[k] = total;
+        }
+    }
+    sys->queue_->parallel_for(sycl::range<1>(nrep + (narrow ? candKinds : 0)), [=](sycl::id<1> id)
     {
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
+        if (id[0] >= nrep)
+        {
+            const size_t    k   = id[0] - nrep;
+            uint64_t       *p   = dCS + k*(nrep + 1);
+            const uint32_t *c   = cv.cum + k*cv.nentry;
+            uint64_t        sum = 0;
+            p[0] = 0;
+            for (size_t r = 0; r < nrep; r++)
+            {
+                sum     += c[cv.row[cv.parameter(r) + 1] - 1];
+                p[r + 1] = sum;
+            }
+            return;
+        }
         size_t           r   = id[0];
         size_t           rs  = r*nstep + step;
         const ChainStep &st  = dS[rs];
@@ -7805,8 +8679,15 @@ void chainStepBefore(System *sys, size_t step)
     });
 }
 
-void chainStepAfter(System *sys, size_t step, bool failed)
+/*! \brief Accept or reject the step of each replica, from the weighted chi squared of its terms, see chainStepAfter
+ * \param[in] sys    The system
+ * \param[in] step   The step
+ * \param[in] failed Whether the evaluation failed
+ */
+static void chainAccept(System *sys, size_t step, bool failed)
 {
+    // The value of a rejected change is that from before again
+    chainChargeRecipes(sys, step);
     auto   v    = chainView(sys);
     auto   dS   = sys->chainSteps_;
     auto   dT   = sys->chainTemp_;
@@ -7814,18 +8695,12 @@ void chainStepAfter(System *sys, size_t step, bool failed)
     auto   dAcc = sys->chainAccepted_;
     auto   dNB  = sys->chainNewBest_;
     auto   dSC  = sys->chainStepChi2_;
-    auto   dB   = sys->chainBest_;
-    auto   dTr  = sys->chainTrial_;
     auto   dRS  = sys->chainRecipeSlot_;
     auto   dAI  = sys->chainAcmIndex_;
     auto   dRV  = sys->recipeValues_;
     auto   dAV  = sys->acmValues_;
     size_t np   = sys->nchainParam_, nstep = sys->nchainStep_;
     size_t nrv  = sys->nchainRecipeValue_, nav = sys->nchainAcmValue_;
-    // The bounds and the sums of the terms in parallel: one thread for all
-    // is slow, in particular on the MI250X (BFdb 6P on dardel 295 s against
-    // 244 s with the bounds alone)
-    chainSums(sys);
     // For each replica the chi squared, the Metropolis criterion and the value
     // of a rejected change, as chainComputeChi2, MCMCMutator::finishStep and chainApply
     sys->queue_->parallel_for(sycl::range<1>(v.nreplica), [=](sycl::id<1> id)
@@ -7861,7 +8736,7 @@ void chainStepAfter(System *sys, size_t step, bool failed)
             state[0] = curr;
             if (state[2] == 0 || curr < state[1])
             {
-                // The parameters are copied to dB below
+                // The parameters are copied by chainStepAfter, or made by chainResults
                 state[1] = curr;
                 state[2] = 1;
                 dNB[rs]  = 1;
@@ -7881,6 +8756,21 @@ void chainStepAfter(System *sys, size_t step, bool failed)
             }
         }
     });
+}
+
+void chainStepAfter(System *sys, size_t step, bool failed)
+{
+    auto   v    = chainView(sys);
+    auto   dS   = sys->chainSteps_;
+    auto   dNB  = sys->chainNewBest_;
+    auto   dB   = sys->chainBest_;
+    auto   dTr  = sys->chainTrial_;
+    size_t np   = sys->nchainParam_, nstep = sys->nchainStep_;
+    // The bounds and the sums of the terms in parallel: one thread for all
+    // is slow, in particular on the MI250X (BFdb 6P on dardel 295 s against
+    // 244 s with the bounds alone)
+    chainSums(sys);
+    chainAccept(sys, step, failed);
     // The parameters of each replica with a new best, a work item each:
     // those of an accepted step, which keeps them
     if (np > 0)
@@ -7920,6 +8810,153 @@ void chainStepAfter(System *sys, size_t step, bool failed)
                 v.keep(m, j, dTr[rs]);
             });
         }
+    }
+}
+
+bool chainNarrow(const System *sys)
+{
+    return sys->chainNarrow_;
+}
+
+bool chainNarrowSteps(const System *sys)
+{
+    return sys->chainNarrow_ && sys->chainPrimed_;
+}
+
+void chainPrime(System *sys)
+{
+    if (!sys->chainNarrow_)
+    {
+        return;
+    }
+    // The deviations of the molecules computed and the pairs of weight and
+    // loss of all, the first set kept of each molecule that of its parameters
+    chainComputeChi2(sys, true);
+    // No molecule is computed until a step says so, see chainNarrowSkip
+    sys->queue_->memset(sys->chainMasks_, 0, std::max<size_t>(3*sys->nblock_, 1));
+    sys->queue_->memset(sys->chainActive_, 0, std::max<size_t>(sys->nchainMol_, 1));
+    sys->queue_->memset(sys->chainHit_, 0, std::max<size_t>(sys->nchainMol_, 1)*sizeof(int32_t));
+    sys->chainPrimed_ = true;
+}
+
+void chainNarrowSkip(System *sys, size_t step)
+{
+    auto                v    = chainView(sys);
+    const CandidateView cv   = candidateView(sys, step);
+    const CandidateView cp   = candidateView(sys, step > 0 ? step - 1 : 0);
+    const uint64_t      ncur = sys->chainCandWork_[candMol], nprev = sys->chainCandMolBefore_;
+    auto                dMB  = sys->chainMolBlocks_;
+    auto                dSt  = sys->chainState_;
+    size_t              np   = sys->nchainParam_;
+    if (ncur + nprev == 0)
+    {
+        return;
+    }
+    // The candidates of this step, which are computed unless the value of
+    // the parameter of the step is that from before: the first set kept has
+    // the parameters before the step, see ChainView::keepStep, and of those
+    // only that of the step changed. Then those of the step before, which
+    // are computed no longer, unless they are candidates of this step too.
+    sys->queue_->parallel_for(sycl::range<1>(ncur + nprev), [=](sycl::id<1> id)
+    {
+        const uint64_t w   = id[0];
+        const bool     cur = w < ncur;
+        const size_t   m   = cur ? cv.find(candMol, w).index : cp.find(candMol, w - ncur).index;
+        if (!cur && cv.has(m))
+        {
+            return;
+        }
+        int  h   = 0;
+        char act = 0;
+        if (cur)
+        {
+            const size_t r = v.mols[m].replica;
+            h   = v.params[r*np + cv.parameter(r)] == dSt[4*r + 3] ? 0 : -1;
+            act = v.activeOf(m, h, true) ? 1 : 0;
+        }
+        v.hit[m]    = h;
+        v.active[m] = act;
+        for (int what = 0; what < 4; what++)
+        {
+            int32_t b = dMB[4*m + what];
+            if (b >= 0)
+            {
+                // As chainSkip
+                v.masks[b]              = act;
+                v.masks[v.nblock + b]   = (act && what != 2) ? 1 : 0;
+                v.masks[2*v.nblock + b] = (act && what == 2) ? 1 : 0;
+            }
+        }
+    });
+}
+
+void chainNarrowCompute(System *sys, size_t step, bool forces)
+{
+    const CandidateView cv = candidateView(sys, step);
+    computeBlocksLow(sys, chainMask(sys, -1), true, nullptr, forces, sys->energiesAfter_, false, nullptr,
+                     &cv, sys->chainCandWork_.data());
+}
+
+void chainNarrowDeviations(System *sys, size_t step)
+{
+    const CandidateView cv = candidateView(sys, step);
+    computeDeviationsLow(sys, chainMask(sys, -1), nullptr, nullptr, nullptr, &cv, sys->chainCandWork_.data());
+}
+
+void chainNarrowAfter(System *sys, size_t step, bool failed)
+{
+    auto                v     = chainView(sys);
+    const CandidateView cv    = candidateView(sys, step);
+    const uint64_t      nmol  = sys->chainCandWork_[candMol], nkeep = sys->chainCandWork_[candKeep];
+    size_t              nstep = sys->nchainStep_;
+    if (!failed && nmol > 0)
+    {
+        // Of each candidate the sums of its forces over its conformations
+        // in order, as computeDeviations, its bound and its pairs of weight
+        // and loss, as chainSums
+        auto dFo  = sys->devForces_;
+        auto dFTe = sys->devForceTerms_;
+        auto dFSu = sys->devForceSums_;
+        sys->queue_->parallel_for(sycl::range<1>(nmol), [=](sycl::id<1> id)
+        {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+            const size_t         m  = cv.find(candMol, id[0]).index;
+            const ChainMolecule &cm = v.mols[m];
+            if (v.active[m] && cm.force >= 0)
+            {
+                const DeviationForce &fo = dFo[cm.force];
+                double                sw = 0, sl = 0;
+                for (uint64_t c = 0; c < fo.nconf; c++)
+                {
+                    sw += dFTe[2*(fo.confOffset + c)];
+                    sl += dFTe[2*(fo.confOffset + c) + 1];
+                }
+                dFSu[2*static_cast<uint64_t>(cm.force)]     = sw;
+                dFSu[2*static_cast<uint64_t>(cm.force) + 1] = sl;
+            }
+            v.gatherOf(m);
+        });
+    }
+    if (!failed)
+    {
+        chainTermSums(sys);
+    }
+    chainAccept(sys, step, failed);
+    // The deviations of a failed evaluation are not those of its values,
+    // and its pairs of weight and loss were not gathered
+    if (!failed && nkeep > 0)
+    {
+        auto dS   = sys->chainSteps_;
+        auto dTr  = sys->chainTrial_;
+        auto dAcc = sys->chainAccepted_;
+        sys->queue_->parallel_for(sycl::range<1>(nkeep), [=](sycl::id<1> id)
+        {
+            const CandidateItem it = cv.find(candKeep, id[0]);
+            size_t              rs = v.mols[it.index].replica*nstep + step;
+            v.keepStep(it.index, it.local, dS[rs].param, dTr[rs], dAcc[rs] != 0);
+        });
     }
 }
 
