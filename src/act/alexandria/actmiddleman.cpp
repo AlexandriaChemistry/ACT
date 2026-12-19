@@ -57,6 +57,45 @@ ACTMiddleMan::~ACTMiddleMan()
     }
 }
 
+void sendPoints(const CommunicationRecord                    *cr,
+                int                                           dest,
+                const std::vector<std::pair<size_t, double>> &points)
+{
+    std::vector<double> index, value;
+    for (const auto &point : points)
+    {
+        index.push_back(static_cast<double>(point.first));
+        value.push_back(point.second);
+    }
+    cr->send(dest, index);
+    cr->send(dest, value);
+}
+
+/*! \brief Compute the points that the master sends after the task, see sendPoints, and send their chi-squared back
+ * \param[in] msghandler The message and status handler
+ * \param[in] cr         The communication record
+ * \param[in] fitComp    Computes the chi-squared
+ * \param[in] params     The parameters of the points
+ */
+static void computePoints(MsgHandler                *msghandler,
+                          const CommunicationRecord *cr,
+                          ACMFitnessComputer        *fitComp,
+                          std::vector<double>       *params)
+{
+    int                 master = cr->superior();
+    std::vector<double> index, value;
+    cr->recv(master, &index);
+    cr->recv(master, &value);
+    GMX_RELEASE_ASSERT(index.size() == value.size(), "A value for each parameter of the points");
+    std::vector<std::pair<size_t, double>> points;
+    for (size_t k = 0; k < index.size(); k++)
+    {
+        points.emplace_back(static_cast<size_t>(index[k]), value[k]);
+    }
+    const auto chi2 = fitComp->calcPointDeviations(msghandler, params, points, iMolSelect::Train);
+    cr->send(master, chi2);
+}
+
 void sendQueueWork(const CommunicationRecord             *cr,
                    int                                    dest,
                    const std::vector<const ga::Genome *> &genomes,
@@ -221,6 +260,10 @@ void ACTMiddleMan::computeQueueWork(MsgHandler *msghandler)
             alexandria::ForceComputerStatistics fcStats;
             (void) fcStats.statistics(cr, fitComp_.forceComputer(), 0, false);
         }
+        break;
+    case TrainFFMiddlemanMode::POINTS:
+        GMX_RELEASE_ASSERT(n == 1, "The points of one set of parameters");
+        computePoints(msghandler, cr, &fitComp_, genomes[0].basesPtr());
         break;
     case TrainFFMiddlemanMode::FITNESS:
         {
@@ -397,6 +440,9 @@ void ACTMiddleMan::run(MsgHandler *msghandler)
             break;
         case TrainFFMiddlemanMode::STATISTICS:
             (void) fcStats.statistics(cr, fitComp_.forceComputer(), 0, false);
+            break;
+        case TrainFFMiddlemanMode::POINTS:
+            computePoints(msghandler, cr, &fitComp_, ind_->genomePtr()->basesPtr());
             break;
         case TrainFFMiddlemanMode::MUTATION:
             mutator_->mutate(msghandler, ind_->genomePtr(), ind_->bestGenomePtr(), 

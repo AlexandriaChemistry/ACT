@@ -523,6 +523,26 @@ public:
                    const std::vector<double>                      &bestChi2,
                    std::vector<gpu::ChainResults>                 *results);
 
+    /*! \brief The deviation for each of a list of values of single parameters
+     * Each point is the parameters with one of them at another value, as
+     * the sensitivity analysis takes. For the training set on the GPU the
+     * points are steps of the Monte Carlo chains that only compute, see
+     * gpu::ChainStep::beta, a chain for each replica, such that a point
+     * computes the molecules that depend on its parameter only, see
+     * runChains. Otherwise, and for a point whose step failed, as
+     * distributeParameters and calcDeviation for each point. The force
+     * field and the helpers have the parameters afterwards.
+     * \param[in] msghandler Message Handler
+     * \param[in] params     The parameters, the same on return
+     * \param[in] points     For each point the parameter and its value
+     * \param[in] ims        The dataset to do computations on
+     * \return the deviation of each point
+     */
+    std::vector<double> calcPointDeviations(MsgHandler                                   *msghandler,
+                                            std::vector<double>                          *params,
+                                            const std::vector<std::pair<size_t, double>> &points,
+                                            iMolSelect                                    ims);
+
     /*! \brief Computes deviation from target
      * As prepareDeviation, computeEnergies and finishDeviation. If a
      * displacement of a shell is not a number in any of the processes, the

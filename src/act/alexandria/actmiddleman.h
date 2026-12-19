@@ -78,6 +78,18 @@ namespace alexandria
                        const std::vector<int>                &seeds,
                        int                                    generation);
    
+    /*! \brief Send the points of TrainFFMiddlemanMode::POINTS to a middleman, after that task
+     * The middleman computes the chi-squared of the training set for
+     * each, see ACMFitnessComputer::calcPointDeviations, and sends them
+     * back as a vector.
+     * \param[in] cr     The communication record
+     * \param[in] dest   The middleman
+     * \param[in] points For each point the parameter and its value, at least one
+     */
+    void sendPoints(const CommunicationRecord                    *cr,
+                    int                                           dest,
+                    const std::vector<std::pair<size_t, double>> &points);
+
     /*! \brief Class that manages the deviation calculations
      */
     class ACTMiddleMan

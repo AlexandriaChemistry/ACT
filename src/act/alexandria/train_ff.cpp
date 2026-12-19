@@ -1216,6 +1216,7 @@ bool OptACM::runMaster(bool               optimize,
         // Do sensitivity analysis only on the training set. The middlemen
         // wait for work and compute part of it.
         SensitivityAnalysis sens;
+        sens.setMiddlemanShare(static_cast<size_t>(std::max(1, gach_.lockstep())));
         (void) sens.run(&msghandler_, sii_, fitComp_,
                         &bestGenome[iMolSelect::Train], iMolSelect::Train, sensitivity,
                         false, true);

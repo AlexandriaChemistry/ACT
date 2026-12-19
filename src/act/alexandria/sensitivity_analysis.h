@@ -97,9 +97,20 @@ private:
     SensitivityResult      result_;
     //! Machine readable output of the last run
     nlohmann::ordered_json json_;
+    //! The part of the points of a middleman for each part of the master, see setMiddlemanShare
+    size_t                 middlemanShare_ = 1;
 public:
     //! Constructor
     SensitivityAnalysis() = default;
+    /*! \brief Set the part of the points of single parameters that a middleman computes for each part of the master
+     * The points of single parameters of the training set are divided
+     * over the master and the middlemen, see run. On GPUs a middleman
+     * computes as many at once as it has replicas, see
+     * ACMFitnessComputer::calcPointDeviations, and the master one. Only
+     * used if the master computes on a GPU.
+     * \param[in] share The share, at least 1, for instance train_ff -lockstep
+     */
+    void setMiddlemanShare(size_t share) { middlemanShare_ = share > 0 ? share : 1; }
     /*!
      * \brief Perform a sensitivity analysis by systematically changing all parameters and
      * re-evaluating the \f$ \chi^2 \f$.
@@ -117,7 +128,12 @@ public:
      * \param[in] useMiddlemen Whether the middlemen compute part of the
      *                       deviations for the training set. They have to
      *                       be waiting for work from the master, see
-     *                       ACTMiddleMan::run.
+     *                       ACTMiddleMan::run. The points of single
+     *                       parameters are divided over the master and
+     *                       the middlemen once, each computes its part
+     *                       as ACMFitnessComputer::calcPointDeviations,
+     *                       which on a GPU takes them as steps of the
+     *                       Monte Carlo chain that only compute.
      * \return true if all parameters are converged, that is the parabola
      *         through the chi2 of each of them curves upwards, and the
      *         parameter is within 5% of its range of the minimum of the

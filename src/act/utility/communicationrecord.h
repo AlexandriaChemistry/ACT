@@ -74,7 +74,8 @@ enum class TrainFFMiddlemanMode {
     FITNESS    = 1999,  // Compute fitness and send fitness back
     MUTATION   = 2022,  // Mutate, compute fitness, send parameters and fitness back
     INITIAL    = 2031,  // Compute the fitness of a new individual, also of the test set, send it back
-    STATISTICS = 2040   // Send the statistics of the force computer, see ForceComputerStatistics
+    STATISTICS = 2040,  // Send the statistics of the force computer, see ForceComputerStatistics
+    POINTS     = 2050   // Compute the fitness for a list of values of single parameters, send them back, see SensitivityAnalysis
 };
 
 /*! \brief Convert a CommunicationStatus to a string

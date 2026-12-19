@@ -754,6 +754,7 @@ bool HybridGAMC::evolve(alexandria::MsgHandler       *msghandler,
             !gach_->timeLimit().expired())
         {
             alexandria::SensitivityAnalysis sens;
+            sens.setMiddlemanShare(static_cast<size_t>(std::max(1, gach_->lockstep())));
             // The local minimum test is two-dimensional if the analysis
             // after training is, and one-dimensional otherwise, also
             // without an analysis after training.

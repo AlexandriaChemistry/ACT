@@ -51,6 +51,7 @@
 #include "act/utility/communicationrecord.h"
 #include "act/utility/timings.h"
 #include "gromacs/utility/futil.h"
+#include "gromacs/utility/gmxassert.h"
 #include "gromacs/utility/textwriter.h"
 #include "sensitivity_analysis.h"
 
@@ -111,6 +112,7 @@ std::pair<double, double> perturbedValues(double p, double lower, double upper)
  * \param[in]    ims        The dataset
  * \param[in]    workers    The middlemen that compute part of the points
  * \param[inout] points     The changes, on return with their chi-squared
+ * \param[in]    begin      The first point to compute
  */
 void evaluate(MsgHandler              *msghandler,
               StaticIndividualInfo    *sii,
@@ -118,12 +120,13 @@ void evaluate(MsgHandler              *msghandler,
               ga::Genome              *genome,
               iMolSelect               ims,
               const std::vector<int>  &workers,
-              std::vector<EvalPoint>  *points)
+              std::vector<EvalPoint>  *points,
+              size_t                   begin)
 {
     auto                 cr    = sii->commRec();
     auto                 cdc   = CalcDev::Compute;
     std::vector<double> *param = genome->basesPtr();
-    for (size_t first = 0; first < points->size(); first += workers.size() + 1)
+    for (size_t first = begin; first < points->size(); first += workers.size() + 1)
     {
         // The middlemen get the points after the first one
         size_t nsent = std::min(workers.size(), points->size() - first - 1);
@@ -180,6 +183,89 @@ void evaluate(MsgHandler              *msghandler,
                 std::string components;
                 cr->recv(workers[w], &components);
             }
+        }
+    }
+}
+
+/*! \brief Compute the chi-squared for the points that change a single parameter
+ * The first points are divided over the master and the middlemen once,
+ * the master first, and each computes its part as
+ * ACMFitnessComputer::calcPointDeviations: on a GPU as steps of the Monte
+ * Carlo chain that only compute, a chain for each replica, otherwise one
+ * after another. On return the genome and the force field are as on entry.
+ * \param[in]    msghandler The message and status handler
+ * \param[in]    sii        The force field and parameter information
+ * \param[in]    fitComp    Computes the chi-squared on the master
+ * \param[inout] genome     The parameters
+ * \param[in]    ims        The dataset
+ * \param[in]    workers    The middlemen that compute part of the points
+ * \param[in]    share      The part of a middleman for each part of the master
+ * \param[inout] points     The changes, on return with the chi-squared of the first count
+ * \param[in]    count      The number of points, each with a single change
+ */
+void evaluateSingles(MsgHandler              *msghandler,
+                     StaticIndividualInfo    *sii,
+                     ACMFitnessComputer      *fitComp,
+                     ga::Genome              *genome,
+                     iMolSelect               ims,
+                     const std::vector<int>  &workers,
+                     size_t                   share,
+                     std::vector<EvalPoint>  *points,
+                     size_t                   count)
+{
+    auto cr = sii->commRec();
+    // Where the part of the master ends, and that of each middleman
+    const size_t        total = 1 + share*workers.size();
+    std::vector<size_t> end(workers.size() + 1);
+    for (size_t p = 0; p <= workers.size(); p++)
+    {
+        end[p] = count*(1 + share*p)/total;
+    }
+    const auto part = [&](size_t first, size_t last)
+    {
+        std::vector<std::pair<size_t, double>> single;
+        for (size_t k = first; k < last; k++)
+        {
+            single.push_back((*points)[k].changes[0]);
+        }
+        return single;
+    };
+    for (size_t w = 0; w < workers.size(); w++)
+    {
+        if (end[w + 1] == end[w])
+        {
+            continue;
+        }
+        if (cr->queue())
+        {
+            // The random numbers and the generation, not used for the points
+            sendQueueWork(cr, workers[w], { genome }, TrainFFMiddlemanMode::POINTS, { 0 }, 0);
+        }
+        else
+        {
+            cr->send_data(workers[w]);
+            genome->Send(cr, workers[w]);
+            cr->send(workers[w], TrainFFMiddlemanMode::POINTS);
+        }
+        sendPoints(cr, workers[w], part(end[w], end[w + 1]));
+    }
+    const auto mine = fitComp->calcPointDeviations(msghandler, genome->basesPtr(), part(0, end[0]), ims);
+    for (size_t k = 0; k < end[0]; k++)
+    {
+        (*points)[k].chi2 = mine[k];
+    }
+    for (size_t w = 0; w < workers.size(); w++)
+    {
+        if (end[w + 1] == end[w])
+        {
+            continue;
+        }
+        std::vector<double> chi2;
+        cr->recv(workers[w], &chi2);
+        GMX_RELEASE_ASSERT(chi2.size() == end[w + 1] - end[w], "A chi-squared for each point of a middleman");
+        for (size_t k = end[w]; k < end[w + 1]; k++)
+        {
+            (*points)[k].chi2 = chi2[k - end[w]];
         }
     }
 }
@@ -262,7 +348,11 @@ bool SensitivityAnalysis::run(MsgHandler           *msghandler,
             }
         }
     }
-    evaluate(msghandler, sii, fitComp, genome, ims, workers, &points);
+    // The points of the parameters at once, on a GPU a middleman takes as
+    // many of them together as it has replicas, then those of the pairs
+    const bool   onGpu = fitComp->forceComputer()->gpuTrainingSystem() != nullptr;
+    evaluateSingles(msghandler, sii, fitComp, genome, ims, workers, onGpu ? middlemanShare_ : 1, &points, 2*np);
+    evaluate(msghandler, sii, fitComp, genome, ims, workers, &points, 2*np);
 
     bool   minimum    = true;
     auto   parameters = nlohmann::ordered_json::array();
