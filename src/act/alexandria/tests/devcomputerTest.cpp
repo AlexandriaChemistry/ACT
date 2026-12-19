@@ -608,17 +608,20 @@ protected:
 };
 
 // Test: The Boltzmann weight of a conformation is exp(-x), it never
-// increases with the energy and it is never zero.
+// increases with the energy and it is never zero, also not on a computer
+// that flushes subnormal numbers to zero: the smallest weight is a normal
+// number.
 TEST(BoltzmannWeightTest, Values)
 {
     EXPECT_DOUBLE_EQ(1.0, boltzmannWeight(0));
     EXPECT_DOUBLE_EQ(std::exp(-1.0), boltzmannWeight(1));
     EXPECT_DOUBLE_EQ(std::exp(-50.0), boltzmannWeight(50));
-    EXPECT_DOUBLE_EQ(std::exp(-708.0), boltzmannWeight(708));
+    EXPECT_DOUBLE_EQ(std::exp(-707.0), boltzmannWeight(707));
     // From here on the weight is constant
-    const double smallest = std::exp(-709.0);
+    const double smallest = std::exp(-708.0);
     EXPECT_GT(smallest, 0);
-    for (const double x : { 709.0, 709.5, 710.0, 1000.0, 1e10, std::numeric_limits<double>::infinity() })
+    EXPECT_GE(smallest, std::numeric_limits<double>::min());
+    for (const double x : { 708.0, 708.5, 709.0, 710.0, 1000.0, 1e10, std::numeric_limits<double>::infinity() })
     {
         EXPECT_EQ(smallest, boltzmannWeight(x)) << "x = " << x;
     }
