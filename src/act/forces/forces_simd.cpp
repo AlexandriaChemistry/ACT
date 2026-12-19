@@ -7657,17 +7657,42 @@ bool GpuTrainingSystem::setChain(const GpuChainSetup &setup)
             acmIndex[k] = a - im.acmValues.begin();
         }
     }
+    // A parameter without a value on the GPU is one of the processor only,
+    // unless no molecule depends on it, as that of a particle type that only
+    // molecules of another dataset have: a step that changes it changes
+    // nothing else, its value is kept with those of the chain
+    std::vector<char> used(setup.nparam, 0);
+    for (const auto &deps : setup.deps)
+    {
+        for (auto d : deps)
+        {
+            if (d >= 0 && static_cast<size_t>(d) < setup.nparam)
+            {
+                used[d] = 1;
+            }
+        }
+    }
     size_t none = 0;
     for (size_t k = 0; k < setup.nparam; k++)
     {
-        none += (recipeSlot[k] < 0 && acmIndex[k] < 0) ? 1 : 0;
+        none += (recipeSlot[k] < 0 && acmIndex[k] < 0 && used[k]) ? 1 : 0;
     }
     im.chainMapped = (none == 0 && setup.params.size() == setup.nparam);
+    if (std::getenv("ACT_GPU_CHAIN_WHY"))
+    {
+        size_t unused = 0;
+        for (size_t k = 0; k < setup.nparam; k++)
+        {
+            unused += (recipeSlot[k] < 0 && acmIndex[k] < 0 && !used[k]) ? 1 : 0;
+        }
+        fprintf(stderr, "GPU chain: %zu of %zu parameters have no value on the GPU and no molecule that depends on them\n",
+                unused, setup.nparam);
+    }
     if (none > 0 && std::getenv("ACT_GPU_CHAIN_WHY"))
     {
         for (size_t k = 0; k < setup.nparam && k < setup.params.size(); k++)
         {
-            if (recipeSlot[k] < 0 && acmIndex[k] < 0)
+            if (recipeSlot[k] < 0 && acmIndex[k] < 0 && used[k])
             {
                 fprintf(stderr, "GPU chain: parameter %zu (%g, %s) has no value on the GPU\n", k,
                         setup.params[k] ? setup.params[k]->value() : 0.0,

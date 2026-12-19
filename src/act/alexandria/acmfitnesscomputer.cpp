@@ -1233,6 +1233,10 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
     static const size_t timer = Timings::instance().index("Fitness computation overhead");
     const ScopedTimer   scoped(timer);
     msghandler->writeDebug("CalcDev starting");
+    if (dt->replica == 0)
+    {
+        depsFound_ = false;
+    }
 
     auto cr = sii_->commRec();
     // Send / receive molselect group.ks
@@ -1532,6 +1536,7 @@ bool ACMFitnessComputer::prepareDeviation(MsgHandler    *msghandler,
     if (skipCandidate && gpuOk && dt->replica == 0 && !selected.empty() &&
         depsVersion_ != forceComp_->gpuVersion())
     {
+        depsFound_ = true;
         buildDependencies(msghandler, selected, itUpdate, needQProps);
     }
     // Which molecules depend on which parameters on the processor, once for
@@ -1664,6 +1669,12 @@ void ACMFitnessComputer::chainCacheGet()
                      std::vector<char>(valid.begin() + 2*r*nmol, valid.begin() + 2*(r + 1)*nmol));
         off += n;
     }
+}
+
+bool ACMFitnessComputer::chainRetry() const
+{
+    return (depsFound_ && std::getenv("ACT_NO_GPU_CHAIN") == nullptr &&
+            std::getenv("ACT_GPU_CHAIN_CHECK") == nullptr);
 }
 
 bool ACMFitnessComputer::chainAllowed(const DeviationTask &dt, size_t nreplica)

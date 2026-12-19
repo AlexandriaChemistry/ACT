@@ -199,6 +199,13 @@ void MCMCMutator::mutate(MsgHandler                *msghandler,
     auto ims  = iMolSelect::Train;
     fitComp_->distributeTasks(cd);
     auto chi2 = fitComp_->calcDeviation(msghandler, cd, ims);
+    if (!evaluateTestSet_ && !fitComp_->chainReady() && fitComp_->chainRetry())
+    {
+        // The molecules on the GPU were made again, such that the steps
+        // could not run there: they can after one more evaluation
+        fitComp_->distributeTasks(cd);
+        chi2 = fitComp_->calcDeviation(msghandler, cd, ims);
+    }
     state.prevEval[ims] = chi2;
     genome->setFitness(ims, chi2);
     if (evaluateTestSet_)
@@ -418,6 +425,11 @@ void MCMCMutator::mutateLockstep(MsgHandler                       *msghandler,
     auto       fitComp  = mutators[0]->fitComp_;
     const auto imsTrain = iMolSelect::Train;
     auto       chi2     = fitComp->calcDeviations(msghandler, params, imsTrain, true);
+    if (!fitComp->chainsReady(n) && fitComp->chainRetry())
+    {
+        // As in mutate
+        chi2 = fitComp->calcDeviations(msghandler, params, imsTrain, true);
+    }
     for (size_t i = 0; i < n; i++)
     {
         states[i].prevEval[imsTrain] = chi2[i];

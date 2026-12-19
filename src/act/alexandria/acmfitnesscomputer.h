@@ -464,6 +464,16 @@ public:
      */
     bool chainsReady(size_t nset) const { return chainsOk_ && nset == chainsSets_; }
 
+    /*! \brief Whether the same evaluation once more may allow the chain on the GPU
+     * The first evaluation of the molecules on the GPU finds which
+     * parameters each depends on, see buildDependencies, which the chain
+     * needs. The molecules are made again each time another dataset was
+     * computed, as the test set after the steps of each individual.
+     * \return whether the dependencies were found in the evaluation before,
+     *         and the chain was not turned off
+     */
+    bool chainRetry() const;
+
     /*! \brief Run steps of the Monte Carlo chain on the GPU, see MCMCMutator::mutate
      * Each step changes a parameter, evaluates the training set as
      * calcDeviation and applies the Metropolis criterion, all on the GPU. The
@@ -612,6 +622,8 @@ public:
 
     //! Whether the evaluation before allows the steps of the chain on the GPU, see chainReady
     bool                  chainOk_ = false;
+    //! Whether the evaluation before found the dependencies of the molecules on the GPU, see chainRetry
+    bool                  depsFound_ = false;
     //! Whether the evaluation of several sets before allows the chains of the replicas, and of how many, see chainsReady
     bool                  chainsOk_   = false;
     size_t                chainsSets_ = 0;

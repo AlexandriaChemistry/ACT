@@ -1693,6 +1693,77 @@ TEST_F(TrainFFMpiTest, ChainForcesGpu)
     }
 }
 
+// Test: A force field without shells trains with the Monte Carlo chain on the
+// GPU as well, with the result of the steps as separate evaluations
+// (ACT_NO_GPU_CHAIN). The oxygen and the carbon of methanol have no Van der
+// Waals interactions within the molecule, such that the GPU has no value for
+// their parameters: the steps that change those change nothing else. The
+// test set is computed after the steps of each individual, for which the
+// molecules on the GPU are made again: the chain of the next individual still
+// runs, see ACMFitnessComputer::chainRetry.
+TEST_F(TrainFFMpiTest, ChainWithoutShellsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // The alcohol monomers with the hydrogen type of the force field
+    const auto mpFile = fileManager().getTemporaryFilePath("booze-mono-h.xml");
+    if (gmx_node_rank() == 0)
+    {
+        const std::ifstream in(fileManager().getInputFilePath("molprop/booze-mono.xml"));
+        std::stringstream buffer;
+        buffer << in.rdbuf();
+        std::string text = buffer.str();
+        for (const std::string type : { "hc", "h1", "ho" })
+        {
+            const std::string from = "obtype=\"" + type + "\"";
+            for (auto pos = text.find(from); pos != std::string::npos; pos = text.find(from, pos))
+            {
+                text.replace(pos, from.size(), "obtype=\"h\"");
+            }
+        }
+        std::ofstream out(mpFile);
+        out << text;
+    }
+    trainfftest::barrier();
+    const Options options = {
+        { "-seed", "219463979" },
+        { "-v", "3" },
+        { "-optimizer", "HYBRID" },
+        { "-pop_size", "6" },
+        { "-max_generations", "1" },
+        { "-norandom_init", "" },
+        { "-n_crossovers", "1" },
+        { "-max_iter", "2" },
+        { "-temp", "0.025" },
+        { "-fc_epot", "1" },
+        { "-fc_force", "1" },
+        { "-max_test_generations", "1" },
+        { "-lockstep", "1" },
+        { "-fit", "kb bondlength kt angle sigma epsilon" }
+    };
+    const auto chain = trainfftest::runTrainFF(&fileManager(), "chain-noshells-1", "ACS-g1.xml",
+                                               "booze-mono", options, mpFile);
+    setenv("ACT_NO_GPU_CHAIN", "1", 1);
+    const auto steps = trainfftest::runTrainFF(&fileManager(), "chain-noshells-2", "ACS-g1.xml",
+                                               "booze-mono", options, mpFile);
+    unsetenv("ACT_NO_GPU_CHAIN");
+    EXPECT_EQ(0, chain.status);
+    EXPECT_EQ(0, steps.status);
+    if (gmx_node_rank() == 0)
+    {
+        EXPECT_TRUE(logHas(chain, "Minimum chi2 for Test")) << "The test set was not computed";
+        // A chain for each individual
+        EXPECT_EQ(6, gpuChainCalls(chain.log)) << "The GPU chain did not run for each individual";
+        EXPECT_EQ(0, gpuChainCalls(steps.log)) << "The GPU chain ran";
+        ASSERT_GT(chain.finalChi2, 0);
+        // The log has six significant digits
+        EXPECT_NEAR(chain.finalChi2, steps.finalChi2, 2e-5*chain.finalChi2);
+    }
+    trainfftest::barrier();
+}
+
 // Test: A group of 4 individuals of which only 3 fit into the GPU memory,
 // here set with ACT_GPU_REPLICAS_FIT, is computed in 2 sets of 2, both with
 // the Monte Carlo chains on the GPU, see replicasOfEqualSets: twice the calls
