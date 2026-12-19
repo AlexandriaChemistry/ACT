@@ -289,6 +289,9 @@ TEST_F(TrainFFMpiTest, GAInterBooze)
     options.emplace_back("-fc_allelec", "1");
     options.emplace_back("-fc_exch", "1");
     options.emplace_back("-fc_disp", "1");
+    // An individual for each process, as in the reference data: with a GPU
+    // the default of -lockstep would plan groups and leave a process idle
+    options.emplace_back("-lockstep", "1");
     // The initial population and one line per generation
     runAndCheck("lj-pc.xml", "booze-inter", options, 6);
 }
@@ -313,6 +316,10 @@ TEST_F(TrainFFMpiTest, GAOptions)
     base.emplace_back("-fc_allelec", "1");
     base.emplace_back("-fc_exch", "1");
     base.emplace_back("-fc_disp", "1");
+    // An individual for each process, which makes its own first individual:
+    // with a GPU the default of -lockstep would plan groups from a queue,
+    // whose first population depends on the options
+    base.emplace_back("-lockstep", "1");
     // Replace the value of an option, or add the option
     const auto with = [](Options options, const Options &changes)
     {
@@ -1777,8 +1784,8 @@ TEST_F(TrainFFMpiTest, ChainWithoutShellsGpu)
 }
 
 /*! \brief Train a force field without shells on energies and forces, and on dipoles
- * Checks what the log file says about the GPU and the processor, and
- * which of them ran the Monte Carlo steps.
+ * Checks what the log file says about the GPU and the processor, which of
+ * them ran the Monte Carlo steps, and what the default of -lockstep planned.
  * \param[in] fileManager The files of the test
  */
 void checkTrainingDevice(gmx::test::TestFileManager *fileManager)
@@ -1817,6 +1824,10 @@ void checkTrainingDevice(gmx::test::TestFileManager *fileManager)
         EXPECT_TRUE(logHas(first, gpu ? onGpu : onProcessor));
         EXPECT_FALSE(logHas(first, gpu ? onProcessor : onGpu));
         EXPECT_EQ(gpu, gpuChainCalls(first.log) > 0) << "The Monte Carlo steps ran on the wrong device";
+        // Without -lockstep, train_ff plans groups for the GPU, and without
+        // a GPU one individual at a time
+        EXPECT_TRUE(logHas(first, gpu ? "-lockstep 0: with " : "-lockstep 0: the GPU does not train this force field here"));
+        EXPECT_TRUE(logHas(second, "-lockstep 0: the GPU does not train this force field here"));
         EXPECT_TRUE(logHas(second, onProcessor + (gpu ? "without shells the GPU needs energies or forces" : "")));
         EXPECT_FALSE(logHas(second, onGpu));
         EXPECT_EQ(0, gpuChainCalls(second.log)) << "The GPU chain ran for the dipoles alone";
