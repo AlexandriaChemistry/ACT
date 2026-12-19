@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -1697,10 +1698,27 @@ void ACTMol::getExpProps(MsgHandler                                 *msghandler,
                     qgr->summary(msghandler);
                     size_t natoms = nRealAtoms();
                         
-                    std::random_device               rd;
-                    std::mt19937                     gen(rd());  
-                    std::uniform_real_distribution<> uniform(0.0, 1.0);
-                    double                           cutoff = 0.01*maxESP;
+                    // The same points in each run, in each process and on
+                    // each platform: the seed is made of the names of the
+                    // molecule and the calculation, and the numbers of the
+                    // generator are used as they are, since the standard
+                    // distributions differ between libraries
+                    uint32_t seed = 2166136261U;
+                    for (const std::string &name : { getMolname(), myexp.getMethod(), myexp.getBasisset(),
+                                                     myexp.getDatafile() })
+                    {
+                        for (const unsigned char ch : name)
+                        {
+                            seed = (seed ^ ch)*16777619U;
+                        }
+                        seed = (seed ^ 0xffU)*16777619U;
+                    }
+                    std::mt19937 gen(seed);
+                    const auto   uniform = [](std::mt19937 &g)
+                    {
+                        return (static_cast<double>(g()) + 0.5)/4294967296.0;
+                    };
+                    double       cutoff  = 0.01*maxESP;
 
                     auto &eee = prop.second;
                     for (size_t k = 0; k < eee.size(); k++)

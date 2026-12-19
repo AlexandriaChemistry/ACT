@@ -33,6 +33,7 @@
  * \author David van der Spoel <david.vanderspoel@icm.uu.se>
  */
 
+#include <cmath>
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <map>
@@ -475,6 +476,62 @@ TEST_F (RespEspFitTest, RefitPolarizableGaussianAcetoneEpsilon4)
 TEST_F (RespEspFitTest, RefitChargedPointWater)
 {
     testRefit("ESP-p", "water", 1);
+}
+
+// Test: A part of the ESP points (train_ff -maxpot) is the same part each
+// time the molecule is made, as in each process and each run of a training
+TEST_F (RespEspFitTest, PartOfEspPointsReproducible)
+{
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Warning);
+    auto                *pd = getForceField("ESP-p");
+    std::vector<MolProp> mps;
+    const auto mpFile = fileManager().getInputFilePath("molprop/molprop.xml");
+    MolPropRead(&msghandler, mpFile.c_str(), &mps);
+    const std::map<MolPropObservable, iqmType> iqm = {
+        { MolPropObservable::POTENTIAL, iqmType::QM }
+    };
+    // The ESP points of 1-butanol with this percentage of them
+    const auto points = [&](int maxpot)
+    {
+        std::vector<EspPoint> all;
+        for (const auto &orig : mps)
+        {
+            if (orig.getMolname() != "1-butanol")
+            {
+                continue;
+            }
+            // Merging takes the content out of a molprop
+            MolProp mp = orig;
+            ACTMol  actmol;
+            actmol.Merge(&mp);
+            actmol.GenerateTopology(&msghandler, pd, missingParameters::Error);
+            EXPECT_TRUE(msghandler.ok());
+            actmol.getExpProps(&msghandler, pd, iqm, 0, maxpot);
+            for (auto &qp : *actmol.qProps())
+            {
+                const auto &ep = qp.qgenResp()->espPoints();
+                all.insert(all.end(), ep.begin(), ep.end());
+            }
+        }
+        return all;
+    };
+    const auto all    = points(100);
+    const auto part   = points(25);
+    const auto again  = points(25);
+    ASSERT_LT(100U, all.size());
+    // About a quarter, a binomial distribution of which five standard deviations are allowed
+    const double expected = 0.25*static_cast<double>(all.size());
+    EXPECT_NEAR(expected, static_cast<double>(part.size()), 5*std::sqrt(0.75*expected));
+    ASSERT_EQ(part.size(), again.size());
+    for (size_t i = 0; i < part.size(); i++)
+    {
+        for (int m = 0; m < DIM; m++)
+        {
+            ASSERT_EQ(part[i].esp()[m], again[i].esp()[m]) << "point " << i;
+        }
+        ASSERT_EQ(part[i].v(), again[i].v()) << "point " << i;
+    }
 }
 
 TEST_F (RespEspFitTest, KernelTablePointButanol)
