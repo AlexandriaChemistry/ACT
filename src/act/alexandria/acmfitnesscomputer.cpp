@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1803,6 +1804,114 @@ bool ACMFitnessComputer::chainAllowed(const DeviationTask &dt, size_t nreplica)
         return no(gmx::formatString("the GPU system cannot run the chain of %zu replicas alone", nreplica));
     }
     return true;
+}
+
+std::vector<double> ACMFitnessComputer::calcPointDeviations(MsgHandler                                   *msghandler,
+                                                            std::vector<double>                          *params,
+                                                            const std::vector<std::pair<size_t, double>> &points,
+                                                            iMolSelect                                    ims)
+{
+    std::vector<double> chi2(points.size(), 0.0);
+    std::vector<char>   done(points.size(), 0);
+    if (points.empty())
+    {
+        return chi2;
+    }
+    const std::set<int> all;
+    if (ims == iMolSelect::Train && forceComp_->gpuTrainingSystem() != nullptr &&
+        std::getenv("ACT_NO_GPU_CHAIN") == nullptr && std::getenv("ACT_GPU_CHAIN_CHECK") == nullptr)
+    {
+        // The chains need an evaluation of the parameters first, as
+        // MCMCMutator::mutate and mutateLockstep, of each replica
+        const size_t nrep = std::max<size_t>(1, forceComp_->gpuReplicas());
+        const std::vector<const std::vector<double> *> sets(nrep, params);
+        std::vector<double> base;
+        bool                ok = false;
+        if (nrep > 1)
+        {
+            base = calcDeviations(msghandler, sets, ims, true);
+            if (!chainsReady(nrep) && chainRetry())
+            {
+                base = calcDeviations(msghandler, sets, ims, true);
+            }
+            ok = chainsReady(nrep) && base.size() == nrep;
+        }
+        else
+        {
+            distributeTasks(CalcDev::Parameters);
+            distributeParameters(msghandler, params, all);
+            distributeTasks(CalcDev::Compute);
+            base.assign(1, calcDeviation(msghandler, CalcDev::Compute, ims));
+            if (!chainReady() && chainRetry())
+            {
+                distributeTasks(CalcDev::Compute);
+                base[0] = calcDeviation(msghandler, CalcDev::Compute, ims);
+            }
+            ok = chainReady();
+        }
+        if (ok)
+        {
+            // The points in turn over the replicas, all with as many steps:
+            // the last point once more for those that have none left
+            const size_t nstep = (points.size() + nrep - 1)/nrep;
+            std::vector<std::vector<gpu::ChainStep>> steps(nrep, std::vector<gpu::ChainStep>(nstep));
+            for (size_t r = 0; r < nrep; r++)
+            {
+                for (size_t s = 0; s < nstep; s++)
+                {
+                    const auto     &point = points[std::min(s*nrep + r, points.size() - 1)];
+                    gpu::ChainStep &st    = steps[r][s];
+                    st.param  = static_cast<uint32_t>(point.first);
+                    st.change = point.second;
+                    st.accept = 0;
+                    st.beta   = -1;
+                }
+            }
+            std::vector<gpu::ChainResults> results;
+            runChains(msghandler, sets, steps, base, std::vector<char>(nrep, 0), std::vector<double>(nrep, 0.0), &results);
+            for (size_t r = 0; r < nrep && r < results.size(); r++)
+            {
+                for (size_t s = 0; s < nstep && s < results[r].chi2.size(); s++)
+                {
+                    // A step whose evaluation failed is infinite for all
+                    // replicas, see runChains: its points are computed below
+                    const size_t k = s*nrep + r;
+                    if (k < points.size() && std::isfinite(results[r].chi2[s]))
+                    {
+                        chi2[k] = results[r].chi2[s];
+                        done[k] = 1;
+                    }
+                }
+            }
+        }
+    }
+    if (std::find(done.begin(), done.end(), 0) == done.end())
+    {
+        return chi2;
+    }
+    // One point at a time, with the helpers, which only update the
+    // parameter that changed
+    distributeTasks(CalcDev::Parameters);
+    distributeParameters(msghandler, params, all);
+    for (size_t k = 0; k < points.size(); k++)
+    {
+        if (done[k])
+        {
+            continue;
+        }
+        const size_t        index = points[k].first;
+        const std::set<int> changed = { static_cast<int>(index) };
+        const double        store   = (*params)[index];
+        (*params)[index] = points[k].second;
+        distributeTasks(CalcDev::Parameters);
+        distributeParameters(msghandler, params, changed);
+        distributeTasks(CalcDev::Compute);
+        chi2[k] = calcDeviation(msghandler, CalcDev::Compute, ims);
+        (*params)[index] = store;
+        distributeTasks(CalcDev::Parameters);
+        distributeParameters(msghandler, params, changed);
+    }
+    return chi2;
 }
 
 void ACMFitnessComputer::runChain(MsgHandler                         *msghandler,

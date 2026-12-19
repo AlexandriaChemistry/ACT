@@ -8660,10 +8660,15 @@ void chainStepBefore(System *sys, size_t step)
         }
         double *p   = dP + r*np;
         double  old = p[j];
-        double  x   = old + (2*rnd-1)*dSz[j];
-        if (dBd[j])
+        // The value itself of a step that only computes, see ChainStep::beta
+        double  x   = st.change;
+        if (!(st.beta < 0))
         {
-            x = reflectIntoBounds(x, dLo[j], dUp[j]);
+            x = old + (2*rnd-1)*dSz[j];
+            if (dBd[j])
+            {
+                x = reflectIntoBounds(x, dLo[j], dUp[j]);
+            }
         }
         p[j]        = x;
         dSt[4*r+3]  = old;
@@ -8723,8 +8728,10 @@ static void chainAccept(System *sys, size_t step, bool failed)
         const ChainStep &st    = dS[rs];
         uint32_t         j     = st.param;
         double           delta = curr - state[0];
-        bool accept = delta < 0;
-        if (!accept)
+        // A step that only computes is rejected, see ChainStep::beta
+        const bool       never = st.beta < 0;
+        bool accept = !never && delta < 0;
+        if (!never && !accept)
         {
             double probability = sycl::exp(-(st.beta/dT[j])*delta);
             accept = probability > st.accept;

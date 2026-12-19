@@ -36,6 +36,7 @@
 #include "actpre.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -1693,25 +1694,16 @@ TEST_F(TrainFFMpiTest, ChainForcesGpu)
     }
 }
 
-// Test: A force field without shells trains with the Monte Carlo chain on the
-// GPU as well, with the result of the steps as separate evaluations
-// (ACT_NO_GPU_CHAIN). The oxygen and the carbon of methanol have no Van der
-// Waals interactions within the molecule, such that the GPU has no value for
-// their parameters: the steps that change those change nothing else. The
-// test set is computed after the steps of each individual, for which the
-// molecules on the GPU are made again: the chain of the next individual still
-// runs, see ACMFitnessComputer::chainRetry.
-TEST_F(TrainFFMpiTest, ChainWithoutShellsGpu)
+/*! \brief The alcohol monomers with the hydrogen type of the force field ACS-g1
+ * \param[in] fileManager The test files
+ * \return The molprop file, written by the first process
+ */
+std::string hydrogenMonomers(gmx::test::TestFileManager *fileManager)
 {
-    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
-    {
-        return;
-    }
-    // The alcohol monomers with the hydrogen type of the force field
-    const auto mpFile = fileManager().getTemporaryFilePath("booze-mono-h.xml");
+    const auto mpFile = fileManager->getTemporaryFilePath("booze-mono-h.xml");
     if (gmx_node_rank() == 0)
     {
-        const std::ifstream in(fileManager().getInputFilePath("molprop/booze-mono.xml"));
+        const std::ifstream in(fileManager->getInputFilePath("molprop/booze-mono.xml"));
         std::stringstream buffer;
         buffer << in.rdbuf();
         std::string text = buffer.str();
@@ -1727,6 +1719,24 @@ TEST_F(TrainFFMpiTest, ChainWithoutShellsGpu)
         out << text;
     }
     trainfftest::barrier();
+    return mpFile;
+}
+
+// Test: A force field without shells trains with the Monte Carlo chain on the
+// GPU as well, with the result of the steps as separate evaluations
+// (ACT_NO_GPU_CHAIN). The oxygen and the carbon of methanol have no Van der
+// Waals interactions within the molecule, such that the GPU has no value for
+// their parameters: the steps that change those change nothing else. The
+// test set is computed after the steps of each individual, for which the
+// molecules on the GPU are made again: the chain of the next individual still
+// runs, see ACMFitnessComputer::chainRetry.
+TEST_F(TrainFFMpiTest, ChainWithoutShellsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto mpFile = hydrogenMonomers(&fileManager());
     const Options options = {
         { "-seed", "219463979" },
         { "-v", "3" },
@@ -1741,6 +1751,8 @@ TEST_F(TrainFFMpiTest, ChainWithoutShellsGpu)
         { "-fc_force", "1" },
         { "-max_test_generations", "1" },
         { "-lockstep", "1" },
+        // Its points would be chains as well, see SensitivityChainGpu
+        { "-sensitivity", "No" },
         { "-fit", "kb bondlength kt angle sigma epsilon" }
     };
     const auto chain = trainfftest::runTrainFF(&fileManager(), "chain-noshells-1", "ACS-g1.xml",
@@ -1764,6 +1776,96 @@ TEST_F(TrainFFMpiTest, ChainWithoutShellsGpu)
     trainfftest::barrier();
 }
 
+/*! \brief Compare the points of the sensitivity analysis of two trainings
+ * \param[in] chain The training with the chains on the GPU
+ * \param[in] steps The training with separate evaluations
+ */
+void compareSensitivityPoints(const trainfftest::TrainOutput &chain,
+                              const trainfftest::TrainOutput &steps)
+{
+    ASSERT_TRUE(chain.sensitivity.contains("sensitivity"));
+    ASSERT_TRUE(steps.sensitivity.contains("sensitivity"));
+    const auto &a = chain.sensitivity["sensitivity"]["parameters"];
+    const auto &b = steps.sensitivity["sensitivity"]["parameters"];
+    ASSERT_GT(a.size(), 0);
+    ASSERT_EQ(a.size(), b.size());
+    for (size_t i = 0; i < a.size(); i++)
+    {
+        SCOPED_TRACE(a[i]["name"].get<std::string>());
+        ASSERT_EQ(a[i]["points"].size(), b[i]["points"].size());
+        for (size_t k = 0; k < a[i]["points"].size(); k++)
+        {
+            const double pa = a[i]["points"][k]["p"].get<double>();
+            const double pb = b[i]["points"][k]["p"].get<double>();
+            const double ca = a[i]["points"][k]["chi2"].get<double>();
+            const double cb = b[i]["points"][k]["chi2"].get<double>();
+            // The parameters after training agree to the digits of the chi squared
+            EXPECT_NEAR(pa, pb, 2e-5*std::max(1.0, std::abs(pa)));
+            EXPECT_NEAR(ca, cb, 2e-5*std::max(1.0, std::abs(ca)));
+        }
+    }
+}
+
+// Test: The sensitivity analysis takes the two values of each parameter as
+// steps of the Monte Carlo chains on the GPU that only compute, see
+// ACMFitnessComputer::calcPointDeviations, with the chi squared of separate
+// evaluations (ACT_NO_GPU_CHAIN): without shells one individual at a time,
+// where the master and each middleman run a chain for their part of the
+// points, and with shells in groups (-lockstep), where each replica of a
+// middleman takes points.
+TEST_F(TrainFFMpiTest, SensitivityChainGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto mpFile = hydrogenMonomers(&fileManager());
+    const Options noShells = {
+        { "-seed", "219463979" },
+        { "-v", "3" },
+        { "-optimizer", "HYBRID" },
+        { "-pop_size", "6" },
+        { "-max_generations", "1" },
+        { "-norandom_init", "" },
+        { "-n_crossovers", "1" },
+        { "-max_iter", "2" },
+        { "-temp", "0.025" },
+        { "-fc_epot", "1" },
+        { "-fc_force", "1" },
+        { "-lockstep", "1" },
+        { "-sensitivity", "1D" },
+        { "-fit", "kb bondlength kt angle sigma epsilon" }
+    };
+    auto shells = polarizableOptions(12, 2, "charge");
+    shells.emplace_back("-noshell_keep", "");
+    shells.emplace_back("-lockstep", "4");
+    shells.emplace_back("-sensitivity", "1D");
+    for (const bool withShells : { false, true })
+    {
+        SCOPED_TRACE(withShells ? "with shells" : "without shells");
+        const std::string label = withShells ? "sens-shells" : "sens-noshells";
+        const auto run = [&](const std::string &name)
+        {
+            return withShells ? trainfftest::runTrainFF(&fileManager(), name, "alc-pol-wbh.xml", "booze-inter", shells)
+                              : trainfftest::runTrainFF(&fileManager(), name, "ACS-g1.xml", "booze-mono", noShells, mpFile);
+        };
+        const auto chain = run(label + "-1");
+        setenv("ACT_NO_GPU_CHAIN", "1", 1);
+        const auto steps = run(label + "-2");
+        unsetenv("ACT_NO_GPU_CHAIN");
+        EXPECT_EQ(0, chain.status);
+        EXPECT_EQ(0, steps.status);
+        if (gmx_node_rank() == 0)
+        {
+            // More chains than those of the individuals, or of their groups
+            EXPECT_GT(gpuChainCalls(chain.log), withShells ? 3 : 6) << "No GPU chain for the sensitivity analysis";
+            EXPECT_EQ(0, gpuChainCalls(steps.log)) << "The GPU chain ran";
+            compareSensitivityPoints(chain, steps);
+        }
+        trainfftest::barrier();
+    }
+}
+
 // Test: A group of 4 individuals of which only 3 fit into the GPU memory,
 // here set with ACT_GPU_REPLICAS_FIT, is computed in 2 sets of 2, both with
 // the Monte Carlo chains on the GPU, see replicasOfEqualSets: twice the calls
@@ -1777,6 +1879,8 @@ TEST_F(TrainFFMpiTest, LockstepEqualSetsGpu)
     auto options = polarizableOptions(12, 2, "charge");
     options.emplace_back("-noshell_keep", "");
     options.emplace_back("-lockstep", "4");
+    // Its points would be chains as well, see SensitivityChainGpu
+    options.emplace_back("-sensitivity", "No");
     const auto whole = trainfftest::runTrainFF(&fileManager(), "equal-sets-1", "alc-pol-wbh.xml",
                                                "booze-inter", options);
     setenv("ACT_GPU_REPLICAS_FIT", "3", 1);
@@ -1813,6 +1917,8 @@ TEST_F(TrainFFMpiTest, ChainIncompleteGroupGpu)
     auto options = polarizableOptions(12, 2, "charge");
     options.emplace_back("-noshell_keep", "");
     options.emplace_back("-n_elites", "2");
+    // Its points would be chains as well, see SensitivityChainGpu
+    options.emplace_back("-sensitivity", "No");
     auto groups = options, oneByOne = options;
     groups.emplace_back("-lockstep", "4");
     oneByOne.emplace_back("-lockstep", "1");

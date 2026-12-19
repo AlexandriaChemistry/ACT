@@ -1777,11 +1777,15 @@ struct ChainStep
 {
     //! The parameter changed
     uint32_t param  = 0;
-    //! The random number of the change, see MCMCMutator::changeParam
+    //! The random number of the change, see MCMCMutator::changeParam, or the value tried itself, see beta
     double   change = 0;
     //! The random number of the Metropolis criterion
     double   accept = 0;
-    //! The inverse temperature
+    /*! \brief The inverse temperature
+     * A negative one makes a step that only computes: it tries the value
+     * change of the parameter and is rejected whatever its chi squared,
+     * which the results have, see ACMFitnessComputer::calcPointDeviations.
+     */
     double   beta   = 0;
 };
 
