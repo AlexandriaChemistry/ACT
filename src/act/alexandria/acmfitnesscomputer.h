@@ -339,6 +339,18 @@ public:
      */
     static bool gpuMultipolesWanted(StaticIndividualInfo *sii);
 
+    /*! \brief Whether the GPU is to compute the training
+     * For a polarizable force field always, if it can, see
+     * ForceComputer::gpuTrainable. Without shells, only if energies or
+     * forces are a target: the dipoles, quadrupoles and the ESP alone are
+     * then computed on the processor, which skips the molecules whose
+     * parameters did not change, see hostSkipCandidate.
+     * \param[in] pd  The force field
+     * \param[in] sii The information with the targets of the training set
+     * \return whether it is
+     */
+    static bool gpuWanted(const ForceField *pd, StaticIndividualInfo *sii);
+
     /*! \brief Whether the charge properties of the molecules are needed
      * They are needed for the targets of the ESP and the multipoles that
      * have a weight, if the molecules of the dataset have data for them. A

@@ -1951,7 +1951,7 @@ bool ForceComputer::measureGpuMemory(const ForceField *pd, const std::vector<ACT
 {
     *first   = 0;
     *replica = 0;
-    if (!useGpuResident() || !pd->polarizable() || allmols.empty())
+    if (!useGpuResident() || allmols.empty())
     {
         return false;
     }
@@ -2007,12 +2007,8 @@ void ForceComputer::fitGpuReplicas(const ForceField *pd, const std::vector<ACTMo
 
 bool ForceComputer::prepareGpuResident(const ForceField *pd, const std::vector<ACTMol *> &allmols) const
 {
-    if (!useGpuResident() || !pd->polarizable())
+    if (!useGpuResident())
     {
-        if (useGpuResident() && gpu::useGpu())
-        {
-            gpuResidentWhyNot_ = "the force field is not polarizable";
-        }
         return false;
     }
     static const size_t timer = Timings::instance().index("GPU resident setup");
@@ -2049,8 +2045,7 @@ bool ForceComputer::gpuTrainable(const ForceField *pd)
         qgpu = std::all_of(ptypes.begin(), ptypes.end(),
                            [](const auto &pt) { return pt.second.row() <= 1 && pt.second.rowVS() <= 1; });
     }
-    return (pd->polarizable() &&
-            pd->interactionPresent(InteractionType::BONDCORRECTIONS) &&
+    return (pd->interactionPresent(InteractionType::BONDCORRECTIONS) &&
             pd->chargeGenerationAlgorithm() == ChargeGenerationAlgorithm::SQE && qgpu);
 }
 
@@ -2453,14 +2448,14 @@ void ForceComputer::computeRelaxedEnergies(MsgHandler                  *msghandl
     std::vector<std::vector<real>>    gpuForceArrays;
     // The GPU computes the forces only if told to, see setGpuForces
     const bool forcesOnGpu = !computeForces || gpuForces();
-    if (!forcesOnGpu && useGpuResident() && !GMX_DOUBLE && gpu::useGpu() && pd->polarizable() &&
+    if (!forcesOnGpu && useGpuResident() && !GMX_DOUBLE && gpu::useGpu() &&
         gpuResidentWhyNot_.empty())
     {
         // Such that ACMFitnessComputer::finishDeviation says why the GPU is
         // not used (issue 1711)
         gpuResidentWhyNot_ = "the forces of the atoms are a target (-fc_force > 0), which the GPU was told not to compute";
     }
-    if (useGpuResident() && !onProcessor && forcesOnGpu && pd->polarizable())
+    if (useGpuResident() && !onProcessor && forcesOnGpu)
     {
         bool chargesOnGpu = gpuChargesOnly(pd);
         if (prepareGpuResident(pd, allmols))

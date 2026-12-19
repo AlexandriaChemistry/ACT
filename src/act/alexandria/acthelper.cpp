@@ -56,6 +56,8 @@ ACTHelper::ACTHelper(MsgHandler                *msghandler,
     epsilonr = sii->forcefield()->epsilonr();
     forceComp_.init(shellToler, shellMaxIter, epsilonr);
     forceComp_.setKeepShells(shellKeep);
+    // Not for targets that the processor computes better, see ACMFitnessComputer::gpuWanted
+    gpuResident = gpuResident && ACMFitnessComputer::gpuWanted(sii->forcefield(), sii);
     forceComp_.setGpuResident(gpuResident);
     forceComp_.setGpuForces(gpuResident);
     fitComp_.init(msghandler, sii, mg, false, &forceComp_, algorithm, lossFunction);

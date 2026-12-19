@@ -250,7 +250,7 @@ void OptACM::countGpus(const std::vector<t_filenm> &filenames)
         const auto fns = opt2fns("-ff", filenames.size(), filenames.data());
         ForceField pd;
         readForceField(fns[0], &pd, &msghandler_);
-        if (ForceComputer::gpuTrainable(&pd))
+        if (ForceComputer::gpuTrainable(&pd) && ACMFitnessComputer::gpuWanted(&pd, sii_))
         {
             // The GPUs that the processes use, on all nodes
             gpus_ = 1 + *std::max_element(gpuOfRank_.begin(), gpuOfRank_.end());
@@ -559,7 +559,7 @@ void OptACM::balanceQueue(gmx::TextWriter *tw)
     if (gach_.lockstep() > 1 && (forcesOnProcessor() || !forceComp_->gpuCharges(sii_->forcefield())))
     {
         note(gmx::formatString("Note: -lockstep %d has no effect here, since only the GPU computes several individuals\n"
-                               "at once, for polarizable force fields with SQE charges in single precision builds,\n"
+                               "at once, for force fields with SQE charges in single precision builds,\n"
                                "and with forces as a target (-fc_force) only if it computes those.\n"
                                "Each middleman gets one individual at a time instead.", gach_.lockstep()));
         gach_.setLockstep(1);
@@ -596,10 +596,12 @@ void OptACM::initForceComputer()
     epsilonr = sii_->forcefield()->epsilonr();
     forceComp_->init(bch_.shellToler(), bch_.shellMaxIter(), epsilonr);
     forceComp_->setKeepShells(bch_.shellKeep());
-    forceComp_->setGpuResident(bch_.gpuResident());
+    // Not for targets that the processor computes better, see ACMFitnessComputer::gpuWanted
+    const bool gpuResident = bch_.gpuResident() && ACMFitnessComputer::gpuWanted(sii_->forcefield(), sii_);
+    forceComp_->setGpuResident(gpuResident);
     // With the forces on the atoms and their deviations, if they are a target
-    forceComp_->setGpuForces(bch_.gpuResident());
-    if (bch_.gpuResident())
+    forceComp_->setGpuForces(gpuResident);
+    if (gpuResident)
     {
         // Start the GPU now in all processes at once, not at the first
         // evaluation. With many processes on one GPU this may take seconds,

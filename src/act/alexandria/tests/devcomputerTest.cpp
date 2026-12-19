@@ -3050,16 +3050,45 @@ TEST_F(PropertyDevComputerTest, GpuResidentFallsBackToProcessor)
     EXPECT_FALSE(resident.prepareGpuResident(&pd, pointers(&mols)));
     EXPECT_FALSE(resident.gpuCharges(&pd));
     EXPECT_EQ(reference, computeAll(&resident, &pd, &mols, true));
-    // Without polarization the GPU is not used either
-    ForceField nonPolarizable;
-    readForceField(fileManager().getInputFilePath("forcefields/ACS-g1.xml"), &nonPolarizable);
-    ASSERT_FALSE(nonPolarizable.polarizable());
-    ForceComputer residentNonPol;
-    residentNonPol.setGpuResident(true);
-    auto monomers = prepareMolecules(&msghandler, &nonPolarizable, &residentNonPol);
-    ASSERT_FALSE(monomers.empty());
-    EXPECT_FALSE(residentNonPol.prepareGpuResident(&nonPolarizable, pointers(&monomers)));
-    EXPECT_FALSE(residentNonPol.gpuCharges(&nonPolarizable));
+}
+
+// Test: A force field without shells is trained on the GPU as well, with
+// the energies and forces of the processor to single precision
+TEST_F(PropertyDevComputerTest, GpuResidentNonPolarizable)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    MsgHandler msghandler;
+    ForceField pd;
+    readForceField(fileManager().getInputFilePath("forcefields/ACS-g1.xml"), &pd);
+    ASSERT_FALSE(pd.polarizable());
+    ASSERT_TRUE(ForceComputer::gpuTrainable(&pd));
+    ForceComputer resident;
+    resident.setGpuResident(true);
+    const ForceComputer processor;
+    auto mols = prepareMolecules(&msghandler, &pd, &processor);
+    ASSERT_FALSE(mols.empty());
+    EXPECT_TRUE(resident.gpuCharges(&pd));
+    ASSERT_TRUE(resident.prepareGpuResident(&pd, pointers(&mols)));
+    for (bool forces : { false, true })
+    {
+        SCOPED_TRACE(forces ? "with forces" : "energies");
+        const auto reference = computeAll(&processor, &pd, &mols, true, forces);
+        const auto energies  = computeAll(&resident, &pd, &mols, true, forces);
+        ASSERT_EQ(reference.size(), energies.size());
+        double largest = 0;
+        for (auto r : reference)
+        {
+            largest = std::max(largest, std::abs(r));
+        }
+        for (size_t i = 0; i < reference.size(); i++)
+        {
+            // Single precision on the GPU, with sums of terms of both signs
+            EXPECT_NEAR(reference[i], energies[i], 1e-4*(std::abs(reference[i]) + 1e-2*largest)) << i;
+        }
+    }
 }
 
 /*! \brief Give a force field Slater charges

@@ -104,8 +104,10 @@ ACTMiddleMan::ACTMiddleMan(MsgHandler                *msghandler,
     epsilonr = sii->forcefield()->epsilonr();
     forceComp_.init(bch->shellToler(), bch->shellMaxIter(), epsilonr);
     forceComp_.setKeepShells(bch->shellKeep());
-    forceComp_.setGpuResident(bch->gpuResident());
-    forceComp_.setGpuForces(bch->gpuResident());
+    // Not for targets that the processor computes better, see ACMFitnessComputer::gpuWanted
+    const bool gpuResident = bch->gpuResident() && ACMFitnessComputer::gpuWanted(sii->forcefield(), sii);
+    forceComp_.setGpuResident(gpuResident);
+    forceComp_.setGpuForces(gpuResident);
 
     //! \todo Fitness computer. What about those false flags?
     fitComp_.init(msghandler, sii, mg, false, &forceComp_, algorithm, gach->lossFunction());

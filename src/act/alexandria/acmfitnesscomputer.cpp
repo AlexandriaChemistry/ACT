@@ -2470,6 +2470,24 @@ void ACMFitnessComputer::computeMultipoles(std::map<eRMS, FittingTarget> *target
     }
 }
 
+bool ACMFitnessComputer::gpuWanted(const ForceField *pd, StaticIndividualInfo *sii)
+{
+    if (pd->polarizable())
+    {
+        return true;
+    }
+    for (auto erms : { eRMS::EPOT, eRMS::Interaction, eRMS::Electrostatics, eRMS::Exchange,
+                       eRMS::Dispersion, eRMS::Induction, eRMS::DeltaHF, eRMS::AllElec,
+                       eRMS::ExchInd, eRMS::Vdw, eRMS::Force2 })
+    {
+        if (sii->target(iMolSelect::Train, erms)->weight() > 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool ACMFitnessComputer::gpuMultipolesWanted(StaticIndividualInfo *sii)
 {
     // The dipoles and quadrupoles on the GPU, if there is no ESP, which

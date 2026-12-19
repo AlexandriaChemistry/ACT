@@ -578,10 +578,11 @@ private:
                  bool                               shellsFromInput = false) const;
                  
     /*! \brief Whether to compute the relaxed energies of training on the GPU
-     * With a GPU, a single precision build and a polarizable force field
-     * of which the GPU supports the potentials, computeRelaxedEnergies
-     * then keeps the molecules on the GPU, generates their charges and
-     * relaxes their shells there, see GpuTrainingSystem. Otherwise the
+     * With a GPU, a single precision build and a force field of which the
+     * GPU supports the potentials and charges, see gpuTrainable,
+     * computeRelaxedEnergies then keeps the molecules on the GPU, generates
+     * their charges and relaxes their shells, if any, there, see
+     * GpuTrainingSystem. Otherwise the
      * processor computes them, as without this.
      * \param[in] resident Whether to use the GPU like this
      */
@@ -823,8 +824,8 @@ private:
     void selectGpuReplica(size_t replica) const;
 
     /*! \brief Whether the GPU generates the charges in computeRelaxedEnergies
-     * With setGpuResident or ACT_GPU_RESIDENT_CHECK, a GPU, a polarizable
-     * force field and SQE with Gaussian or point charges, the GPU generates
+     * With setGpuResident or ACT_GPU_RESIDENT_CHECK, a GPU, and a force
+     * field that gpuTrainable accepts, the GPU generates
      * the charges of the molecules that FragmentHandler::sqeOnGpu allows,
      * when the energies are computed without forces.
      * \param[in] pd The force field
@@ -832,8 +833,8 @@ private:
     bool gpuCharges(const ForceField *pd) const;
 
     /*! \brief Whether the GPU can train a force field, as far as the force field goes
-     * A polarizable force field with SQE, bond corrections and Gaussian
-     * charges, point charges or Slater charges of the first row, see
+     * A force field, polarizable or not, with SQE, bond corrections and
+     * Gaussian charges, point charges or Slater charges of the first row, see
      * gpuCharges, which also needs the GPU, single precision and
      * setGpuResident.
      * \param[in] pd The force field

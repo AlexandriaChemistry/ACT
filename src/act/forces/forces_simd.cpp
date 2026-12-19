@@ -5794,10 +5794,9 @@ bool GpuTrainingSystem::prepare(const ForceField *pd, const std::vector<ACTMol *
     im.nconf.clear();
     im.maxShellDistance2 = maxShellDistance*maxShellDistance;
     im.whyNot.clear();
-    if (!gpu::useGpu() || !pd->polarizable())
+    if (!gpu::useGpu())
     {
         // Without a GPU there is nothing to explain
-        im.whyNot = gpu::useGpu() ? "the force field is not polarizable" : "";
         return false;
     }
     for (size_t k = 0; k < allmols.size(); k++)

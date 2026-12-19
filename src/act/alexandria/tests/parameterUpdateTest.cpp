@@ -875,8 +875,8 @@ std::map<std::string, UpdateCase> updateCases()
     return cases;
 }
 
-/*! \brief Polarizable force fields with each of the potentials the GPU computes, see ProcessorMatchesGpu
- * The GPU trains only polarizable force fields with all their potentials
+/*! \brief Force fields with each of the potentials the GPU computes, see ProcessorMatchesGpu
+ * The GPU trains force fields with all their potentials
  * on the GPU, so the van der Waals potentials are put into the polarizable
  * force field of alcohol dimers, and the bonded potentials into a
  * polarizable force field for alcohol monomers, replacing those of the
@@ -965,6 +965,12 @@ std::map<std::string, UpdateCase> gpuPotentialCases()
         uc.files.selection  = "molprop/booze-mono.dat";
         uc.targets          = { eRMS::EPOT };
         cases["alc-mono-EPOT"] = uc;
+    }
+    {
+        // A force field without shells, with energies and forces as targets
+        UpdateCase uc;
+        uc.targets = { eRMS::EPOT, eRMS::Force2 };
+        cases["alcohols-nonpolarizable"] = uc;
     }
     return cases;
 }
