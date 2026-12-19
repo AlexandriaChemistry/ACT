@@ -236,6 +236,12 @@ bool OptACM::forcesOnProcessor()
     return force && force->weight() > 0 && std::getenv("ACT_NO_GPU_FORCES") != nullptr;
 }
 
+//! \return whether this node has GPUs, by the device files of their drivers, without starting one
+static bool nodeHasGpu()
+{
+    return gpu::vendorOfNode() != gpu::GpuVendor::Unknown || gpu::amdGpusOfNode() > 0;
+}
+
 std::string OptACM::gpuTrainingNote()
 {
     const ForceField *pd = sii_->forcefield();
@@ -271,7 +277,7 @@ std::string OptACM::gpuTrainingNote()
     {
         why = "ACT_NO_GPU_FORCES is set";
     }
-    else if (!othersOnly && !gpu::useGpu())
+    else if (othersOnly ? !nodeHasGpu() : !gpu::useGpu())
     {
         why = "no GPU is used, see Code used at the start of this file";
     }
@@ -282,6 +288,22 @@ std::string OptACM::gpuTrainingNote()
     return gmx::formatString("The GPU computes the training%s, for this force field %s shells, see -gpu_resident.",
                              othersOnly ? " in the processes that have one, not in the master (-nogpu_master)" : "",
                              pd->polarizable() ? "with" : "without");
+}
+
+bool OptACM::middlemenTrainOnGpu()
+{
+    if (forcesOnProcessor())
+    {
+        return false;
+    }
+    const ForceField *pd = sii_->forcefield();
+    if (commRec_.isParallel() && !bch_.gpuMaster())
+    {
+        // The master has no GPU of its own to ask, see optionsFinished
+        return (ACT_GPU_SYCL && !GMX_DOUBLE && msghandler_.gpuAllowed() && bch_.gpuResident() &&
+                ForceComputer::gpuTrainable(pd) && ACMFitnessComputer::gpuWanted(pd, sii_) && nodeHasGpu());
+    }
+    return forceComp_->gpuCharges(pd);
 }
 
 void OptACM::countGpus(const std::vector<t_filenm> &filenames)
@@ -298,7 +320,12 @@ void OptACM::countGpus(const std::vector<t_filenm> &filenames)
         const auto fns = opt2fns("-ff", filenames.size(), filenames.data());
         ForceField pd;
         readForceField(fns[0], &pd, &msghandler_);
-        if (ForceComputer::gpuTrainable(&pd) && ACMFitnessComputer::gpuWanted(&pd, sii_))
+        // Only if there is a GPU: that of the master, or with -nogpu_master,
+        // where the master starts none, those of its node by their device
+        // files. A build with GPU support may run on a node without GPUs,
+        // where all processes are to work.
+        const bool haveGpu = gpu::gpuTurnedOff() ? nodeHasGpu() : gpu::useGpu();
+        if (haveGpu && ForceComputer::gpuTrainable(&pd) && ACMFitnessComputer::gpuWanted(&pd, sii_))
         {
             // The GPUs that the processes use, on all nodes
             gpus_ = 1 + *std::max_element(gpuOfRank_.begin(), gpuOfRank_.end());
@@ -345,12 +372,18 @@ int OptACM::chooseLockstep(std::vector<char> *working)
     // processes since they all know the GPU of each
     *working = gpus > 0 && plan.idle > 0 ? spreadOverGpus(gpuOfRank, plan.processes)
                                          : std::vector<char>(gpuOfRank.size(), 1);
-    if (commRec_.isMaster())
+    // One process has no middlemen to plan
+    if (commRec_.isMaster() && commRec_.size() > 1)
     {
         std::string text;
+        // Without a GPU that trains there is nothing to tell on the
+        // terminal: -lockstep 0 is the default, and the log file says why
+        // the processor computes, see gpuTrainingNote
+        bool        toTerminal = true;
         if (gpus == 0)
         {
-            text = forcesOnProcessor() ?
+            toTerminal = forcesOnProcessor();
+            text = toTerminal ?
                 "-lockstep 0: the GPU was told not to compute the forces of the atoms (-fc_force > 0), so\n"
                 "each middleman computes one individual at a time on the processor, with all processes." :
                 "-lockstep 0: the GPU does not train this force field here, so each middleman computes\n"
@@ -420,7 +453,10 @@ int OptACM::chooseLockstep(std::vector<char> *working)
                                           plan.better);
             }
         }
-        fprintf(stderr, "\n%s\n\n", text.c_str());
+        if (toTerminal)
+        {
+            fprintf(stderr, "\n%s\n\n", text.c_str());
+        }
         msghandler_.msg(ACTStatus::Info, text);
     }
     return plan.idle > 0 ? static_cast<int>(plan.processes) : 0;
@@ -604,7 +640,7 @@ void OptACM::balanceQueue(gmx::TextWriter *tw)
     // together, see ACMFitnessComputer::calcDeviations. Otherwise a middleman
     // computes them one after another, and individuals handed out one at a
     // time are shared more evenly over the middlemen.
-    if (gach_.lockstep() > 1 && (forcesOnProcessor() || !forceComp_->gpuCharges(sii_->forcefield())))
+    if (gach_.lockstep() > 1 && !middlemenTrainOnGpu())
     {
         note(gmx::formatString("Note: -lockstep %d has no effect here, since only the GPU computes several individuals\n"
                                "at once, for force fields with SQE charges in single precision builds,\n"

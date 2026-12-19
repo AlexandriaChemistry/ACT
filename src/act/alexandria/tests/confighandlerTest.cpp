@@ -220,6 +220,8 @@ TEST(ConfigHandlerTest, GAConfigHandlerDefaults)
     const GAConfigHandler gaCfg;
     EXPECT_EQ(gaCfg.optimizer(), OptimizerAlg::GA);
     EXPECT_EQ(gaCfg.popSize(), 1);
+    // train_ff chooses the individuals that a middleman computes at once
+    EXPECT_EQ(gaCfg.lockstep(), 0);
     EXPECT_EQ(gaCfg.nElites(), 0);
     EXPECT_TRUE(gaCfg.randomInit());
     EXPECT_EQ(gaCfg.nCrossovers(), 1);

@@ -195,6 +195,14 @@ public:
      */
     bool forcesOnProcessor();
 
+    /*! \brief Whether the middlemen compute the individuals of a group together on the GPU
+     * As ForceComputer::gpuCharges tells for the GPU of the master. With
+     * -nogpu_master the master has none, and tells from the build, the
+     * options, the force field and the device files of its node.
+     * \return whether they do, see balanceQueue
+     */
+    bool middlemenTrainOnGpu();
+
     /*! \brief Tell whether the GPU or the processor computes the training
      * By default the GPU, if there is one, for force fields with and
      * without shells, see ForceComputer::gpuTrainable and

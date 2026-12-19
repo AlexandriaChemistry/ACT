@@ -130,8 +130,8 @@ private:
     bool evaluateTestset_ = false;
     //! Population size
     int popSize_ = 1;
-    //! The number of individuals that a middleman computes at once
-    int lockstep_ = 1;
+    //! The number of individuals that a middleman computes at once, 0 lets train_ff choose
+    int lockstep_ = 0;
     //! Amount of elites in the population
     int nElites_ = 0;
     //! Whether to initialize the individuals randomly
