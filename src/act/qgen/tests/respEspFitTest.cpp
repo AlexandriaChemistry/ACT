@@ -350,7 +350,8 @@ protected:
 
     /*! \brief Test that the potentials with the table of unit charge
      * potentials are those without it, also after the charges, the
-     * coordinates or the widths changed, see EspKernelTable
+     * coordinates or the widths changed and changed back, of which only
+     * some columns are computed again, see EspKernelTable
      * \param[in] ffName  Force field file in this directory, without .xml
      * \param[in] molname Name of the molecule in the molprop file
      */
@@ -400,8 +401,16 @@ protected:
         zeta->forceSetValue(1.1*old + 1);
         qr->updateZeta(atoms, fit.pd);
         kept.updateZeta(atoms, fit.pd);
-        zeta->forceSetValue(old);
         same("other widths");
+        // Back to the widths of before, which only the columns of the atoms of this type have
+        zeta->forceSetValue(old);
+        qr->updateZeta(atoms, fit.pd);
+        kept.updateZeta(atoms, fit.pd);
+        same("widths of before");
+        x[0][XX] -= 0.01;
+        qr->updateAtomCoords(x);
+        kept.updateAtomCoords(x);
+        same("coordinates of before");
         EXPECT_TRUE(msghandler.ok());
     }
 };

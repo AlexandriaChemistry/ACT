@@ -109,9 +109,9 @@ private:
 
 /*! \brief The potential of unit charges of the atoms at the ESP points
  *
- * With it QgenResp::calcPot only multiplies with the charges as long as
- * the coordinates, widths and rows of the charges stay the same, as in a
- * training in which only the charges change. All tables of a process
+ * With it QgenResp::calcPot only multiplies with the charges, and computes
+ * only the columns of the charges whose coordinates, widths or rows
+ * changed, as in a training in which mostly the charges change. All tables of a process
  * together stay below ACT_ESP_KERNEL_MB megabytes (default 256, 0 turns
  * the tables off). A copy starts empty.
  */
@@ -479,16 +479,17 @@ class QgenResp
         //! The potential of unit charges, see calcPot
         EspKernelTable           kernel_;
 
-        /*! \brief Whether kernel_ holds the potentials of the charges as they are now
-         * \return true if it does
+        /*! \brief Bring kernel_ up to date with the charges as they are now
+         *
+         * Only the columns whose coordinates, width or row changed are
+         * computed again, such that a change of the width of one particle
+         * type costs the columns of its atoms only. The whole table is made
+         * if there is none yet, or if an atom got a second charge.
+         * \param[in]  msg_handler For warnings etc.
+         * \param[out] flops       The operations of the columns computed
+         * \return Whether kernel_ can be used, false if there is no room
          */
-        bool kernelValid() const;
-
-        /*! \brief Compute kernel_, if there is room
-         * \param[in] msg_handler For warnings etc.
-         * \return Whether kernel_ was computed
-         */
-        bool makeKernel(MsgHandler *msg_handler);
+        bool updateKernel(MsgHandler *msg_handler, double *flops);
 };
 
 } // namespace
