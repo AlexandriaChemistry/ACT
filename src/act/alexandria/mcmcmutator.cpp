@@ -333,6 +333,15 @@ void MCMCMutator::verifyChain(MsgHandler                         *msghandler,
     std::vector<double> current  = start;
     size_t              ndiffer  = 0;
     double              largest  = 0;
+    // With the value full, all molecules are computed in each of these
+    // evaluations, instead of taking those kept of the molecules whose
+    // parameters did not change, see ACT_NO_GPU_SKIP
+    const std::string   mode(std::getenv("ACT_GPU_CHAIN_VERIFY") ? std::getenv("ACT_GPU_CHAIN_VERIFY") : "");
+    const bool          full     = mode == "full" && std::getenv("ACT_NO_GPU_SKIP") == nullptr;
+    if (full)
+    {
+        setenv("ACT_NO_GPU_SKIP", "1", 1);
+    }
     for (size_t s = 0; s < steps.size() && s < results.chi2.size(); s++)
     {
         std::vector<double> trial = current;
@@ -358,8 +367,12 @@ void MCMCMutator::verifyChain(MsgHandler                         *msghandler,
             current = trial;
         }
     }
-    fprintf(stderr, "GPU chain verify: %zu steps evaluated again, %zu differ, largest relative difference %.3g\n",
-            std::min(steps.size(), results.chi2.size()), ndiffer, largest);
+    if (full)
+    {
+        unsetenv("ACT_NO_GPU_SKIP");
+    }
+    fprintf(stderr, "GPU chain verify: %zu steps evaluated again%s, %zu differ, largest relative difference %.3g\n",
+            std::min(steps.size(), results.chi2.size()), full ? " with all molecules" : "", ndiffer, largest);
 }
 
 void MCMCMutator::mutateOnGpu(MsgHandler  *msghandler,
