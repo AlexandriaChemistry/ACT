@@ -46,6 +46,8 @@
 namespace alexandria
 {
 
+class MsgHandler;
+
 /*!
  * \brief Initializes Individual instances as ACMIndividual objects
  */
@@ -95,6 +97,19 @@ public:
 
 };
 
+/*! \brief Check the lowest chi squared of an initial population
+ * A chi squared above 1e12 or an infinite one is reported with a warning
+ * that tells where such values come from, the training goes on from it.
+ * \param[in] msghandler For the warning
+ * \param[in] chi2       The lowest chi squared of the training set in the
+ *                       initial population
+ * \param[in] randInit   Whether the parameters were drawn between their bounds
+ * \throws gmx::InvalidInputError if the chi squared is not a number, since
+ *         no step of a training can be compared to it
+ */
+void checkInitialChi2(MsgHandler *msghandler,
+                      double      chi2,
+                      bool        randInit);
 
 } // namespace alexandria
 

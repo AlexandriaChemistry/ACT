@@ -58,6 +58,23 @@ std::vector<std::string> GenePool::print() const
     return out;
 }
 
+/*! \brief Order of two fitness values
+ * A value that is not a number is worse than any number, an infinite one
+ * included, and two such values are equal. That keeps the order a strict
+ * weak one, as std::sort needs.
+ * \param[in] a A fitness
+ * \param[in] b Another fitness
+ * \return whether a is better, that is lower, than b
+ */
+static bool betterFitness(double a, double b)
+{
+    if (std::isnan(b))
+    {
+        return !std::isnan(a);
+    }
+    return a < b;
+}
+
 void GenePool::sort(iMolSelect ims)
 {
     std::sort(genomes_.begin(), genomes_.end(), 
@@ -65,7 +82,7 @@ void GenePool::sort(iMolSelect ims)
               { 
                   if (a.hasFitness(ims) && b.hasFitness(ims))
                   {
-                      return a.fitness(ims) < b.fitness(ims); 
+                      return betterFitness(a.fitness(ims), b.fitness(ims));
                   }
                   else
                   {
@@ -76,13 +93,23 @@ void GenePool::sort(iMolSelect ims)
 
 size_t GenePool::findBestIndex(const iMolSelect ims) const
 {
+    // The first genome with a fitness is the best one until a better one
+    // is found, whatever its fitness: random parameters between wide
+    // bounds can give a chi2 beyond any fixed limit, or one that is not
+    // finite. There was a limit of 1e20 here, above which no genome was
+    // found and the training stopped with an internal error.
     size_t minIndex   = genomes_.size();
-    double minFitness = 1e20;
+    double minFitness = 0;
     for(size_t i = 0; i < genomes_.size(); i++)
     {
-        if (genomes_[i].hasFitness(ims) && genomes_[i].fitness(ims) < minFitness)
+        if (!genomes_[i].hasFitness(ims))
         {
-            minFitness = genomes_[i].fitness(ims);
+            continue;
+        }
+        const double fitness = genomes_[i].fitness(ims);
+        if (minIndex == genomes_.size() || betterFitness(fitness, minFitness))
+        {
+            minFitness = fitness;
             minIndex   = i;
         }
     }
@@ -94,11 +121,7 @@ const Genome &GenePool::getBest(const iMolSelect ims) const
     const size_t index = findBestIndex(ims);
     if (index >= popSize())
     {
-        GMX_THROW(gmx::InternalError("The returned index is beyond the vector limits"));
-    }
-    else if (!genomes_[index].hasFitness(ims))
-    {
-        GMX_THROW(gmx::InternalError("Oh no!  or the genome does not have a fitness entry for the dataset..."));
+        GMX_THROW(gmx::InternalError(gmx::formatString("None of the %zu genomes has a fitness for the %s set", popSize(), iMolSelectName(ims).c_str()).c_str()));
     }
     return genomes_[index];
 }

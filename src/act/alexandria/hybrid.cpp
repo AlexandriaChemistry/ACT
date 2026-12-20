@@ -383,6 +383,8 @@ bool HybridGAMC::evolve(alexandria::MsgHandler       *msghandler,
     }
     // Initialize bestGenome, used for output, as well
     (*bestGenome)[iMolSelect::Train] = pool[pold]->getBest(iMolSelect::Train);
+    alexandria::checkInitialChi2(msghandler, (*bestGenome)[iMolSelect::Train].fitness(iMolSelect::Train),
+                                 read == 0 && gach_->randomInit());
     if (gach_->evaluateTestset())
     {
         // All genomes have the fitness of the test set as well

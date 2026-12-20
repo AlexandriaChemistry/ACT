@@ -31,6 +31,7 @@
 
 #include "act/alexandria/acmfitnesscomputer.h"
 #include "act/alexandria/acmindividual.h"
+#include "act/alexandria/acminitializer.h"
 #include "act/basics/dataset.h"
 #include "act/ga/genome.h"
 #include "gromacs/utility/gmxassert.h"
@@ -114,6 +115,7 @@ bool MCMC::evolve(alexandria::MsgHandler       *msghandler,
 
     // Update best genome
     (*bestGenome)[imstr] = pool.getBest(imstr);
+    alexandria::checkInitialChi2(msghandler, (*bestGenome)[imstr].fitness(imstr), gach_->randomInit());
     if (progress_)
     {
         progress_->start(alexandria::TrainProgress::chi2((*bestGenome)[imstr]));

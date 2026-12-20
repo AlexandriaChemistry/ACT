@@ -51,8 +51,10 @@
 #include <utility>
 #include <vector>
 
+#include "act/alexandria/acminitializer.h"
 #include "act/basics/identifier.h"
 #include "act/basics/interactiontype.h"
+#include "act/basics/msg_handler.h"
 #include "act/basics/mutability.h"
 #include "act/forcefield/forcefield.h"
 #include "act/forcefield/forcefield_parameter.h"
@@ -899,6 +901,43 @@ TEST_F(TrainFFTest, NeedsSelection)
             told = told || line.find("selection of compounds (-sel)") != std::string::npos;
         }
         EXPECT_TRUE(told) << label;
+    }
+}
+
+// Test: A lowest chi squared of the initial population that is beyond
+// 1e12, or infinite, gives a warning that names its cause: random
+// parameters between bounds that are too wide, or else the values in the
+// force field. One that is not a number stops the training, an ordinary one
+// is not mentioned.
+TEST(InitialChi2Test, LargeAndNotFinite)
+{
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (const bool randInit : { false, true })
+    {
+        MsgHandler                      msghandler;
+        std::vector<ACTRecordedMessage> messages;
+        msghandler.record(&messages);
+        for (const double chi2 : { 0.0, 272320.0, 1e12 })
+        {
+            checkInitialChi2(&msghandler, chi2, randInit);
+        }
+        EXPECT_TRUE(messages.empty());
+        for (const double chi2 : { 4.3678e18, 9.2723e32, inf })
+        {
+            messages.clear();
+            checkInitialChi2(&msghandler, chi2, randInit);
+            ASSERT_EQ(1u, messages.size()) << chi2;
+            EXPECT_EQ(ACTStatus::Warning, messages[0].level);
+            const auto &text = messages[0].text;
+            EXPECT_NE(std::string::npos, text.find(chi2 == inf ? "is inf" : (chi2 > 1e30 ? "is 9.2723e+32" : "is 4.3678e+18"))) << text;
+            EXPECT_EQ(randInit, text.find("-norandom_init") != std::string::npos) << text;
+            EXPECT_EQ(randInit, text.find("values in the force field give such energies") == std::string::npos) << text;
+        }
+        EXPECT_THROW(checkInitialChi2(&msghandler, nan, randInit), gmx::InvalidInputError);
+        // Without a message handler there is nothing to write to
+        checkInitialChi2(nullptr, inf, randInit);
+        EXPECT_THROW(checkInitialChi2(nullptr, nan, randInit), gmx::InvalidInputError);
     }
 }
 
