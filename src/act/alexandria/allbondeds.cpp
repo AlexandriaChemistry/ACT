@@ -171,6 +171,13 @@ eStats OneBonded::getAverageSigmaN(real   *average,
     return ok;
 }
 
+double huaMaximumC(double bMax, double lengthMax)
+{
+    // Without a steepness or a bond length there is no pole to avoid, the
+    // limit of the potential itself remains
+    return std::exp(-std::max(0.0, bMax)*std::max(0.0, lengthMax));
+}
+
 void AllBondeds::addOptions(std::vector<t_pargs> *pargs)
 {
     t_pargs mypargs[] =
@@ -183,6 +190,8 @@ void AllBondeds::addOptions(std::vector<t_pargs> *pargs)
               "Largest energy of a bond (kJ/mol) that training may reach, see [TT]-De_min[tt]. D0 of Morse bonds, which is zero to start with, can go down to minus this energy." },
             { "-beta",    FALSE, etREAL, {&beta_},
               "Steepness of the Morse or Hua potential (1/nm). For QUARTIC_BONDS the coefficients of the cubic and the quartic term are those of the expansion of a Morse potential with this steepness around its minimum." },
+            { "-beta_max", FALSE, etREAL, {&betaMax_},
+              "Largest steepness b of a Hua bond (1/nm) that training may reach, if that is less than what [TT]-factor[tt] gives; it is at least [TT]-beta[tt]. The steepness of covalent bonds, the square root of the force constant over twice the dissociation energy, is between 15 and 30 per nm. The limit matters for the parameter c of these bonds: the potential has a pole at the distance bondlength + ln(c)/b for a positive c, and the largest c that training may reach is therefore set for each bond to exp(-b bondlength) of the largest b and the largest bond length, such that no values within the bounds have the pole at a distance above zero. The longer the bond and the larger this option, the less room there is for a positive c." },
             { "-kt",    FALSE, etREAL, {&kt_},
               "Angle force constant (kJ/mol/rad^2). QUARTIC_ANGLES start as the harmonic angle with this force constant, with half of it as the coefficient of the quadratic term." },
             { "-klin",  FALSE, etREAL, {&klin_},
@@ -634,11 +643,20 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                     fs->addParameter(bondId, pname[huaDE],
                                      ForceFieldParameter("kJ/mol", De_, 0, 1, DeMin, DeMax,
                                                          Mutability::Bounded, false, true));
+                    // The steepness is limited, and with it and the longest
+                    // bond the parameter c, such that the pole of the
+                    // potential is not at a distance above zero for any
+                    // values within the bounds, see huaMaximumC.
+                    const double bMin      = std::min<double>(beta_*factor_, beta_/factor_);
+                    const double bMax      = std::max<double>(beta_, std::min<double>(betaMax_, std::max<double>(beta_*factor_, beta_/factor_)));
+                    const double lengthMax = std::max<double>(av*bfactor_, av/bfactor_);
+                    const double cMax      = huaMaximumC(convertToGromacs(bMax, "1/nm"),
+                                                         convertToGromacs(lengthMax, "pm"));
                     fs->addParameter(bondId, pname[huaB],
-                                     ForceFieldParameter("1/nm", beta_, 0, 1, beta_*factor_, beta_/factor_,
+                                     ForceFieldParameter("1/nm", beta_, 0, 1, bMin, bMax,
                                                          Mutability::Bounded, false, true));
                     fs->addParameter(bondId, pname[huaC],
-                                     ForceFieldParameter("", 0, 0, 1, -1, 1,
+                                     ForceFieldParameter("", 0, 0, 1, -1, cMax,
                                                          Mutability::Bounded, false, false));
                 }
                 break;

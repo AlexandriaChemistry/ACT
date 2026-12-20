@@ -33,9 +33,11 @@
 #include "actpre.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <string>
@@ -154,6 +156,74 @@ TEST_F(GeometryFFTest, BondEnergyBounds)
             EXPECT_EQ(40, energy.minimum()) << b.first.id();
             EXPECT_EQ(1300, energy.maximum()) << b.first.id();
             EXPECT_EQ(1300, energy.value()) << b.first.id();
+        }
+    }
+}
+
+// Test: The steepness b of Hua bonds can reach -beta_max, or -beta if that
+// is more, and with a larger one there is less room for a positive c: its
+// maximum is exp(-b bondlength) of the largest b and bond length
+TEST_F(GeometryFFTest, HuaSteepnessMaximum)
+{
+    struct Run
+    {
+        const char              *label;
+        std::vector<const char *> options;
+        double                   bValue, bMin, bMax;
+    };
+    std::map<std::string, double> cMaxDefault;
+    for (const auto &run : { Run{ "default", {}, 20, 10, 30 },
+                             Run{ "max25", { "-beta_max", "25" }, 20, 10, 25 },
+                             Run{ "wide", { "-beta_max", "100" }, 20, 10, 40 },
+                             Run{ "beta35", { "-beta", "35" }, 35, 17.5, 35 } })
+    {
+        const auto output = fileManager().getTemporaryFilePath(std::string(run.label) + ".xml");
+        gmx::test::CommandLine cmd;
+        cmd.append("geometry_ff");
+        cmd.addOption("-mp", fileManager().getInputFilePath("molprop/booze-mono.xml"));
+        cmd.addOption("-ff", fileManager().getInputFilePath("forcefields/halgren-PG.xml"));
+        cmd.addOption("-o", output);
+        cmd.addOption("-g", fileManager().getTemporaryFilePath(std::string(run.label) + ".log"));
+        for (size_t i = 0; i + 1 < run.options.size(); i += 2)
+        {
+            cmd.addOption(run.options[i], run.options[i + 1]);
+        }
+        ASSERT_EQ(0, geometry_ff(cmd.argc(), cmd.argv())) << run.label;
+        ForceField pd;
+        readForceField(output, &pd);
+        auto &bonds = pd.findForcesConst(InteractionType::BONDS);
+        ASSERT_EQ(Potential::HUA_BONDS, bonds.potential());
+        ASSERT_FALSE(bonds.parametersConst().empty()) << run.label;
+        for (const auto &bond : bonds.parametersConst())
+        {
+            const auto &id     = bond.first.id();
+            const auto &b      = bond.second.find("b")->second;
+            const auto &c      = bond.second.find("c")->second;
+            const auto &length = bond.second.find("bondlength")->second;
+            EXPECT_EQ(run.bValue, b.value()) << run.label << " " << id;
+            EXPECT_EQ(run.bMin, b.minimum()) << run.label << " " << id;
+            EXPECT_EQ(run.bMax, b.maximum()) << run.label << " " << id;
+            EXPECT_EQ(-1, c.minimum()) << run.label << " " << id;
+            EXPECT_EQ(0, c.value()) << run.label << " " << id;
+            EXPECT_NEAR(std::exp(-run.bMax*0.001*length.maximum()), c.maximum(),
+                        1e-6*c.maximum()) << run.label << " " << id;
+            if (std::string("default") == run.label)
+            {
+                cMaxDefault[id] = c.maximum();
+            }
+            else
+            {
+                const auto ref = cMaxDefault.find(id);
+                ASSERT_NE(cMaxDefault.end(), ref) << id;
+                if (run.bMax < 30)
+                {
+                    EXPECT_LT(ref->second, c.maximum()) << run.label << " " << id;
+                }
+                else
+                {
+                    EXPECT_GT(ref->second, c.maximum()) << run.label << " " << id;
+                }
+            }
         }
     }
 }

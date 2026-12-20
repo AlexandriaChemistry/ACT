@@ -229,6 +229,12 @@ Values that are not normally distributed can mean that one type covers different
 
 The energies of the bonds cannot be derived from the structures. All bonds start with the same one, and with bounds for training that are the same for all bonds and wide, from a weak single bond to a triple bond: 40 to 1200 kJ/mol by default (options *-De_min* and *-De_max*). These are the bounds of the well-depth *De* of Morse, Wei-Hua and cubic bonds, which starts at the value of the option *-De* (400 kJ/mol), and, with a negative sign, those of the energy at the minimum of harmonic and quartic bonds (*bondenergy* and *cb0*, Eqns. :eq:`harmonic_bond` and :eq:`quartic_bond`). When absolute energies are trained (*train_ff -fc_epot*) these parameters have to add up to the atomization energy of each compound, so they have to be in the list of parameters to train (*-fit*), under the name that the bond potential of the force field has for it, see :numref:`bf_parameters`. If they are left out, the other constants in the energy, such as the coefficient *c0* of Fourier dihedrals, are pushed to their bounds instead, and each compound is left with an offset in its energy.
 
+.. index::
+   single: Wei-Hua potential; bounds
+   single: geometry_ff; Wei-Hua potential
+
+For Wei-Hua bonds *geometry_ff* limits the steepness *b* and the parameter *c* such that the pole of the potential (Eqn. :eq:`hua_pole`) cannot come at a distance above zero: *b* starts at the value of *-beta* (20 nm\ :sup:`-1`) and can reach that of *-beta_max* (30 nm\ :sup:`-1`), and *c*, which starts at zero, can go from -1 to a maximum that differs between bonds, the smaller the longer the bond. A force field made by an older *geometry_ff* has a maximum of 1 for *c* of all bonds, with which training from random values (*train_ff -random_init*, the default) starts with an enormous :math:`\chi^2`. Run *geometry_ff* again on such a force field, or start the training from the values in the force field with *-norandom_init*.
+
 ----------------------------
 Train your first force field
 ----------------------------

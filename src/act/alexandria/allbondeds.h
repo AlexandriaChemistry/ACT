@@ -154,6 +154,21 @@ class JsonTree;
      */
     void roundAverageSigma(real *av, real *sig, int power10);
 
+    /*! \brief The largest c of a Hua bond without a pole at a distance above zero
+     * The potential of Hua, with [(1 - e)/(1 - c e)]^2 and
+     * e = exp(-b (r - bondlength)), has a pole where c e = 1, which for a
+     * positive c is at r = bondlength + ln(c)/b, below the bond length. It
+     * is at a distance that atoms cannot be at, zero or less, if
+     * c exp(b bondlength) <= 1, which is x0 < 1 in the paper of Hua
+     * (Phys. Rev. A 42 (1990) 2524). With the largest b and the largest
+     * bond length that training may reach this holds for all values within
+     * the bounds of the three parameters. A negative c has no pole.
+     * \param[in] bMax      The largest steepness b (1/nm)
+     * \param[in] lengthMax The largest bond length (nm)
+     * \return the largest c, between 0 and 1
+     */
+    double huaMaximumC(double bMax, double lengthMax);
+
     /*! Class to analyze structures and derive geometric statistics
      */
     class AllBondeds
@@ -169,6 +184,8 @@ class JsonTree;
         real                                               DeMax_     = 1200;
         //! Default steepness for Morse potentials
         real                                               beta_      = 20;
+        //! Largest steepness of a Hua bond that training may reach, see huaMaximumC
+        real                                               betaMax_   = 30;
         //! Default force constant for harmonic angles
         real                                               kt_        = 300;
         //! Default force constant for harmonic bonds
