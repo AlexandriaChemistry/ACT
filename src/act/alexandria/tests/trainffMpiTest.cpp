@@ -39,6 +39,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
 #include <map>
@@ -1022,11 +1023,56 @@ TEST_F(TrainFFMpiTest, QueueComponents)
 TEST_F(TrainFFMpiTest, MCMCIntraBooze)
 {
     auto options = combine(gaOptions("MCMC", 1), mcmcOptions(2));
-    options.emplace_back("-fit", "De b c bondenergy kb bondlength angle kt c1 c2 c3 c4 c5");
+    options.emplace_back("-fit", "De b c bondlength angle kt c1 c2 c3 c4 c5");
     options.emplace_back("-fc_epot", "1");
     options.emplace_back("-fc_force", "0.1");
     // MCMC does not write fitness files
     runAndCheck("halgren-PG.xml", "booze-mono", options, 0);
+}
+
+// Test: A name given to -fit that the force field has no parameter for
+// stops all processes with an error, which the master writes
+TEST_F(TrainFFMpiTest, UnknownFitName)
+{
+    const auto log = fileManager().getTemporaryFilePath("unknownfit.log");
+    gmx::test::CommandLine cmd;
+    cmd.append("train_ff");
+    cmd.addOption("-ff", fileManager().getInputFilePath("forcefields/halgren-PG.xml"));
+    cmd.addOption("-mp", fileManager().getInputFilePath("molprop/booze-mono.xml"));
+    cmd.addOption("-sel", fileManager().getInputFilePath("molprop/booze-mono.dat"));
+    cmd.addOption("-o", fileManager().getTemporaryFilePath("unknownfit-ff.xml"));
+    cmd.addOption("-g", log);
+    auto options = combine(gaOptions("MCMC", 1), mcmcOptions(2));
+    options.emplace_back("-fit", "kb bondlength");
+    options.emplace_back("-fc_epot", "1");
+    for (const auto &opt : options)
+    {
+        if (opt.second.empty())
+        {
+            cmd.append(opt.first);
+        }
+        else
+        {
+            cmd.addOption(opt.first.c_str(), opt.second);
+        }
+    }
+    int status = 0;
+    {
+        const trainfftest::ScopedWorkingDirectory cwd(std::filesystem::path(log).parent_path());
+        status = train_ff(cmd.argc(), cmd.argv());
+    }
+    // In all processes
+    EXPECT_EQ(1, status);
+    if (gmx_node_rank() == 0)
+    {
+        bool told = false;
+        for (const auto &line : trainfftest::readLines(log))
+        {
+            told = told || line.find("no parameter with the name 'kb' given to -fit") != std::string::npos;
+        }
+        EXPECT_TRUE(told);
+    }
+    trainfftest::barrier();
 }
 
 // Test: MCMC with two individuals, on four cores each has a helper that
@@ -1042,7 +1088,7 @@ TEST_F(TrainFFMpiTest, MCMCHelpers)
             o.second = "2";
         }
     }
-    options.emplace_back("-fit", "De b c bondenergy kb bondlength angle kt c1 c2 c3 c4 c5");
+    options.emplace_back("-fit", "De b c bondlength angle kt c1 c2 c3 c4 c5");
     options.emplace_back("-fc_epot", "1");
     options.emplace_back("-fc_force", "0.1");
     runAndCheck("halgren-PG.xml", "booze-mono", options, 0);

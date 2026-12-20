@@ -1707,13 +1707,14 @@ int train_ff(int argc, char *argv[])
         const auto alg       = compR.algorithm();
         const bool generated = (opt.mg()->compoundCharges() &&
                                 (alg == ChargeGenerationAlgorithm::EEM || alg == ChargeGenerationAlgorithm::SQE));
-        opt.mg()->checkOptions(opt.msgHandler(), opt.sii()->forcefield(), alg,
-                               !compR.chargeFile().empty() && !generated);
+        optionsOk = opt.mg()->checkOptions(opt.msgHandler(), opt.sii()->forcefield(), alg,
+                                           !compR.chargeFile().empty() && !generated);
     }
     opt.commRec()->bcast(&optionsOk, opt.commRec()->comm_world());
     if (!optionsOk)
     {
-        return 0;
+        // The master wrote what is wrong, all processes stop
+        return 1;
     }
     // Read charges file if needed. No need to store the ACTmols being returned
     {

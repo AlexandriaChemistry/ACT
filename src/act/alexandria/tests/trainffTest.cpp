@@ -112,7 +112,7 @@ Options interOptions()
 Options intraOptions()
 {
     return {
-        { "-fit", "De b c bondenergy kb bondlength angle kt c1 c2 c3 c4 c5" },
+        { "-fit", "De b c bondlength angle kt c1 c2 c3 c4 c5" },
         { "-fc_epot", "1" },
         { "-fc_force", "0.1" }
     };
@@ -902,6 +902,50 @@ TEST_F(TrainFFTest, NeedsSelection)
     }
 }
 
+// Test: A name given to -fit that the force field has no parameter for,
+// here the force constant of a harmonic bond for a force field with Hua
+// bonds, stops train_ff with an error that lists what there is. It would
+// otherwise leave the bonds untrained.
+TEST_F(TrainFFTest, UnknownFitName)
+{
+    const auto log = fileManager().getTemporaryFilePath("unknownfit.log");
+    gmx::test::CommandLine cmd;
+    cmd.append("train_ff");
+    cmd.addOption("-ff", fileManager().getInputFilePath("forcefields/halgren-PG.xml"));
+    cmd.addOption("-mp", fileManager().getInputFilePath("molprop/booze-mono.xml"));
+    cmd.addOption("-sel", fileManager().getInputFilePath("molprop/booze-mono.dat"));
+    cmd.addOption("-o", fileManager().getTemporaryFilePath("unknownfit-ff.xml"));
+    cmd.addOption("-g", log);
+    for (const auto &opt : combine(mcmcOptions(1), Options({ { "-fit", "kb bondlength nosuchname" }, { "-fc_epot", "1" } })))
+    {
+        if (opt.second.empty())
+        {
+            cmd.append(opt.first);
+        }
+        else
+        {
+            cmd.addOption(opt.first.c_str(), opt.second);
+        }
+    }
+    int status = 0;
+    {
+        const trainfftest::ScopedWorkingDirectory cwd(std::filesystem::path(log).parent_path());
+        status = train_ff(cmd.argc(), cmd.argv());
+    }
+    EXPECT_EQ(1, status);
+    bool told = false, listed = false, trained = false;
+    for (const auto &line : trainfftest::readLines(log))
+    {
+        told    = told || line.find("no parameter with the names 'kb' 'nosuchname' given to -fit") != std::string::npos;
+        listed  = listed || line.find("BONDS (HUA_BONDS): De b bondlength c") != std::string::npos;
+        trained = trained || line.find("Components of training function") != std::string::npos;
+    }
+    EXPECT_TRUE(told);
+    EXPECT_TRUE(listed);
+    EXPECT_FALSE(trained);
+    EXPECT_FALSE(std::filesystem::exists(fileManager().getTemporaryFilePath("unknownfit-ff.xml")));
+}
+
 TEST_F(TrainFFTest, NoProgressFileByDefault)
 {
     const auto dir = std::filesystem::path(fileManager().getTemporaryFilePath("noprogress.log")).parent_path();
@@ -1293,7 +1337,7 @@ TEST_F(TrainFFTest, MinimizedStructures)
 {
     const auto output = trainfftest::runTrainFF(&fileManager(), "minimized", "halgren-PG.xml", "booze-mono",
                                                 { { "-nooptimize", "" }, { "-calc_frequencies", "" },
-                                            { "-fit", "kb" }, { "-fc_epot", "1" } });
+                                                  { "-fit", "De" }, { "-fc_epot", "1" } });
     ASSERT_EQ(0, output.status);
     // The structures are written in the working directory of train_ff
     const auto dir = std::filesystem::path(fileManager().getTemporaryFilePath("minimized.log")).parent_path() / "inds";

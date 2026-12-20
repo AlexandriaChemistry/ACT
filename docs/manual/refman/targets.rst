@@ -105,6 +105,8 @@ Each potential available in the ACT has its own set of parameters. Those are lis
 Parameters for virtual sites are given in :numref:`vs_parameters` and for charge generation algorithms in :numref:`eem_parameters`.
 In total, well over 80 parameter categories can be trained using the ACT.
 
+The names of the parameters to train are given to *train_ff* with the option *-fit*. The names have to be those of the potentials of the force field that is trained: a bond with the Wei-Hua potential has the well-depth *De* and no force constant *kb*, for instance. *train_ff* stops with an error if the force field has no parameter with one of the names, and lists the parameters that the force field does have, since the parameters meant would otherwise keep their starting values without notice.
+
 .. table:: Force field parameters related to non-bonded  potentials that can be trained using ACT. Note that the parameter names are case-sensitive and, in some cases, they correspond to a Greek symbol in the equation.
    :name: nb_parameters
 

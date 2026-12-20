@@ -54,6 +54,7 @@
 #include "act/forcefield/forcefield_parameterlist.h"
 #include "act/forcefield/forcefield_xml.h"
 #include "act/forcefield/particletype.h"
+#include "act/forcefield/potential.h"
 #include "act/forces/forcecomputer.h"
 #include "act/import/chargemap.h"
 #include "act/import/compound_reader.h"
@@ -216,19 +217,21 @@ bool MolGen::hasMolPropObservable(MolPropObservable mpo) const
     return hasMPO;
 }
 
-void MolGen::checkOptions(MsgHandler                *msghandler,
+bool MolGen::checkOptions(MsgHandler                *msghandler,
                           const ForceField          *pd,
                           ChargeGenerationAlgorithm  alg,
                           bool                       fixedCharges)
 {
+    // Names that the force field has no parameter for. A misspelled name,
+    // or that of another potential, such as kb for a bond that has De,
+    // would otherwise leave parameters untrained without the user noticing.
+    std::vector<std::string> unknown;
     for(auto toFit = fit_.begin(); toFit != fit_.end(); )
     {
         InteractionType itype;
         if (!pd->typeToInteractionType(toFit->first, &itype))
         {
-            msghandler->msg(ACTStatus::Warning,
-                            gmx::formatString("Ignoring training parameter '%s' not present in force field.",
-                                              toFit->first.c_str()));
+            unknown.push_back(toFit->first);
             toFit = fit_.erase(toFit);
         }
         else
@@ -266,6 +269,48 @@ void MolGen::checkOptions(MsgHandler                *msghandler,
             }
         }
     }
+    if (unknown.empty())
+    {
+        return true;
+    }
+    // What can be trained instead, for each interaction of the force field
+    std::string known = "  particle types: charge " + std::string(zetaName);
+    for(const auto &fs : pd->forcesConst())
+    {
+        std::set<std::string> names;
+        for(const auto &fp : fs.second.parametersConst())
+        {
+            for(const auto &param : fp.second)
+            {
+                names.insert(param.first);
+            }
+        }
+        if (names.empty())
+        {
+            continue;
+        }
+        known += gmx::formatString("\n  %s", interactionTypeToString(fs.first).c_str());
+        const auto function = potentialToString(fs.second.potential());
+        if (!function.empty())
+        {
+            known += gmx::formatString(" (%s)", function.c_str());
+        }
+        known += ":";
+        for(const auto &name : names)
+        {
+            known += " " + name;
+        }
+    }
+    std::string names;
+    for(const auto &name : unknown)
+    {
+        names += gmx::formatString(" '%s'", name.c_str());
+    }
+    msghandler->msg(ACTStatus::Error,
+                    gmx::formatString("The force field has no parameter with the name%s%s given to -fit, nothing would be trained for %s. The parameters of this force field are:\n%s",
+                                      unknown.size() > 1 ? "s" : "", names.c_str(),
+                                      unknown.size() > 1 ? "them" : "it", known.c_str()));
+    return false;
 }
 
 void MolGen::optionsFinished(MsgHandler *msghandler)
