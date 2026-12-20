@@ -176,7 +176,11 @@ void AllBondeds::addOptions(std::vector<t_pargs> *pargs)
     t_pargs mypargs[] =
         {
             { "-De",    FALSE, etREAL, {&De_},
-              "Dissociation energy (kJ/mol). Ignore if the [TT]-dissoc[tt] option is used." },
+              "Dissociation energy (kJ/mol) that the bonds start with: De of Morse, Hua and cubic bonds." },
+            { "-De_min", FALSE, etREAL, {&DeMin_},
+              "Smallest energy of a bond (kJ/mol) that training may reach. Together with [TT]-De_max[tt] it gives the bounds of De of Morse, Hua and cubic bonds and, with a negative sign, those of the energy at the minimum of harmonic and quartic bonds (bondenergy, cb0). The bounds are the same for all bonds and wide, from a weak single bond to a triple bond, since the energies of the bonds differ much more than [TT]-factor[tt] allows for: with absolute energies in the training, [TT]train_ff -fc_epot[tt], these parameters have to add up to the atomization energy of each compound." },
+            { "-De_max", FALSE, etREAL, {&DeMax_},
+              "Largest energy of a bond (kJ/mol) that training may reach, see [TT]-De_min[tt]. D0 of Morse bonds, which is zero to start with, can go down to minus this energy." },
             { "-beta",    FALSE, etREAL, {&beta_},
               "Steepness of the Morse or Hua potential (1/nm). For QUARTIC_BONDS the coefficients of the cubic and the quartic term are those of the expansion of a Morse potential with this steepness around its minimum." },
             { "-kt",    FALSE, etREAL, {&kt_},
@@ -202,7 +206,7 @@ void AllBondeds::addOptions(std::vector<t_pargs> *pargs)
             { "-alpha", FALSE, etREAL, {&alpha_},
               "Significance level for [TT]-analyse[tt]: a distribution is called not normal if the p-value of the test is below this. With thousands of values the test finds small deviations as well; the skewness and the kurtosis in the warning tell how large the deviation is." },
             { "-factor", FALSE, etREAL, {&factor_},
-              "Scale factor to set minimum and maximum values of parameters. Min will be set to value*factor and max to value/factor, assuming factor < 1." },
+              "Scale factor to set minimum and maximum values of parameters. Min will be set to value*factor and max to value/factor, assuming factor < 1. The energies of the bonds have their own bounds, see [TT]-De_min[tt]." },
             { "-bfactor", FALSE, etREAL, {&bfactor_},
               "Scale factor to set minimum and maximum values of bond lengths. See also previous option." },
             { "-afactor", FALSE, etREAL, {&afactor_},
@@ -596,6 +600,13 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
             // Rounding the numbers to 1/10 pm and 1/10 degree
             roundAverageSigma(&av, &sig, 10);
             auto pname = potentialToParameterName(fType);
+            // The energies of bonds range from weak single bonds to triple
+            // bonds, much wider than a factor around one starting value,
+            // and they have to add up to the atomization energy when
+            // absolute energies are trained. The bounds include the
+            // starting value, whatever the user gave.
+            const double DeMin = std::min<double>({ DeMin_, DeMax_, De_ });
+            const double DeMax = std::max<double>({ DeMin_, DeMax_, De_ });
             switch (fType)
             {
             case Potential::MORSE_BONDS:
@@ -604,14 +615,14 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                                      ForceFieldParameter("pm", av, sig, N, av*bfactor_, av/bfactor_,
                                                          Mutability::Bounded, false, true));
                     fs->addParameter(bondId, pname[morseDE],
-                                     ForceFieldParameter("kJ/mol", De_, 0, 1, De_*factor_, De_/factor_,
+                                     ForceFieldParameter("kJ/mol", De_, 0, 1, DeMin, DeMax,
                                                          Mutability::Bounded, false, true));
                     fs->addParameter(bondId, pname[morseBETA],
                                      ForceFieldParameter("1/nm", beta_, 0, 1, beta_*factor_, beta_/factor_,
                                                          Mutability::Bounded, false, true));
                     real D0_ = 0;
                     fs->addParameter(bondId, pname[morseD0],
-                                     ForceFieldParameter("kJ/mol", D0_, 0, 1, -800, 0,
+                                     ForceFieldParameter("kJ/mol", D0_, 0, 1, -DeMax, 0,
                                                          Mutability::Bounded, false, false));
                 }
                 break;
@@ -621,7 +632,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                                      ForceFieldParameter("pm", av, sig, N, av*bfactor_, av/bfactor_,
                                                          Mutability::Bounded, false, true));
                     fs->addParameter(bondId, pname[huaDE],
-                                     ForceFieldParameter("kJ/mol", De_, 0, 1, De_*factor_, De_/factor_,
+                                     ForceFieldParameter("kJ/mol", De_, 0, 1, DeMin, DeMax,
                                                          Mutability::Bounded, false, true));
                     fs->addParameter(bondId, pname[huaB],
                                      ForceFieldParameter("1/nm", beta_, 0, 1, beta_*factor_, beta_/factor_,
@@ -638,9 +649,10 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                     fs->addParameter(bondId, pname[bondKB],
                                      ForceFieldParameter("kJ/mol/nm2", kb_, 0, 1, kb_*factor_, kb_/factor_, Mutability::Bounded, false, true));
                     // The bond energy is negative, as the Morse D0 above
-                    double D0 = -200;
+                    const double D0 = -200;
                     fs->addParameter(bondId, pname[bondENERGY],
-                                     ForceFieldParameter("kJ/mol", D0, 0, 1, D0*5, D0/5, Mutability::Bounded, false, false));
+                                     ForceFieldParameter("kJ/mol", D0, 0, 1, std::min(D0, -DeMax), std::max(D0, -DeMin),
+                                                         Mutability::Bounded, false, false));
                 }
                 break;
             case Potential::CUBIC_BONDS:
@@ -654,7 +666,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                     fs->addParameter(bondId, pname[cubicKB],
                                      ForceFieldParameter("kJ/mol nm2", kb_, 0, 1, kb_*factor_, kb_/factor_, Mutability::Bounded, true, true));
                     fs->addParameter(bondId, pname[cubicDE],
-                                     ForceFieldParameter("kJ/mol", De_, 0, 1, De_*factor_, De_/factor_, Mutability::Bounded, true, true));
+                                     ForceFieldParameter("kJ/mol", De_, 0, 1, DeMin, DeMax, Mutability::Bounded, true, true));
                 }
                 break;
             case Potential::QUARTIC_BONDS:
@@ -663,9 +675,10 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                                      ForceFieldParameter("pm", av, sig, N, av*bfactor_, av/bfactor_,
                                                          Mutability::Bounded, false, true));
                     // The bond energy is negative, as for the harmonic bond
-                    double D0 = -200;
+                    const double D0 = -200;
                     fs->addParameter(bondId, pname[qbC0],
-                                     ForceFieldParameter("kJ/mol", D0, 0, 1, D0*5, D0/5, Mutability::Bounded, false, false));
+                                     ForceFieldParameter("kJ/mol", D0, 0, 1, std::min(D0, -DeMax), std::max(D0, -DeMin),
+                                                         Mutability::Bounded, false, false));
                     // A linear term would move the minimum away from the bond length
                     fs->addParameter(bondId, pname[qbC1],
                                      ForceFieldParameter("kJ/mol/nm", 0, 0, 1, 0, 0, Mutability::Fixed, false, false));

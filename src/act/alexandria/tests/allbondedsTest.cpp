@@ -447,6 +447,50 @@ TEST(AllBondedsUpdateTest, QuarticBonds)
     }
 }
 
+/* Test: The energies of the bonds have bounds that are wide enough for
+ * all kinds of bonds, from a weak single bond to a triple bond, for each
+ * of the bond functions: De of Morse, Hua and cubic bonds, and with a
+ * negative sign the energy at the minimum of harmonic and quartic bonds.
+ * The D0 of a Morse bond starts at zero and can go down that far as well.
+ */
+TEST(AllBondedsUpdateTest, BondEnergyBounds)
+{
+    struct Bounds
+    {
+        const char *name;
+        double      minimum;
+        double      maximum;
+    };
+    const std::vector<std::pair<const char *, std::vector<Bounds>>> functions = {
+        { "HARMONIC_BONDS", { { "bondenergy", -1200, -40 } } },
+        { "QUARTIC_BONDS",  { { "cb0", -1200, -40 } } },
+        { "MORSE_BONDS",    { { "De", 40, 1200 }, { "D0", -1200, 0 } } },
+        { "HUA_BONDS",      { { "De", 40, 1200 } } },
+        { "CUBIC_BONDS",    { { "De", 40, 1200 } } }
+    };
+    for (const auto &fn : functions)
+    {
+        ForceField pd;
+        updateBondeds("forcefields/ACS-g1.xml", fn.first, {}, &pd);
+        auto &bonds = pd.findForcesConst(InteractionType::BONDS);
+        ASSERT_FALSE(bonds.parametersConst().empty()) << fn.first;
+        for (const auto &b : bonds.parametersConst())
+        {
+            for (const auto &bounds : fn.second)
+            {
+                const auto found = b.second.find(bounds.name);
+                ASSERT_NE(b.second.end(), found) << fn.first << " " << bounds.name;
+                const auto &energy = found->second;
+                EXPECT_EQ(Mutability::Bounded, energy.mutability()) << fn.first << " " << b.first.id();
+                EXPECT_EQ(bounds.minimum, energy.minimum()) << fn.first << " " << b.first.id() << " " << bounds.name;
+                EXPECT_EQ(bounds.maximum, energy.maximum()) << fn.first << " " << b.first.id() << " " << bounds.name;
+                EXPECT_LE(energy.minimum(), energy.value()) << fn.first << " " << b.first.id() << " " << bounds.name;
+                EXPECT_GE(energy.maximum(), energy.value()) << fn.first << " " << b.first.id() << " " << bounds.name;
+            }
+        }
+    }
+}
+
 /* Test: A quartic angle starts as the harmonic angle: the same angle, half
  * the force constant for the quadratic term and no other terms. The cubic
  * coefficient can become negative, the quartic one cannot.
