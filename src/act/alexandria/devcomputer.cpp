@@ -75,10 +75,13 @@ namespace alexandria
 
 double boltzmannWeight(double earg)
 {
-    // The largest argument, exp(-709) is 1.2e-308. Beyond that the
-    // exponential becomes zero, and a weight of zero will not work due to
-    // checks later. An argument that is not a number counts as large.
-    static const double maxArgument = 709;
+    // The largest argument: exp(-708) is 3.3e-308, the last one above the
+    // smallest normal number, 2.2e-308. Below that the exponential is a
+    // subnormal number, which is zero on computers that flush those to zero
+    // (as programs built by the Cray compiler do), and zero in any case
+    // beyond 745. A weight of zero will not work due to checks later. An
+    // argument that is not a number counts as large.
+    static const double maxArgument = 708;
     return std::exp(-(earg < maxArgument ? earg : maxArgument));
 }
 

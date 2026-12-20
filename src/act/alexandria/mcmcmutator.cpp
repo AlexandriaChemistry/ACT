@@ -278,10 +278,23 @@ void MCMCMutator::mutate(MsgHandler                *msghandler,
     endMutate(bestGenome, &state);
 }
 
-std::vector<gpu::ChainStep> MCMCMutator::chainSteps(size_t nParam)
+int MCMCMutator::chainBlockIterations(size_t nParam) const
+{
+    // With a limit on the wall time few steps, such that the time is looked
+    // at often, as on the processor after each iteration. Without one as
+    // many as the memory takes with ease: the random numbers and the
+    // results of a step take about 50 bytes for each individual.
+    constexpr size_t limitedSteps = 256;
+    constexpr size_t mostSteps    = 1 << 20;
+    const size_t     np           = std::max<size_t>(1, nParam);
+    const size_t     iterations   = timeLimit_.limited() ? (limitedSteps + np - 1)/np : mostSteps/np;
+    return static_cast<int>(std::clamp<size_t>(iterations, 1, std::max(1, bch_->maxIter())));
+}
+
+std::vector<gpu::ChainStep> MCMCMutator::chainSteps(size_t nParam, int iterBegin, int iterEnd)
 {
     std::vector<gpu::ChainStep> steps;
-    for (int iter = 0; iter < bch_->maxIter(); iter++)
+    for (int iter = iterBegin; iter < iterEnd; iter++)
     {
         double beta = bch_->computeBeta(myGeneration_, maxGenerations_, iter);
         for (size_t pp = 0; pp < nParam; pp++)
@@ -382,29 +395,41 @@ void MCMCMutator::mutateOnGpu(MsgHandler  *msghandler,
 {
     const auto imsTrain = iMolSelect::Train;
     size_t     nParam   = genome->nBase();
-    auto       steps    = chainSteps(nParam);
-    gpu::ChainResults results;
-    bool haveBest = bestGenome->hasFitness(imsTrain);
-    const std::vector<double> start = genome->bases();
-    fitComp_->runChain(msghandler, genome->bases(), steps, state->prevEval[imsTrain], haveBest,
-                       haveBest ? bestGenome->fitness(imsTrain) : 0.0, &results);
-    // The steps again on the processor, as the GPU did them, for the
-    // statistics, the output and the best genome
-    size_t s = 0;
-    for (int iter = 0; iter < bch_->maxIter(); iter++)
+    // In blocks of whole iterations, each a chain on the GPU that starts
+    // where the one before it ended, see chainBlockIterations
+    const int  block    = chainBlockIterations(nParam);
+    for (int begin = 0; begin < bch_->maxIter(); begin += block)
     {
-        for (size_t pp = 0; pp < nParam; pp++, s++)
+        if (begin > 0 && timeIsUp())
         {
-            replayStep(msghandler, genome, bestGenome, state, steps[s], results, s, pp, iter, true);
+            // The iterations so far are the result, see setTimeLimit
+            break;
         }
-    }
-    if (genome->bases() != results.params)
-    {
-        msghandler->fatal("The parameters of the steps on the processor differ from those on the GPU");
-    }
-    if (std::getenv("ACT_GPU_CHAIN_VERIFY"))
-    {
-        verifyChain(msghandler, start, steps, results);
+        const int  end   = std::min(bch_->maxIter(), begin + block);
+        const auto steps = chainSteps(nParam, begin, end);
+        gpu::ChainResults results;
+        const bool haveBest = bestGenome->hasFitness(imsTrain);
+        const std::vector<double> start = genome->bases();
+        fitComp_->runChain(msghandler, genome->bases(), steps, state->prevEval[imsTrain], haveBest,
+                           haveBest ? bestGenome->fitness(imsTrain) : 0.0, &results);
+        // The steps again on the processor, as the GPU did them, for the
+        // statistics, the output and the best genome
+        size_t s = 0;
+        for (int iter = begin; iter < end; iter++)
+        {
+            for (size_t pp = 0; pp < nParam; pp++, s++)
+            {
+                replayStep(msghandler, genome, bestGenome, state, steps[s], results, s, pp, iter, true);
+            }
+        }
+        if (genome->bases() != results.params)
+        {
+            msghandler->fatal("The parameters of the steps on the processor differ from those on the GPU");
+        }
+        if (std::getenv("ACT_GPU_CHAIN_VERIFY"))
+        {
+            verifyChain(msghandler, start, steps, results);
+        }
     }
     // Writing a checkpoint above changed the force field
     sii_->updateForceField(msghandler, std::set<int>(), genome->bases());
@@ -463,38 +488,51 @@ void MCMCMutator::mutateLockstep(MsgHandler                       *msghandler,
     }
     if (fitComp->chainsReady(n))
     {
-        // Each genome a chain of its own on the GPU, see mutateOnGpu
-        std::vector<std::vector<gpu::ChainStep>> steps(n);
-        std::vector<char>                        haveBest(n);
-        std::vector<double>                      prevChi2(n), bestChi2(n);
-        for (size_t i = 0; i < n; i++)
+        // Each genome a chain of its own on the GPU, in blocks of whole
+        // iterations, see mutateOnGpu
+        const int block = mutators[0]->chainBlockIterations(nParam);
+        for (int begin = 0; begin < bch->maxIter(); begin += block)
         {
-            steps[i]    = mutators[i]->chainSteps(nParam);
-            haveBest[i] = bestGenomes[i]->hasFitness(imsTrain) ? 1 : 0;
-            bestChi2[i] = haveBest[i] ? bestGenomes[i]->fitness(imsTrain) : 0.0;
-            prevChi2[i] = states[i].prevEval[imsTrain];
-        }
-        std::vector<gpu::ChainResults> results;
-        fitComp->runChains(msghandler, params, steps, prevChi2, haveBest, bestChi2, &results);
-        // The steps again on the processor in the order of the loop below
-        size_t s = 0;
-        for (int iter = 0; iter < bch->maxIter(); iter++)
-        {
-            for (size_t pp = 0; pp < nParam; pp++, s++)
+            if (begin > 0 && mutators[0]->timeIsUp())
             {
-                for (size_t i = 0; i < n; i++)
+                break;
+            }
+            const int                                end = std::min(bch->maxIter(), begin + block);
+            std::vector<std::vector<gpu::ChainStep>> steps(n);
+            std::vector<char>                        haveBest(n);
+            std::vector<double>                      prevChi2(n), bestChi2(n);
+            for (size_t i = 0; i < n; i++)
+            {
+                steps[i]    = mutators[i]->chainSteps(nParam, begin, end);
+                haveBest[i] = bestGenomes[i]->hasFitness(imsTrain) ? 1 : 0;
+                bestChi2[i] = haveBest[i] ? bestGenomes[i]->fitness(imsTrain) : 0.0;
+                prevChi2[i] = states[i].prevEval[imsTrain];
+            }
+            std::vector<gpu::ChainResults> results;
+            fitComp->runChains(msghandler, params, steps, prevChi2, haveBest, bestChi2, &results);
+            // The steps again on the processor in the order of the loop below
+            size_t s = 0;
+            for (int iter = begin; iter < end; iter++)
+            {
+                for (size_t pp = 0; pp < nParam; pp++, s++)
                 {
-                    mutators[i]->replayStep(msghandler, genomes[i], bestGenomes[i], &states[i], steps[i][s],
-                                            results[i], s, pp, iter, true);
+                    for (size_t i = 0; i < n; i++)
+                    {
+                        mutators[i]->replayStep(msghandler, genomes[i], bestGenomes[i], &states[i], steps[i][s],
+                                                results[i], s, pp, iter, true);
+                    }
+                }
+            }
+            for (size_t i = 0; i < n; i++)
+            {
+                if (genomes[i]->bases() != results[i].params)
+                {
+                    msghandler->fatal("The parameters of the steps on the processor differ from those on the GPU");
                 }
             }
         }
         for (size_t i = 0; i < n; i++)
         {
-            if (genomes[i]->bases() != results[i].params)
-            {
-                msghandler->fatal("The parameters of the steps on the processor differ from those on the GPU");
-            }
             mutators[i]->endMutate(bestGenomes[i], &states[i]);
         }
         return;

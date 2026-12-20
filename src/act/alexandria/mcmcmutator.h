@@ -273,11 +273,28 @@ private:
 
     /*! \brief The steps of the chain on the GPU with their random numbers
      * In the order of proposeStep and changeParam, which do not depend on
-     * whether the steps are accepted.
-     * \param[in] nParam The number of parameters
-     * \return The steps of all iterations
+     * whether the steps are accepted, such that the iterations may be
+     * asked for in blocks, one after the other.
+     * \param[in] nParam    The number of parameters
+     * \param[in] iterBegin The first iteration
+     * \param[in] iterEnd   One past the last iteration
+     * \return The steps of these iterations
      */
-    std::vector<gpu::ChainStep> chainSteps(size_t nParam);
+    std::vector<gpu::ChainStep> chainSteps(size_t nParam, int iterBegin, int iterEnd);
+
+    /*! \brief The iterations that the GPU runs as one chain, without the processor in between
+     * The steps of a mutation run on the GPU in blocks of whole
+     * iterations. With a limit on the wall time, see setTimeLimit, a block
+     * has at least 256 steps, and the time is looked at between the
+     * blocks: without that the GPU would run all iterations whatever the
+     * limit. Without a limit a block has at most about a million steps,
+     * which bounds the memory of their random numbers and results, mostly
+     * all iterations. The block does not depend on how long the steps
+     * take, such that the result does not either.
+     * \param[in] nParam The number of parameters
+     * \return The number of iterations, at least 1
+     */
+    int chainBlockIterations(size_t nParam) const;
 
     /*! \brief A step of the chain on the GPU again on the processor, see mutateOnGpu
      * \param[in]    msghandler For messages

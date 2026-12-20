@@ -284,30 +284,40 @@ class AlexandriaTest(unittest.TestCase):
         when the time of -maxh is up, and ends with a force field as a
         complete training does, without the sensitivity analysis.
         """
-        seen = []
         ffdir = self.data / "forcefields"
         mpdir = self.data / "molprop"
-        began = time.monotonic()
-        # Two seconds, for iterations that would take days
-        with act.commands.train_ff(ff=ffdir / "halgren-PG.xml", mp=mpdir / "booze-mono.xml",
-                                   sel=mpdir / "booze-mono.dat", optimizer="MCMC", pop_size=1,
-                                   max_iter=100000000, seed=219463979, fit="sigma epsilon",
-                                   fc_epot=1.0, maxh=2.0/3600, on_progress=seen.append,
-                                   timeout=300) as res:
-            self.assertLess(time.monotonic() - began, 120)
-            self.assertEqual("yes", res.data["time_limit"]["reached"])
-            self.assertEqual("h", res.data["time_limit"]["limit"]["unit"])
-            self.assertAlmostEqual(2.0/3600, res.data["time_limit"]["limit"]["value"], places=6)
-            self.assertNotIn("sensitivity", res.data)
-            self.assertIn("(-maxh) was reached", res.log)
-            # It got somewhere, and wrote the force field of where it got
-            steps = [item for item in seen if item["event"] == "step"]
-            self.assertGreater(len(steps), 0)
-            self.assertLess(steps[-1]["iteration"], 100000000)
-            self.assertEqual("generation", seen[-1]["event"])
-            self.assertLess(seen[-1]["best"]["train"], seen[0]["chi2"]["train"])
-            self.assertTrue(res.file("o").exists())
-            self.assertGreater(res.file("o").stat().st_size, 1000)
+        # Two seconds, for iterations that would take days. With a GPU the
+        # first calculations of a program take longer than that, since the
+        # GPU code is loaded at its first use: the training then stops
+        # before its first iteration, and is done again with more time.
+        limits = (2.0, 40.0)
+        for seconds in limits:
+            seen = []
+            began = time.monotonic()
+            with act.commands.train_ff(ff=ffdir / "halgren-PG.xml", mp=mpdir / "booze-mono.xml",
+                                       sel=mpdir / "booze-mono.dat", optimizer="MCMC", pop_size=1,
+                                       max_iter=100000000, seed=219463979, fit="sigma epsilon",
+                                       fc_epot=1.0, maxh=seconds/3600, on_progress=seen.append,
+                                       timeout=300) as res:
+                self.assertLess(time.monotonic() - began, 120)
+                self.assertEqual("yes", res.data["time_limit"]["reached"])
+                self.assertEqual("h", res.data["time_limit"]["limit"]["unit"])
+                self.assertAlmostEqual(seconds/3600, res.data["time_limit"]["limit"]["value"], places=6)
+                self.assertNotIn("sensitivity", res.data)
+                self.assertIn("(-maxh) was reached", res.log)
+                steps = [item for item in seen if item["event"] == "step"]
+                if not steps and seconds != limits[-1]:
+                    # Nothing better was found, so there is no force field
+                    continue
+                # It got somewhere, and wrote the force field of where it got
+                self.assertGreater(len(steps), 0)
+                self.assertIsNotNone(res.file("o"))
+                self.assertTrue(res.file("o").exists())
+                self.assertGreater(res.file("o").stat().st_size, 1000)
+                self.assertLess(steps[-1]["iteration"], 100000000)
+                self.assertEqual("generation", seen[-1]["event"])
+                self.assertLess(seen[-1]["best"]["train"], seen[0]["chi2"]["train"])
+                break
 
     def test_missing_molecule_file(self):
         """!

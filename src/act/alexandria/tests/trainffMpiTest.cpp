@@ -1783,6 +1783,58 @@ TEST_F(TrainFFMpiTest, ChainWithoutShellsGpu)
     trainfftest::barrier();
 }
 
+// Test: With a limit on the wall time (-maxh) the Monte Carlo steps run on
+// the GPU in blocks of iterations, with the time looked at in between,
+// instead of all iterations as one chain. A limit that is not reached
+// gives more chains with the same result, without shells and one
+// individual at a time and with shells and two at once. That a limit stops
+// the steps is tested with the Python interface, which starts the program
+// anew: here the time counts from the start of the tests.
+TEST_F(TrainFFMpiTest, ChainTimeLimitGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    const auto mpFile = hydrogenMonomers(&fileManager());
+    for (const bool withShells : { false, true })
+    {
+        SCOPED_TRACE(withShells ? "with shells, -lockstep 2" : "without shells, -lockstep 1");
+        auto options = monomerForceOptions(6, 40);
+        if (!withShells)
+        {
+            for (auto &o : options)
+            {
+                if (o.first == "-fit")
+                {
+                    o.second = "kb bondlength kt angle sigma epsilon";
+                }
+            }
+        }
+        options.emplace_back("-lockstep", withShells ? "2" : "1");
+        options.emplace_back("-sensitivity", "No");
+        const std::string ff    = withShells ? "alc-pol-wbh.xml" : "ACS-g1.xml";
+        const std::string label = withShells ? "chain-maxh-pol" : "chain-maxh";
+        const auto        file  = withShells ? std::string() : mpFile;
+        const auto whole = trainfftest::runTrainFF(&fileManager(), label + "-1", ff, "booze-mono", options, file);
+        auto limited = options;
+        limited.emplace_back("-maxh", "10");
+        const auto blocks = trainfftest::runTrainFF(&fileManager(), label + "-2", ff, "booze-mono", limited, file);
+        EXPECT_EQ(0, whole.status);
+        EXPECT_EQ(0, blocks.status);
+        if (gmx_node_rank() == 0)
+        {
+            const double calls = gpuChainCalls(whole.log);
+            ASSERT_GT(calls, 0) << "The GPU chain did not run";
+            EXPECT_GT(gpuChainCalls(blocks.log), calls) << "No blocks with a limit on the time";
+            ASSERT_GT(whole.finalChi2, 0);
+            // The log has six significant digits
+            EXPECT_EQ(whole.finalChi2, blocks.finalChi2);
+        }
+        trainfftest::barrier();
+    }
+}
+
 /*! \brief Train a force field without shells on energies and forces, and on dipoles
  * Checks what the log file says about the GPU and the processor, which of
  * them ran the Monte Carlo steps, and what the default of -lockstep planned.
