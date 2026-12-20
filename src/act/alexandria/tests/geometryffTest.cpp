@@ -46,6 +46,7 @@
 #include "act/forcefield/forcefield.h"
 #include "act/forcefield/forcefield_parameter.h"
 #include "act/forcefield/forcefield_xml.h"
+#include "act/forcefield/potential.h"
 #include "testutils/cmdlinetest.h"
 #include "testutils/testfilemanager.h"
 
@@ -106,6 +107,56 @@ TEST_F(GeometryFFTest, AlcoholAndAcetone)
     EXPECT_EQ(nullptr, bond(pd, "c3_b~cl_b"));
 }
 
+// Test: The bounds of the energies of the bonds are those of -De_min and
+// -De_max, with a negative sign for the energy of a harmonic bond, and
+// they include the starting value of -De
+TEST_F(GeometryFFTest, BondEnergyBounds)
+{
+    {
+        const auto output = fileManager().getTemporaryFilePath("harmonic.xml");
+        gmx::test::CommandLine cmd;
+        cmd.append("geometry_ff");
+        cmd.addOption("-mp", fileManager().getInputFilePath("molprop/molprop.xml"));
+        cmd.addOption("-ff", fileManager().getInputFilePath("forcefields/ACS-g1.xml"));
+        cmd.addOption("-o", output);
+        cmd.addOption("-g", fileManager().getTemporaryFilePath("harmonic.log"));
+        cmd.addOption("-De_min", "100");
+        cmd.addOption("-De_max", "900");
+        ASSERT_EQ(0, geometry_ff(cmd.argc(), cmd.argv()));
+        ForceField pd;
+        readForceField(output, &pd);
+        auto ch = bond(pd, "c3_b~h_b");
+        ASSERT_NE(nullptr, ch);
+        auto &energy = ch->find("bondenergy")->second;
+        EXPECT_EQ(-900, energy.minimum());
+        EXPECT_EQ(-100, energy.maximum());
+        EXPECT_EQ(-200, energy.value());
+    }
+    {
+        const auto output = fileManager().getTemporaryFilePath("hua.xml");
+        gmx::test::CommandLine cmd;
+        cmd.append("geometry_ff");
+        cmd.addOption("-mp", fileManager().getInputFilePath("molprop/booze-mono.xml"));
+        cmd.addOption("-ff", fileManager().getInputFilePath("forcefields/halgren-PG.xml"));
+        cmd.addOption("-o", output);
+        cmd.addOption("-g", fileManager().getTemporaryFilePath("hua.log"));
+        // Starts above the default of -De_max
+        cmd.addOption("-De", "1300");
+        ASSERT_EQ(0, geometry_ff(cmd.argc(), cmd.argv()));
+        ForceField pd;
+        readForceField(output, &pd);
+        auto &bonds = pd.findForcesConst(InteractionType::BONDS);
+        ASSERT_EQ(Potential::HUA_BONDS, bonds.potential());
+        ASSERT_FALSE(bonds.parametersConst().empty());
+        for (const auto &b : bonds.parametersConst())
+        {
+            auto &energy = b.second.find("De")->second;
+            EXPECT_EQ(40, energy.minimum()) << b.first.id();
+            EXPECT_EQ(1300, energy.maximum()) << b.first.id();
+            EXPECT_EQ(1300, energy.value()) << b.first.id();
+        }
+    }
+}
 
 // Test: The bond charge corrections are those of the pairs of ACM types in
 // the compounds, also when particle types share a bond type: in ACS-ps all

@@ -163,6 +163,10 @@ class JsonTree;
         std::map<InteractionType, std::vector<OneBonded> > bondeds_;
         //! Default dissociation energy
         real                                               De_        = 400;
+        //! Smallest bond energy that training may reach, see bondEnergyBounds
+        real                                               DeMin_     = 40;
+        //! Largest bond energy that training may reach, see bondEnergyBounds
+        real                                               DeMax_     = 1200;
         //! Default steepness for Morse potentials
         real                                               beta_      = 20;
         //! Default force constant for harmonic angles
