@@ -32,7 +32,9 @@
  */
 
 
+#include <cmath>
 #include <gtest/gtest.h>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -137,6 +139,74 @@ TEST_F (GenePoolTest, WritePrecision)
     gp2.read(fileName);
     ASSERT_EQ(1u, gp2.popSize());
     EXPECT_EQ(bases, gp2.genome(0).bases());
+}
+
+//! \return a pool of genomes with one base each and these fitnesses for the training set
+static GenePool poolWithFitness(const std::vector<double> &fitness)
+{
+    GenePool gp;
+    for (size_t i = 0; i < fitness.size(); i++)
+    {
+        gp.addGenome(Genome({ static_cast<double>(i) }, { { iMolSelect::Train, fitness[i] } }));
+    }
+    return gp;
+}
+
+// Test: The best genome is found whatever the size of the fitness. With
+// random parameters between wide bounds all of a population had a chi2
+// above 1e20, the limit below which a best genome was searched for, and
+// the training stopped with an internal error.
+TEST(GenePoolBestTest, LargeFitness)
+{
+    const auto gp = poolWithFitness({ 3e33, 9.2723e32, 5e35, 2e300 });
+    EXPECT_EQ(1.0, gp.getBest(iMolSelect::Train).base(0));
+    EXPECT_EQ(9.2723e32, gp.getBest(iMolSelect::Train).fitness(iMolSelect::Train));
+    // And an ordinary one still wins
+    const auto gp2 = poolWithFitness({ 3e33, 12.5, 5e35, 13 });
+    EXPECT_EQ(1.0, gp2.getBest(iMolSelect::Train).base(0));
+}
+
+// Test: A fitness that is not finite does not hide the genomes that have
+// one, and a pool with such values only still has a best genome: an
+// infinite fitness is better than one that is not a number.
+TEST(GenePoolBestTest, FitnessNotFinite)
+{
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_EQ(3.0, poolWithFitness({ nan, inf, nan, 1e300, inf }).getBest(iMolSelect::Train).base(0));
+    EXPECT_EQ(2.0, poolWithFitness({ nan, nan, inf, nan }).getBest(iMolSelect::Train).base(0));
+    EXPECT_EQ(0.0, poolWithFitness({ inf, inf }).getBest(iMolSelect::Train).base(0));
+    const auto  gp   = poolWithFitness({ nan, nan });
+    const auto &best = gp.getBest(iMolSelect::Train);
+    EXPECT_EQ(0.0, best.base(0));
+    EXPECT_TRUE(std::isnan(best.fitness(iMolSelect::Train)));
+}
+
+// Test: Sorting puts numbers first, in increasing order, then the infinite
+// fitness and last the ones that are not a number
+TEST(GenePoolBestTest, SortFitnessNotFinite)
+{
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    auto gp = poolWithFitness({ nan, 2, inf, 1, nan, 4e25, -inf });
+    gp.sort(iMolSelect::Train);
+    const std::vector<double> expected = { 6, 3, 1, 5, 2 };
+    for (size_t i = 0; i < expected.size(); i++)
+    {
+        EXPECT_EQ(expected[i], gp.genome(i).base(0)) << "at position " << i;
+    }
+    EXPECT_TRUE(std::isnan(gp.genome(5).fitness(iMolSelect::Train)));
+    EXPECT_TRUE(std::isnan(gp.genome(6).fitness(iMolSelect::Train)));
+}
+
+// Test: Without a genome that has a fitness for the data set there is no
+// best one
+TEST(GenePoolBestTest, NoFitness)
+{
+    const GenePool empty;
+    EXPECT_THROW(empty.getBest(iMolSelect::Train), gmx::InternalError);
+    const auto gp = poolWithFitness({ 1, 2 });
+    EXPECT_THROW(gp.getBest(iMolSelect::Test), gmx::InternalError);
 }
 
 TEST_F (GenePoolTest, WrongInput)
