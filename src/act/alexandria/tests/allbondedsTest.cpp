@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstdio>
 #include <gtest/gtest.h>
+#include <iterator>
 #include <map>
 #include <string>
 #include <tuple>
@@ -488,6 +489,79 @@ TEST(AllBondedsUpdateTest, BondEnergyBounds)
                 EXPECT_GE(energy.maximum(), energy.value()) << fn.first << " " << b.first.id() << " " << bounds.name;
             }
         }
+    }
+}
+
+/* Test: The largest c of a Hua bond puts the pole of the potential, at
+ * bondlength + ln(c)/b, at distance zero for the largest b and bond length:
+ * the values of HF, H2 and CO in the paper of Hua, with x0 = c exp(b re) of
+ * 0.753, 0.563 and 0.532, are allowed by their own b and bond length.
+ */
+TEST(AllBondedsUpdateTest, HuaMaximumC)
+{
+    EXPECT_DOUBLE_EQ(std::exp(-3.0), huaMaximumC(30, 0.1));
+    EXPECT_DOUBLE_EQ(std::exp(-8.0), huaMaximumC(40, 0.2));
+    // No pole to avoid without steepness or length
+    EXPECT_EQ(1, huaMaximumC(0, 0.1));
+    EXPECT_EQ(1, huaMaximumC(30, 0));
+    EXPECT_EQ(1, huaMaximumC(-5, 0.1));
+    struct Diatomic
+    {
+        const char *name;
+        double      c, x0, length;
+    };
+    // c and x0 of Table II, the bond length (nm) of Table IV
+    for (const auto &d : { Diatomic{ "HF", 0.127772, 0.753235, 0.091681 },
+                           Diatomic{ "H2", 0.170066, 0.563034, 0.0741599 },
+                           Diatomic{ "CO", 0.0446246, 0.532232, 0.112832 } })
+    {
+        const double b    = std::log(d.x0/d.c)/d.length;
+        const double cMax = huaMaximumC(b, d.length);
+        EXPECT_LT(d.c, cMax) << d.name;
+        EXPECT_NEAR(d.x0, d.c/cMax, 1e-12) << d.name;
+        // The pole of the largest c is at distance zero
+        EXPECT_NEAR(0, d.length + std::log(cMax)/b, 1e-12) << d.name;
+    }
+}
+
+/* Test: The parameters that geometry_ff makes for Hua bonds cannot give a
+ * pole at a distance above zero, for no values within their bounds: b can
+ * reach 30/nm, not the 40/nm that the factor for the bounds gives, and the
+ * maximum of c is exp(-b bondlength) of the largest b and bond length of
+ * each bond, which is less for longer bonds. The minimum of c, a negative
+ * c has no pole, and the starting values did not change.
+ */
+TEST(AllBondedsUpdateTest, HuaPoleBounds)
+{
+    ForceField pd;
+    updateBondeds("forcefields/ACS-g1.xml", "HUA_BONDS", {}, &pd);
+    auto &bonds = pd.findForcesConst(InteractionType::BONDS);
+    ASSERT_FALSE(bonds.parametersConst().empty());
+    std::map<double, double> cMaxOfLength;
+    for (const auto &bond : bonds.parametersConst())
+    {
+        const auto &id     = bond.first.id();
+        const auto &b      = bond.second.find("b")->second;
+        const auto &c      = bond.second.find("c")->second;
+        const auto &length = bond.second.find("bondlength")->second;
+        EXPECT_EQ(20, b.value()) << id;
+        EXPECT_EQ(10, b.minimum()) << id;
+        EXPECT_EQ(30, b.maximum()) << id;
+        EXPECT_EQ(0, c.value()) << id;
+        EXPECT_EQ(-1, c.minimum()) << id;
+        EXPECT_EQ(Mutability::Bounded, c.mutability()) << id;
+        // The bond lengths are in pm, b in 1/nm
+        const double x0 = c.maximum()*std::exp(b.maximum()*0.001*length.maximum());
+        EXPECT_NEAR(1, x0, 1e-6) << id;
+        EXPECT_LT(0, c.maximum()) << id;
+        EXPECT_GT(0.1, c.maximum()) << id;
+        cMaxOfLength[length.maximum()] = c.maximum();
+    }
+    // The longer the bond, the less room for a positive c
+    ASSERT_LT(1u, cMaxOfLength.size());
+    for (auto next = std::next(cMaxOfLength.begin()); next != cMaxOfLength.end(); ++next)
+    {
+        EXPECT_GT(std::prev(next)->second, next->second) << next->first;
     }
 }
 

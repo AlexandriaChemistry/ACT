@@ -694,6 +694,18 @@ It is given by:
 
 where :math:`D_e` is the well-depth, :math:`r_e` the equilibrium bond length, and :math:`b` and :math:`c` are constants with :math:`\|c\| < 1`. 
 
+For :math:`c = 0` this is the Morse potential. For a positive :math:`c` the denominator is zero, and the potential infinite, at the distance
+
+.. math:: r_p ~=~ r_e + \frac{\ln c}{b}
+   :label: hua_pole
+
+which is shorter than the bond length. At distances below :math:`r_p` the potential is finite again and of no use. The pole is at a distance that atoms cannot be at, zero or less, if
+
+.. math:: c\,e^{b r_e} ~\le~ 1
+   :label: hua_pole_condition
+
+which holds for the bonds with a positive :math:`c` in the paper of Hua :cite:p:`Hua1990a` (:math:`x_0 < 1` there): HF, H\ :sub:`2` and CO, with :math:`c` from 0.04 to 0.17 and :math:`b` from 16 to 22 nm\ :sup:`-1`. A negative :math:`c` has no pole. Since :eq:`hua_pole_condition` ties three parameters together, *alexandria geometry_ff* sets the bounds for training such that it holds for all values within them: :math:`b` can reach 30 nm\ :sup:`-1` (option *-beta_max*) and the maximum of :math:`c` is, for each bond, :math:`e^{-b r_e}` of the largest :math:`b` and the largest bond length. That leaves a :math:`c` of up to about 0.05 for bonds to hydrogen and almost none for bonds of 0.15 nm and longer. A force field with wider bounds, as *geometry_ff* made them before, can give a pole within the range of the bond lengths of the compounds, in particular when training starts from random values (*train_ff -random_init*), with energies and forces that are beyond any limit.
+
 ----------------------
 Quartic bond potential
 ----------------------
