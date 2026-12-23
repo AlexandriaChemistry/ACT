@@ -35,6 +35,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <deque>
+#include <map>
+#include <set>
 #include <vector>
 
 #include "bond_orders.h"
@@ -42,36 +44,102 @@
 namespace alexandria
 {
 
+const std::vector<int> &loneAtomCharges(int atomicNumber)
+{
+    static const std::vector<int> none;
+    static const std::map<int, std::vector<int>> charges = {
+        // Helium
+        { 2, { 0 } },
+        // Alkali metals
+        { 3, { 1 } }, { 11, { 1 } }, { 19, { 1 } }, { 37, { 1 } }, { 55, { 1 } }, { 87, { 1 } },
+        // Alkaline earth metals
+        { 4, { 2 } }, { 12, { 2 } }, { 20, { 2 } }, { 38, { 2 } }, { 56, { 2 } }, { 88, { 2 } },
+        // Aluminium
+        { 13, { 3 } },
+        // Vanadium to zinc, the most common charge first
+        { 23, { 3, 2, 4, 5 } }, { 24, { 3, 2, 6 } }, { 25, { 2, 3, 4, 7 } }, { 26, { 2, 3 } },
+        { 27, { 2, 3 } }, { 28, { 2 } }, { 29, { 2, 1 } }, { 30, { 2 } }
+    };
+    const auto ptr = charges.find(atomicNumber);
+    return ptr == charges.end() ? none : ptr->second;
+}
+
 bool loneAtomCharge(int  atomicNumber,
                     int *charge)
 {
-    switch (atomicNumber)
+    const auto &charges = loneAtomCharges(atomicNumber);
+    if (charges.empty())
     {
-    case 2:
-        *charge = 0;
-        return true;
-    case 3:
-    case 11:
-    case 19:
-    case 37:
-    case 55:
-    case 87:
-        *charge = 1;
-        return true;
-    case 4:
-    case 12:
-    case 20:
-    case 38:
-    case 56:
-    case 88:
-        *charge = 2;
-        return true;
-    case 13:
-        *charge = 3;
-        return true;
-    default:
         return false;
     }
+    *charge = charges[0];
+    return true;
+}
+
+bool distributeIonCharges(const std::vector<int> &atomicNumbers,
+                          int                     total,
+                          std::vector<int>       *charges)
+{
+    const size_t nions = atomicNumbers.size();
+    if (charges->size() != nions)
+    {
+        return false;
+    }
+    // The charges that each ion can have, the one it has first
+    std::vector<std::vector<int>> choices;
+    for (size_t i = 0; i < nions; i++)
+    {
+        const auto &possible = loneAtomCharges(atomicNumbers[i]);
+        if (possible.empty())
+        {
+            return false;
+        }
+        std::vector<int> mine;
+        if (std::find(possible.begin(), possible.end(), (*charges)[i]) != possible.end())
+        {
+            mine.push_back((*charges)[i]);
+        }
+        for (const int q : possible)
+        {
+            if (std::find(mine.begin(), mine.end(), q) == mine.end())
+            {
+                mine.push_back(q);
+            }
+        }
+        choices.push_back(mine);
+    }
+    // The sums that the ions from i on can have
+    std::vector<std::set<int>> sums(nions + 1);
+    sums[nions].insert(0);
+    for (size_t i = nions; i > 0; i--)
+    {
+        for (const int q : choices[i-1])
+        {
+            for (const int sum : sums[i])
+            {
+                sums[i-1].insert(q + sum);
+            }
+        }
+    }
+    if (sums[0].count(total) == 0)
+    {
+        return false;
+    }
+    // The first charge of each ion that the ions after it can complete
+    int rest = total;
+    for (size_t i = 0; i < nions; i++)
+    {
+        for (const int q : choices[i])
+        {
+            if (sums[i+1].count(rest - q) > 0)
+            {
+                (*charges)[i] = q;
+                rest         -= q;
+                break;
+            }
+        }
+    }
+    return true;
 }
 
 //! Whether an element is a halogen
@@ -131,16 +199,18 @@ bool formalCharge(int  atomicNumber,
         *charge = 0;
         return valence == 1;
     case 15:
+    case 33:
         if (degree >= 4 && valence == 5)
         {
             *charge = 0;
             return true;
         }
-        // Phosphonium with four single bonds
+        // Phosphonium or arsonium with four single bonds
         *charge = valence - 3;
         return valence == 2 || valence == 3 || (valence == 4 && degree >= 4);
     case 16:
-        // Sulfoxides, sulfones and sulfates
+    case 34:
+        // Sulfoxides, sulfones and sulfates, and those of selenium
         if ((degree >= 3 && valence == 4) || (degree >= 4 && valence == 6))
         {
             *charge = 0;

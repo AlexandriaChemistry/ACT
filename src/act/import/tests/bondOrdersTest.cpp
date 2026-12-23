@@ -37,10 +37,12 @@
 #include <gtest/gtest.h>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "act/import/bond_orders.h"
+#include "gromacs/utility/stringutil.h"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpragmas"
@@ -197,6 +199,12 @@ std::vector<std::string> molecules()
         "[O-]P(=O)([O-])[O-]", "OP(=O)(O)[O-]", "CS(C)=O", "[O-][N+](=O)c1ccccc1",
         "[O-]C(=O)c1ccccc1", "Oc1ccc(C)cc1", "CC#N", "C=C=O", "O=C=O", "C#C",
         "[NH3+]CC(=O)[O-]", "CC(=O)NC", "C[S-]", "C[NH-]", "[Cl-]", "[Na+]",
+        // Selenium as sulfur, arsenic as phosphorus, silicon as carbon
+        "C[Se]C", "C[SeH]", "C[Se](C)=O", "[O-][Se](=O)(=O)[O-]", "c1cc[se]c1", "C[Se-]",
+        "C[As](C)C", "C[As](C)(C)=O", "[O-][As](=O)([O-])[O-]", "C[As+](C)(C)C",
+        "C[Si](C)(C)C", "C=[Si](C)C",
+        // Transition metal ions with their most common charge
+        "[Zn+2]", "[Fe+2]", "[Cu+2]", "[V+3]", "[Fe+2].O",
         "c1cc2ccc3ccc4ccc5ccc6ccc1c7c2c3c4c5c67",
         "C1=CC2=NC1=CC3=CC=C(N3)C=C4C=CC(=N4)C=C5C=CC(=C2)N5",
         "c12c3c4c5c1c1c6c7c2c2c8c3c3c9c4c4c%10c5c5c1c1c6c6c%11c7c2c2c7c8c3c3c8c9c4c4c9c%10c5c5c1c1c6c6c%11c2c2c7c3c3c8c4c4c9c5c1c1c6c2c3c41"
@@ -284,10 +292,113 @@ TEST(WholeOrdersTest, Invalid)
     BondOrderRange bond;
     bond.ai = 0;
     bond.aj = 1;
-    // Selenium is not known, and a bond to an atom that is not there
-    EXPECT_FALSE(wholeOrders({ 34, 1 }, { bond }).ok);
+    // Tellurium is not known, and a bond to an atom that is not there
+    EXPECT_FALSE(wholeOrders({ 52, 1 }, { bond }).ok);
     bond.aj = 2;
     EXPECT_FALSE(wholeOrders({ 6, 1 }, { bond }).ok);
+}
+
+// Test: The charges of atoms without bonds: one for most metals, more
+// than one for most transition metals, none for other elements.
+TEST(LoneAtomChargeTest, Elements)
+{
+    EXPECT_EQ((std::vector<int>{ 0 }), loneAtomCharges(2));
+    EXPECT_EQ((std::vector<int>{ 1 }), loneAtomCharges(11));
+    EXPECT_EQ((std::vector<int>{ 2 }), loneAtomCharges(12));
+    EXPECT_EQ((std::vector<int>{ 3 }), loneAtomCharges(13));
+    EXPECT_EQ((std::vector<int>{ 3, 2, 4, 5 }), loneAtomCharges(23));
+    EXPECT_EQ((std::vector<int>{ 3, 2, 6 }), loneAtomCharges(24));
+    EXPECT_EQ((std::vector<int>{ 2, 3, 4, 7 }), loneAtomCharges(25));
+    EXPECT_EQ((std::vector<int>{ 2, 3 }), loneAtomCharges(26));
+    EXPECT_EQ((std::vector<int>{ 2, 3 }), loneAtomCharges(27));
+    EXPECT_EQ((std::vector<int>{ 2 }), loneAtomCharges(28));
+    EXPECT_EQ((std::vector<int>{ 2, 1 }), loneAtomCharges(29));
+    EXPECT_EQ((std::vector<int>{ 2 }), loneAtomCharges(30));
+    for (const int element : { 1, 6, 8, 17, 22, 31, 47 })
+    {
+        int charge = 0;
+        EXPECT_TRUE(loneAtomCharges(element).empty()) << element;
+        EXPECT_FALSE(loneAtomCharge(element, &charge)) << element;
+    }
+    // The first charge is that of an atom without bonds
+    for (const auto &[element, expected] : std::vector<std::pair<int, int>>{
+             { 2, 0 }, { 3, 1 }, { 20, 2 }, { 13, 3 }, { 23, 3 }, { 26, 2 }, { 29, 2 }, { 30, 2 } })
+    {
+        int charge = -99;
+        EXPECT_TRUE(loneAtomCharge(element, &charge)) << element;
+        EXPECT_EQ(expected, charge) << element;
+        charge = -99;
+        EXPECT_TRUE(formalCharge(element, 0, 0, &charge)) << element;
+        EXPECT_EQ(expected, charge) << element;
+    }
+}
+
+// Test: Metal ions get charges that add up to the total: each keeps its
+// charge if the others can make up the rest, and the last ones change
+// first. Without such charges nothing changes.
+TEST(LoneAtomChargeTest, Distribute)
+{
+    const int iron = 26, copper = 29, zinc = 30, manganese = 25;
+    // elements, charges before, total, whether possible, charges after
+    for (const auto &[elements, before, total, possible, after] :
+             std::vector<std::tuple<std::vector<int>, std::vector<int>, int, bool, std::vector<int>>>{
+                 { { iron }, { 2 }, 2, true, { 2 } },
+                 { { iron }, { 2 }, 3, true, { 3 } },
+                 { { iron }, { 3 }, 3, true, { 3 } },
+                 { { iron }, { 2 }, 4, false, { 2 } },
+                 { { iron }, { 2 }, 0, false, { 2 } },
+                 { { iron, iron }, { 2, 2 }, 5, true, { 2, 3 } },
+                 { { iron, iron }, { 3, 2 }, 5, true, { 3, 2 } },
+                 { { iron, iron }, { 3, 3 }, 5, true, { 3, 2 } },
+                 { { iron, iron }, { 2, 2 }, 6, true, { 3, 3 } },
+                 { { iron, iron }, { 2, 2 }, 7, false, { 2, 2 } },
+                 { { iron, copper, zinc }, { 2, 2, 2 }, 5, true, { 2, 1, 2 } },
+                 { { iron, copper, zinc }, { 2, 2, 2 }, 7, true, { 3, 2, 2 } },
+                 { { iron, copper, zinc }, { 2, 2, 2 }, 4, false, { 2, 2, 2 } },
+                 // A charge that the element does not have is replaced
+                 { { iron, zinc }, { 0, 0 }, 4, true, { 2, 2 } },
+                 { { manganese }, { 2 }, 7, true, { 7 } },
+                 { { manganese, manganese }, { 2, 2 }, 9, true, { 2, 7 } },
+                 { {}, {}, 0, true, {} },
+                 { {}, {}, 1, false, {} },
+                 // Carbon is no ion
+                 { { 6 }, { 0 }, 0, false, { 0 } } })
+    {
+        SCOPED_TRACE(gmx::formatString("%zu ions with a total charge of %d", elements.size(), total));
+        auto charges = before;
+        EXPECT_EQ(possible, distributeIonCharges(elements, total, &charges));
+        EXPECT_EQ(after, charges);
+    }
+    // One charge for two ions
+    std::vector<int> charges = { 2 };
+    EXPECT_FALSE(distributeIonCharges({ iron, iron }, 4, &charges));
+}
+
+// Test: The valences of selenium and arsenic are those of sulfur and phosphorus
+TEST(FormalChargeTest, SeleniumAndArsenic)
+{
+    for (int degree = 0; degree <= 6; degree++)
+    {
+        for (int valence = degree; valence <= 7; valence++)
+        {
+            if (degree == 0 && valence == 0)
+            {
+                continue;
+            }
+            SCOPED_TRACE(gmx::formatString("degree %d valence %d", degree, valence));
+            for (const auto &[heavy, light] : std::vector<std::pair<int, int>>{ { 34, 16 }, { 33, 15 } })
+            {
+                int  qheavy = 0, qlight = 0;
+                bool okHeavy = formalCharge(heavy, degree, valence, &qheavy);
+                bool okLight = formalCharge(light, degree, valence, &qlight);
+                EXPECT_EQ(okLight, okHeavy);
+                if (okLight && okHeavy)
+                {
+                    EXPECT_EQ(qlight, qheavy);
+                }
+            }
+        }
+    }
 }
 
 } // namespace

@@ -69,26 +69,51 @@ struct WholeOrders
     std::vector<int> impossible;
 };
 
-/*! \brief The charge of an atom without bonds that RDKit gets wrong
+/*! \brief The charges that an atom without bonds can have, when RDKit gets them wrong
  * RDKit gives an atom the formal charge that fills its octet. That is
  * right for a halide, but for an atom without bonds it is minus six for
  * helium, minus seven for an alkali metal, minus six for an alkaline
- * earth metal and minus five for aluminium.
+ * earth metal and minus five for aluminium. The transition metals from
+ * vanadium to zinc are ions as well. Most of them have more than one charge.
+ * \param[in] atomicNumber The element
+ * \return Zero for helium, one for the alkali metals, two for the alkaline
+ *         earth metals, three for aluminium, and the common charges of
+ *         vanadium (3, 2, 4, 5), chromium (3, 2, 6), manganese (2, 3, 4, 7),
+ *         iron (2, 3), cobalt (2, 3), nickel (2), copper (2, 1) and zinc (2),
+ *         the most common one first. Empty for other elements.
+ */
+const std::vector<int> &loneAtomCharges(int atomicNumber);
+
+/*! \brief The charge of an atom without bonds that RDKit gets wrong
  * \param[in]  atomicNumber The element
- * \param[out] charge       Zero for helium, one for the alkali metals, two
- *                          for the alkaline earth metals and three for
- *                          aluminium
- * \return whether it is one of these elements
+ * \param[out] charge       The first charge of loneAtomCharges
+ * \return whether it is one of the elements of loneAtomCharges
  */
 bool loneAtomCharge(int  atomicNumber,
                     int *charge);
+
+/*! \brief Give metal ions charges that add up to a total
+ * Each ion keeps its charge if that is one of loneAtomCharges and the
+ * other ions can make up the total, and gets the first charge of
+ * loneAtomCharges for which they can otherwise. The ions are done in
+ * the order given: of two iron ions with charge two and a total of
+ * five, the second one gets charge three.
+ * \param[in]    atomicNumbers The elements of the ions
+ * \param[in]    total         The sum of their charges
+ * \param[inout] charges       The charge of each ion
+ * \return whether there are such charges. The charges are not changed otherwise.
+ */
+bool distributeIonCharges(const std::vector<int> &atomicNumbers,
+                          int                     total,
+                          std::vector<int>       *charges);
 
 /*! \brief The formal charge of an atom with a valence
  * The usual valences of the main group elements: carbon has four bonds,
  * nitrogen three without and four or two with a charge, oxygen two, one
  * or three, sulfur with three or more neighbours also four or six and
- * phosphorus with four or more five. A halogen, a noble gas or a metal
- * of loneAtomCharge without bonds is an ion.
+ * phosphorus with four or more five. Arsenic is as phosphorus and
+ * selenium as sulfur. A halogen, a noble gas or a metal of loneAtomCharge
+ * without bonds is an ion, a metal with the first charge of loneAtomCharges.
  * \param[in]  atomicNumber The element
  * \param[in]  degree       The number of bonds
  * \param[in]  valence      The sum of their orders

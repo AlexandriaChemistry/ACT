@@ -38,6 +38,7 @@
 #include <csignal>
 #include <cstddef>
 #include <limits>
+#include <map>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -337,6 +338,12 @@ static void lookUpSpecial(MsgHandler                           *msg_handler,
     // switch in atom_bond.xml from special to general
     std::vector<bool> atomAssigned(exper->NAtom(), false);
     std::vector<bool> bondAssigned(bonds->size(), false);
+    // The index of the bond between two atoms, the first one if there are more
+    std::map<std::pair<int, int>, size_t> bondIndex;
+    for(size_t bi = 0; bi < bonds->size(); bi++)
+    {
+        bondIndex.insert({ std::minmax({ (*bonds)[bi].aI(), (*bonds)[bi].aJ() }), bi });
+    }
     // Check whether we have any of those special cases.
     for(size_t i = 0; i < abe.size(); i++)
     {
@@ -377,9 +384,13 @@ static void lookUpSpecial(MsgHandler                           *msg_handler,
                                                        abe[i].smarts.c_str()));
                     continue;
                 }
-                std::vector<int> mapAtoms(exper->NAtom(), NOTSET);
                 // Loop over all matches, there may be more than one, e.g.
-                // a compound with two carboxylic groups.
+                // a compound with two carboxylic groups. Each match is
+                // applied on its own, as get_mol_dict.py of ACT-utilities
+                // does: two matches may share atoms, e.g. those of a nitro
+                // group pattern in a nitrate, and then the atoms and bonds
+                // keep what the first match gave them.
+                auto ca = exper->calcAtom();
                 for(const auto &mv : matchVect)
                 {
                     if (mv.size() != static_cast<size_t>(abe[i].atomtypes.size()))
@@ -390,28 +401,28 @@ static void lookUpSpecial(MsgHandler                           *msg_handler,
                                                            abe[i].smarts.c_str(),
                                                            mv.size(),
                                                            abe[i].atomtypes.size()));
+                        continue;
                     }
-                    else
+                    // The atom of the molecule for each atom of the pattern
+                    std::vector<int> target(abe[i].atomtypes.size(), NOTSET);
+                    for(const auto &mv2 : mv)
                     {
-                        for(const auto &mv2 : mv)
+                        auto [ ai, aj ] = mv2;
+                        if (ai >= 0 && static_cast<size_t>(ai) < target.size() &&
+                            aj >= 0 && static_cast<size_t>(aj) < ca->size())
                         {
-                            auto [ ai, aj ] = mv2;
-                            if (mapAtoms[aj] != NOTSET)
-                            {
-                                msg_handler->msg(ACTStatus::Error,
-                                                 "Inconsistency in output from Smarts matching");
-                            }
-                            mapAtoms[aj] = ai;
+                            target[ai] = aj;
                         }
                     }
-                }
-                // Update atom types in the Experiment
-                auto ca = exper->calcAtom();
-                for(size_t j = 0; j < ca->size(); j++)
-                {
-                    if (mapAtoms[j] != NOTSET)
+                    // Update atom types in the Experiment
+                    for(size_t k = 0; k < target.size(); k++)
                     {
-                        const auto &atype = abe[i].atomtypes[mapAtoms[j]];
+                        if (target[k] == NOTSET)
+                        {
+                            continue;
+                        }
+                        const size_t j     = target[k];
+                        const auto  &atype = abe[i].atomtypes[k];
                         bool isH = (atype.atomnumber == 1);
                         bool targetExists = pd->hasParticleType(atype.name);
 
@@ -425,28 +436,20 @@ static void lookUpSpecial(MsgHandler                           *msg_handler,
                             atomAssigned[j] = true;
                         }
                     }
-                }
-                // Now fix the bonds
-                for(size_t bi = 0; bi < bonds->size(); bi++)
-                {
-                    auto &b = (*bonds)[bi];
-                    if (bondAssigned[bi])
+                    // Now fix the bonds
+                    for(const auto &ab : abe[i].bonds)
                     {
-                        continue;
-                    }
-                    auto ai = mapAtoms[b.aI()];
-                    auto aj = mapAtoms[b.aJ()];
-                    if (ai != NOTSET and aj != NOTSET)
-                    {
-                        for(const auto &ab : abe[i].bonds)
+                        if (ab.ai < 0 || static_cast<size_t>(ab.ai) >= target.size() ||
+                            ab.aj < 0 || static_cast<size_t>(ab.aj) >= target.size() ||
+                            target[ab.ai] == NOTSET || target[ab.aj] == NOTSET)
                         {
-                            if ((ab.ai == ai && ab.aj == aj) ||
-                                (ab.ai == aj && ab.aj == ai))
-                            {
-                                b.setBondOrder(0, ab.order);
-                                bondAssigned[bi] = true;
-                                break;
-                            }
+                            continue;
+                        }
+                        const auto bptr = bondIndex.find(std::minmax({ target[ab.ai], target[ab.aj] }));
+                        if (bptr != bondIndex.end() && !bondAssigned[bptr->second])
+                        {
+                            (*bonds)[bptr->second].setBondOrder(0, ab.order);
+                            bondAssigned[bptr->second] = true;
                         }
                     }
                 }
@@ -599,6 +602,25 @@ static bool hasAtomsWithoutBonds(const RDKit::RWMol &mol)
 //! The most steps RDKit may take to find bond orders: a few for a small molecule, seconds for a protein
 static const size_t maxRDKitIterations = 10000;
 
+/*! \brief The charge of a metal ion or helium atom without bonds
+ * \param[in] atom An atom of an element of loneAtomCharges
+ * \return the charge that it has in the file, if that is one of
+ *         loneAtomCharges, and otherwise the first one of those
+ */
+static int loneCharge(const RDKit::Atom *atom)
+{
+    const auto &charges = loneAtomCharges(atom->getAtomicNum());
+    if (charges.empty())
+    {
+        return 0;
+    }
+    if (std::find(charges.begin(), charges.end(), atom->getFormalCharge()) != charges.end())
+    {
+        return atom->getFormalCharge();
+    }
+    return charges[0];
+}
+
 /*! \brief Give a molecule the bond orders and formal charges of wholeOrders
  * \param[inout] mol         The molecule with its bonds, all single unless
  *                           keepOrders
@@ -641,7 +663,38 @@ static bool assignWholeOrders(RDKit::RWMol     &mol,
     }
     const auto whole = wholeOrders(elements, ranges);
     *impossible      = whole.impossible;
-    if (!whole.ok || (!anyCharge && whole.totalCharge != charge))
+    if (!whole.ok)
+    {
+        return false;
+    }
+    // A metal ion that has more than one charge has the one in the file,
+    // or else its most common one, unless the total charge needs another.
+    auto             charges     = whole.charges;
+    int              totalCharge = whole.totalCharge;
+    std::vector<int> ions, ionElements, ionCharges;
+    for (const auto atom : mol.atoms())
+    {
+        if (atom->getDegree() == 0 && loneAtomCharges(atom->getAtomicNum()).size() > 1)
+        {
+            ions.push_back(atom->getIdx());
+            ionElements.push_back(atom->getAtomicNum());
+            ionCharges.push_back(loneCharge(atom));
+            totalCharge -= charges[atom->getIdx()];
+        }
+    }
+    if (!ions.empty())
+    {
+        if (!anyCharge && !distributeIonCharges(ionElements, charge - totalCharge, &ionCharges))
+        {
+            return false;
+        }
+        for (size_t i = 0; i < ions.size(); i++)
+        {
+            charges[ions[i]]  = ionCharges[i];
+            totalCharge      += ionCharges[i];
+        }
+    }
+    if (!anyCharge && totalCharge != charge)
     {
         return false;
     }
@@ -656,7 +709,7 @@ static bool assignWholeOrders(RDKit::RWMol     &mol,
     for (unsigned int a = 0; a < work.getNumAtoms(); a++)
     {
         auto atom = work.getAtomWithIdx(a);
-        atom->setFormalCharge(whole.charges[a]);
+        atom->setFormalCharge(charges[a]);
         atom->setNoImplicit(true);
         atom->setNumExplicitHs(0);
         atom->setNumRadicalElectrons(0);
@@ -730,9 +783,10 @@ static std::string atomsWithoutValence(const RDKit::RWMol     &mol,
  * First with wholeOrders, which is fast also for a protein, and if it finds
  * no structure with the total charge, with RDKit::determineBondOrders,
  * which tries the charges and is stopped after maxRDKitIterations steps.
- * For RDKit a helium atom, alkali metal, alkaline earth metal or aluminium atom
- * without bonds gets the charge of loneAtomCharge, and the other atoms the
- * remainder of the total charge. These atoms are neon atoms, which have their octet, while
+ * For RDKit a helium atom, alkali metal, alkaline earth metal, aluminium or
+ * transition metal atom without bonds gets the charge of loneCharge, and the other atoms the
+ * remainder of the total charge. With wholeOrders a transition metal ion gets
+ * another one of its charges if the total charge needs that, see distributeIonCharges. These atoms are neon atoms, which have their octet, while
  * RDKit determines the bond orders.
  * \param[in] mol                   The molecule with its bonds
  * \param[in] charge                The total charge
@@ -763,6 +817,7 @@ static void bondOrdersWithLoneAtoms(RDKit::RWMol &mol,
         int q = 0;
         if (atom->getDegree() == 0 && loneAtomCharge(atom->getAtomicNum(), &q))
         {
+            q = loneCharge(atom);
             lone.emplace_back(atom, atom->getAtomicNum(), q);
             ionCharge += q;
             atom->setAtomicNum(neon);
@@ -815,8 +870,8 @@ static void bondOrdersWithLoneAtoms(RDKit::RWMol &mol,
 }
 
 /*! \brief Determine the bonds of a molecule and their orders from the coordinates
- * As determineBonds of RDKit, but alkali metals, alkaline earth metals and
- * aluminium are ions: RDKit finds bonds from the distances between the
+ * As determineBonds of RDKit, but alkali metals, alkaline earth metals,
+ * aluminium and the transition metals of loneAtomCharges are ions: RDKit finds bonds from the distances between the
  * atoms, also from a metal ion to the atoms next to it, and then no bond
  * orders, but for aluminium with four bonds. Those bonds are removed, as in
  * a file with bonds, where sodium chloride has none.

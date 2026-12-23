@@ -38,6 +38,7 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -831,6 +832,329 @@ TEST(ImportBoxTest, ManyMatches)
     {
         EXPECT_EQ(ref[i % ref.size()], types[i]) << "atom " << i+1;
     }
+}
+
+/*! \brief A copy of a particle type with another name
+ * \param[inout] pd      The force field
+ * \param[in]    from    The particle type to copy
+ * \param[in]    to      The name of the new one
+ * \param[in]    element Its element, that of the other one if empty
+ * \param[in]    z       Its atomic number
+ * \param[in]    bonded  Whether it has a bond type of its own
+ */
+static void copyParticleType(ForceField *pd, const std::string &from, const std::string &to,
+                             const std::string &element = "", int z = 0, bool bonded = true)
+{
+    const auto *old = pd->findParticleType(from);
+    ASSERT_NE(nullptr, old) << from;
+    ParticleType ptp(Identifier(to), to, old->apType());
+    for (const auto &[key, value] : old->optionsConst())
+    {
+        if (key == "bondtype")
+        {
+            ptp.setOption(key, bonded ? to + "_b" : to);
+        }
+        else if (element.empty() || (key != "element" && key != "atomnumber"))
+        {
+            ptp.setOption(key, value);
+        }
+    }
+    if (!element.empty())
+    {
+        ptp.setOption("element", element);
+        ptp.setOption("atomnumber", gmx::formatString("%d", z));
+    }
+    for (const auto &[type, param] : old->parametersConst())
+    {
+        ptp.addForceFieldParameter(type, param);
+    }
+    pd->addParticleType(ptp);
+}
+
+/*! \brief A force field with the atom types of ions, silicon, arsenic, selenium and transition metal ions
+ * The force fields of the tests do not have them. Each new type gets the
+ * parameters of a type that is there, and the bonds with order 1.5 of
+ * the rules in atom_bond.xml those of the bond between c2 and o2.
+ * \return the force field
+ */
+static ForceField ionTypesForceField()
+{
+    ForceField pd = *getForceField("gaff_hydrogen_types");
+    for (const auto &[from, to] : std::vector<std::pair<std::string, std::string>>{
+             { "o2", "om" }, { "n1", "n1p" }, { "n2", "n2p" }, { "o1", "o1p" }, { "o2", "o2p" },
+             { "o3", "o3p" }, { "s2", "s2p" }, { "s3", "s3p" }, { "p2", "p2p" }, { "p3", "p3p" },
+             { "hs", "hsi" }, { "hs", "has" }, { "hs", "hse" } })
+    {
+        copyParticleType(&pd, from, to);
+    }
+    for (const auto &[from, to, element, z] : std::vector<std::tuple<std::string, std::string, std::string, int>>{
+             { "c1", "si1", "Si", 14 }, { "c2", "si2", "Si", 14 }, { "c3", "si3", "Si", 14 },
+             { "p1", "as1", "As", 33 }, { "p2", "as2", "As", 33 }, { "p3", "as3", "As", 33 },
+             { "s1", "se1", "Se", 34 }, { "s2", "se2", "Se", 34 }, { "s3", "se3", "Se", 34 } })
+    {
+        copyParticleType(&pd, from, to, element, z);
+    }
+    for (const auto &[to, element, z] : std::vector<std::tuple<std::string, std::string, int>>{
+             { "V3+", "V", 23 }, { "Cr3+", "Cr", 24 }, { "Mn2+", "Mn", 25 }, { "Fe2+", "Fe", 26 },
+             { "Fe3+", "Fe", 26 }, { "Co2+", "Co", 27 }, { "Ni2+", "Ni", 28 }, { "Cu+", "Cu", 29 },
+             { "Cu2+", "Cu", 29 }, { "Zn2+", "Zn", 30 } })
+    {
+        copyParticleType(&pd, "Na+", to, element, z, false);
+    }
+    auto       *bonds = pd.findForces(InteractionType::BONDS);
+    const auto *old   = bonds->findParametersPtrConst(Identifier({ "c2_b", "o2_b" }, { 1.5 }, CanSwap::Yes));
+    EXPECT_NE(nullptr, old);
+    if (old)
+    {
+        const auto params = *old;
+        for (const auto &[ai, aj] : std::vector<std::pair<std::string, std::string>>{
+                 { "c2_b", "om_b" }, { "n2_b", "om_b" }, { "s3_b", "om_b" }, { "p3_b", "om_b" },
+                 { "as3_b", "om_b" }, { "se3_b", "om_b" }, { "c2_b", "n2p_b" } })
+        {
+            const Identifier id({ ai, aj }, { 1.5 }, CanSwap::Yes);
+            for (const auto &[type, param] : params)
+            {
+                bonds->addParameter(id, type, param);
+            }
+        }
+    }
+    return pd;
+}
+
+/*! \brief The atom types and bond orders of a SMILES string
+ * \param[in]  pd     The force field
+ * \param[in]  smiles The SMILES string
+ * \param[out] ok     Whether it was read without error
+ * \return the types of the atoms that are not hydrogen in the order of the
+ *         SMILES string, a bar, the types of the hydrogens, sorted, a bar and
+ *         the bonds between the other atoms with their order, sorted
+ */
+static std::string smilesTypes(const ForceField *pd, const std::string &smiles, bool *ok = nullptr)
+{
+    MsgHandler msghandler;
+    msghandler.setPrintLevel(ACTStatus::Fatal);
+    std::vector<MolProp> molprops;
+    importSmiles(&msghandler, pd, smiles, &molprops, false);
+    if (ok)
+    {
+        *ok = msghandler.ok();
+    }
+    if (molprops.size() != 1 || molprops[0].experimentConst().empty())
+    {
+        return "not read";
+    }
+    const auto              &atoms = molprops[0].experimentConst()[0].calcAtomConst();
+    std::string              heavy;
+    std::set<std::string>    hydrogen, bonds;
+    for (const auto &ca : atoms)
+    {
+        if (ca.getName() == "H")
+        {
+            hydrogen.insert(ca.getObtype());
+        }
+        else
+        {
+            heavy += (heavy.empty() ? "" : " ") + ca.getObtype();
+        }
+    }
+    const std::map<double, std::string> symbol = { { 1, "~" }, { 1.5, ":" }, { 2, "=" }, { 3, "#" } };
+    for (const auto &bond : molprops[0].bondsConst())
+    {
+        const auto &ai = atoms[bond.aI()];
+        const auto &aj = atoms[bond.aJ()];
+        if (ai.getName() != "H" && aj.getName() != "H")
+        {
+            const auto sym = symbol.find(bond.bondOrder());
+            bonds.insert(std::min(ai.getObtype(), aj.getObtype()) +
+                         (sym == symbol.end() ? "?" : sym->second) +
+                         std::max(ai.getObtype(), aj.getObtype()));
+        }
+    }
+    const auto join = [](const std::set<std::string> &words)
+    {
+        std::string text;
+        for (const auto &word : words)
+        {
+            text += (text.empty() ? "" : " ") + word;
+        }
+        return text;
+    };
+    return heavy + " | " + join(hydrogen) + " | " + join(bonds);
+}
+
+// Test: The atom types of ions. The terminal oxygens of an anion have the
+// type om and equivalent bonds, also where the pattern of a nitro group
+// or carboxylate matches twice, which was an error. An atom with a
+// positive charge has a type with a p, and the nitrogens that share the
+// charge of an amidinium or guanidinium ion all have n2p. Charges next to
+// each other, as in a nitro group or an N-oxide, are no ion.
+TEST(ImportIonTypesTest, AnionsAndCations)
+{
+    const auto pd = ionTypesForceField();
+    for (const auto &[smiles, types] : std::vector<std::pair<std::string, std::string>>{
+             { "CC(=O)[O-]", "c3 c2 om om | hc | c2:om c2~c3" },
+             { "OC(=O)[O-]", "o2 c2 om om | ho | c2:om c2~o2" },
+             { "[O-]C(=O)[O-]", "om c2 om om |  | c2:om" },
+             { "[O-][N+](=O)[O-]", "om n2 om om |  | n2:om" },
+             { "[O-]N=O", "om n2 om |  | n2:om" },
+             { "[O-]S(=O)(=O)[O-]", "om s3 om om om |  | om:s3" },
+             { "CS(=O)(=O)[O-]", "c3 s3 om om om | h1 | c3~s3 om:s3" },
+             { "CS(=O)[O-]", "c3 s3 om om | h1 | c3~s3 om:s3" },
+             { "[O-]P(=O)([O-])[O-]", "om p3 om om om |  | om:p3" },
+             { "COP(=O)([O-])[O-]", "c3 o3 p3 om om om | h1 | c3~o3 o3~p3 om:p3" },
+             { "COP(=O)(OC)[O-]", "c3 o3 p3 om o3 c3 om | h1 | c3~o3 o3~p3 om:p3" },
+             { "[O-][As](=O)([O-])[O-]", "om as3 om om om |  | as3:om" },
+             { "[O-][Se](=O)(=O)[O-]", "om se3 om om om |  | om:se3" },
+             { "[OH-]", "om | ho | " },
+             { "C[O-]", "c3 om | h1 | c3~om" },
+             { "[NH3+]CC(=O)[O-]", "n4 c3 c2 om om | h1 hn | c2:om c2~c3 c3~n4" },
+             // Charges next to each other
+             { "C[N+](=O)[O-]", "c3 n2 o2 o2 | h1 | c3~n2 n2:o2" },
+             { "C[N+](C)(C)[O-]", "c3 n4 c3 c3 o3 | h1 | c3~n4 n4~o3" },
+             { "[O-][n+]1ccccc1", "o2 n2 c2 c2 c2 c2 c2 | h4 ha | c2:c2 c2:n2 n2~o2" },
+             { "C[N+]#[C-]", "c3 n1 c1 | h1 | c1#n1 c3~n1" },
+             // Cations
+             { "[NH4+]", "n4 | hn | " },
+             { "C=[NH2+]", "c2 n2p | h1 hn | c2=n2p" },
+             { "c1cc[nH+]cc1", "c2 c2 c2 n2p c2 c2 | h4 ha hn | c2:c2 c2:n2p" },
+             { "CC#[NH+]", "c3 c1 n1p | hc hn | c1#n1p c1~c3" },
+             { "NC(N)=[NH2+]", "n2p c2 n2p n2p | hn | c2:n2p" },
+             { "CN(C)C(N)=[NH2+]", "c3 n2p c3 c2 n2p n2p | h1 hn | c2:n2p c3~n2p" },
+             { "CC(N)=[NH2+]", "c3 c2 n2p n2p | hc hn | c2:n2p c2~c3" },
+             { "c1c[nH]c[nH+]1", "c2 c2 n2p c2 n2p | h4 h5 hn | c2:c2 c2:n2p" },
+             { "[OH3+]", "o3p | ho | " },
+             { "C[O+](C)C", "c3 o3p c3 c3 | h1 | c3~o3p" },
+             { "CC(=[OH+])C", "c3 c2 o2p c3 | hc ho | c2=o2p c2~c3" },
+             { "CC#[O+]", "c3 c1 o1p | hc | c1#o1p c1~c3" },
+             { "C[S+](C)C", "c3 s3p c3 c3 | h1 | c3~s3p" },
+             { "C=[S+]C", "c2 s2p c3 | h1 | c2=s2p c3~s2p" },
+             { "C[P+](C)(C)C", "c3 p3p c3 c3 c3 | hc | c3~p3p" },
+             // Water keeps its types, hydrogen peroxide has those of an alcohol
+             { "O", "ow | hw | " },
+             { "OO", "o3 o3 | ho | o3~o3" } })
+    {
+        SCOPED_TRACE(smiles);
+        bool ok = false;
+        EXPECT_EQ(types, smilesTypes(&pd, smiles, &ok));
+        EXPECT_TRUE(ok);
+    }
+}
+
+// Test: Silicon, arsenic and selenium have atom types by hybridization, as
+// carbon, phosphorus and sulfur, and their hydrogens have types of their own.
+TEST(ImportIonTypesTest, SiliconArsenicSelenium)
+{
+    const auto pd = ionTypesForceField();
+    for (const auto &[smiles, types] : std::vector<std::pair<std::string, std::string>>{
+             { "[SiH4]", "si3 | hsi | " },
+             { "C[Si](C)(C)O[Si](C)(C)C", "c3 si3 c3 c3 o3 si3 c3 c3 c3 | hc | c3~si3 o3~si3" },
+             { "C=[Si](C)C", "c2 si2 c3 c3 | ha hc | c2=si2 c3~si2" },
+             { "[AsH3]", "as3 | has | " },
+             { "C[As](C)C", "c3 as3 c3 c3 | hc | as3~c3" },
+             { "C[As](C)(C)=O", "c3 as3 c3 c3 o2 | hc | as3=o2 as3~c3" },
+             { "[SeH2]", "se3 | hse | " },
+             { "C[SeH]", "c3 se3 | hc hse | c3~se3" },
+             { "C[Se][Se]C", "c3 se3 se3 c3 | hc | c3~se3 se3~se3" },
+             { "c1cc[se]c1", "c2 c2 c2 se2 c2 | ha | c2:c2 c2:se2" } })
+    {
+        SCOPED_TRACE(smiles);
+        bool ok = false;
+        EXPECT_EQ(types, smilesTypes(&pd, smiles, &ok));
+        EXPECT_TRUE(ok);
+    }
+}
+
+// Test: A force field without the atom types of ions gets the types that
+// it has, as before: o2 for a carboxylate, n2 for a guanidinium ion. A nitrate, a carbonate and a
+// nitrate ester, in which the pattern of a nitro group or carboxylate
+// matches twice, are read without error.
+TEST(ImportIonTypesTest, ForceFieldWithoutThem)
+{
+    const auto *pd = getForceField("gaff_hydrogen_types");
+    for (const auto &[smiles, types] : std::vector<std::pair<std::string, std::string>>{
+             { "CC(=O)[O-]", "c3 c2 o2 o2 | hc | c2:o2 c2~c3" },
+             // This force field has no bonds with order 1.5 for a sulfate or
+             // a phosphate, so the rules with them are not used either
+             { "[O-]S(=O)(=O)[O-]", "o3 s3 o2 o2 o3 |  | o2=s3 o3~s3" },
+             { "[O-]P(=O)([O-])[O-]", "o3 p3 o2 o3 o3 |  | o2=p3 o3~p3" },
+             { "NC(N)=[NH2+]", "n2 c2 n2 n2 | hn | c2:n2" },
+             { "c1cc[nH+]cc1", "c2 c2 c2 n2 c2 c2 | h4 ha hn | c2:c2 c2:n2" },
+             { "C[S+](C)C", "c3 s3 c3 c3 | h1 | c3~s3" },
+             { "C[N+](=O)[O-]", "c3 n2 o2 o2 | h1 | c3~n2 n2:o2" },
+             { "O", "ow | hw | " } })
+    {
+        SCOPED_TRACE(smiles);
+        bool ok = false;
+        EXPECT_EQ(types, smilesTypes(pd, smiles, &ok));
+        EXPECT_TRUE(ok);
+    }
+    for (const std::string smiles : { "[O-][N+](=O)[O-]", "[O-]C(=O)[O-]", "CCO[N+](=O)[O-]", "[OH3+]" })
+    {
+        SCOPED_TRACE(smiles);
+        bool ok = false;
+        EXPECT_NE("not read", smilesTypes(pd, smiles, &ok));
+        EXPECT_TRUE(ok);
+    }
+}
+
+// Test: A transition metal atom without bonds is an ion. A single atom has
+// the total charge. Next to other compounds it has the charge that the
+// total charge leaves for it, the charge in a pdb file, or else its most
+// common charge. It makes no bonds to water.
+TEST(ImportIonTypesTest, TransitionMetalIons)
+{
+    const auto pd = ionTypesForceField();
+    for (const auto &[charge, type] : std::vector<std::pair<int, std::string>>{ { 2, "Fe2+" }, { 3, "Fe3+" } })
+    {
+        SCOPED_TRACE(type);
+        const auto iron = importIons("iron.xyz", true, charge, &pd);
+        ASSERT_TRUE(iron.ok);
+        EXPECT_EQ((std::vector<std::string>{ type }), iron.atypes);
+        EXPECT_EQ((std::vector<int>{ charge }), iron.charges);
+        const auto water = importIons("iron#water.xyz", true, charge, &pd);
+        ASSERT_TRUE(water.ok);
+        ASSERT_EQ(4u, water.atypes.size());
+        EXPECT_EQ(type, water.atypes[0]);
+        EXPECT_EQ("ow", water.atypes[1]);
+        EXPECT_EQ(2u, water.nbond);
+        EXPECT_EQ((std::vector<int>{ charge, 0 }), water.charges);
+    }
+    // Iron has no charge of one or four
+    EXPECT_FALSE(importIons("iron#water.xyz", true, 1, &pd).ok);
+    EXPECT_FALSE(importIons("iron#water.xyz", true, 4, &pd).ok);
+    // The charge in the pdb file, without a total charge
+    const auto pdb = importIons("iron#water-nobonds.pdb", false, 0, &pd);
+    ASSERT_TRUE(pdb.ok);
+    ASSERT_EQ(4u, pdb.atypes.size());
+    EXPECT_EQ("Fe3+", pdb.atypes[0]);
+    EXPECT_EQ(2u, pdb.nbond);
+    EXPECT_EQ((std::vector<int>{ 3, 0 }), pdb.charges);
+    // and the total charge, when it is given
+    const auto pdb2 = importIons("iron#water-nobonds.pdb", true, 2, &pd);
+    ASSERT_TRUE(pdb2.ok);
+    EXPECT_EQ("Fe2+", pdb2.atypes[0]);
+    // Zinc has one charge
+    const auto zinc = importIons("zinc#water.xyz", true, 2, &pd);
+    ASSERT_TRUE(zinc.ok);
+    ASSERT_EQ(4u, zinc.atypes.size());
+    EXPECT_EQ("Zn2+", zinc.atypes[0]);
+    EXPECT_EQ(2u, zinc.nbond);
+    EXPECT_FALSE(importIons("zinc#water.xyz", true, 1, &pd).ok);
+    // Two iron ions and a copper ion: with a total charge of six all have
+    // their most common charge, with seven the second iron ion has three
+    // and with five the copper ion has one.
+    for (const auto &[charge, types] : std::vector<std::pair<int, std::vector<std::string>>>{
+             { 6, { "Fe2+", "Fe2+", "Cu2+" } }, { 7, { "Fe2+", "Fe3+", "Cu2+" } },
+             { 5, { "Fe2+", "Fe2+", "Cu+" } }, { 8, { "Fe3+", "Fe3+", "Cu2+" } } })
+    {
+        SCOPED_TRACE(gmx::formatString("total charge %d", charge));
+        const auto ions = importIons("iron#copper#water.xyz", true, charge, &pd);
+        ASSERT_TRUE(ions.ok);
+        ASSERT_EQ(9u, ions.atypes.size());
+        EXPECT_EQ(types, (std::vector<std::string>{ ions.atypes[0], ions.atypes[4], ions.atypes[8] }));
+        EXPECT_EQ(4u, ions.nbond);
+    }
+    EXPECT_FALSE(importIons("iron#copper#water.xyz", true, 9, &pd).ok);
 }
 }
 
