@@ -55,10 +55,12 @@
 #include "act/forcefield/potential.h"
 #include "act/forces/forcecomputerutils.h"
 #include "act/molprop/molprop.h"
+#include "act/molprop/molpropobservable.h"
 #include "act/statistics/statistics.h"
 #include "act/topology/actmol.h"
 #include "act/topology/actmol_low.h"
 #include "act/utility/jsontree.h"
+#include "act/utility/regression.h"
 #include "act/utility/units.h"
 #include "allbondeds.h"
 #include "gromacs/commandline/pargs.h"
@@ -178,12 +180,203 @@ double huaMaximumC(double bMax, double lengthMax)
     return std::exp(-std::max(0.0, bMax)*std::max(0.0, lengthMax));
 }
 
+BondEnergyFit fitBondEnergies(const std::vector<std::map<size_t, int>> &bonds,
+                              const std::vector<double>                &atomization,
+                              size_t                                    ntypes,
+                              double                                    start,
+                              double                                    minimum,
+                              double                                    maximum)
+{
+    BondEnergyFit fit;
+    fit.energy.assign(ntypes, start);
+    fit.compounds.assign(ntypes, 0);
+    const size_t nmol = std::min(bonds.size(), atomization.size());
+    for (size_t i = 0; i < nmol; i++)
+    {
+        for (const auto &b : bonds[i])
+        {
+            if (b.first < ntypes && b.second > 0)
+            {
+                fit.compounds[b.first] += 1;
+            }
+        }
+    }
+    // The sum of the energies of the bonds of a compound minus its
+    // atomization energy
+    const auto deviation = [&](size_t i)
+    {
+        double sum = -atomization[i];
+        for (const auto &b : bonds[i])
+        {
+            if (b.first < ntypes)
+            {
+                sum += b.second*fit.energy[b.first];
+            }
+        }
+        return sum;
+    };
+    const auto rmsd = [&]()
+    {
+        double sum2 = 0;
+        for (size_t i = 0; i < nmol; i++)
+        {
+            sum2 += gmx::square(deviation(i));
+        }
+        return nmol > 0 ? std::sqrt(sum2/nmol) : 0.0;
+    };
+    fit.rmsdStart = rmsd();
+    // A bond type that is in none of the compounds keeps the starting
+    // energy, as does one that was set to a bound keep that.
+    std::vector<bool> fixed(ntypes);
+    for (size_t t = 0; t < ntypes; t++)
+    {
+        fixed[t] = (0 == fit.compounds[t]);
+    }
+    // Each round fixes at least one more bond type, or is the last one
+    for (size_t round = 0; round <= ntypes && nmol > 0; round++)
+    {
+        std::vector<int> column(ntypes, -1);
+        int              ncol = 0;
+        for (size_t t = 0; t < ntypes; t++)
+        {
+            if (!fixed[t])
+            {
+                column[t] = ncol++;
+            }
+        }
+        if (0 == ncol)
+        {
+            break;
+        }
+        // The changes of the energies with respect to the starting energy
+        // are solved for, since the solution of smallest norm is returned
+        // when the compounds do not determine all of them: what is not
+        // determined stays close to the starting energy then.
+        MatrixWrapper       a(ncol, nmol);
+        std::vector<double> rhs(nmol);
+        for (size_t i = 0; i < nmol; i++)
+        {
+            for (int c = 0; c < ncol; c++)
+            {
+                a.set(c, i, 0.0);
+            }
+            for (const auto &b : bonds[i])
+            {
+                if (b.first < ntypes && !fixed[b.first])
+                {
+                    a.set(column[b.first], i, b.second);
+                }
+            }
+            // The free bond types still have the starting energy here
+            rhs[i] = -deviation(i);
+        }
+        std::vector<double> change(ncol, 0.0);
+        const int           undetermined = a.solve(rhs, &change);
+        if (0 == round)
+        {
+            fit.undetermined = undetermined;
+        }
+        bool outside = false;
+        for (size_t t = 0; t < ntypes; t++)
+        {
+            if (fixed[t])
+            {
+                continue;
+            }
+            const double energy = start + change[column[t]];
+            if (energy < minimum || energy > maximum)
+            {
+                fit.energy[t] = std::max(minimum, std::min(maximum, energy));
+                fixed[t]      = true;
+                outside       = true;
+            }
+        }
+        if (!outside)
+        {
+            for (size_t t = 0; t < ntypes; t++)
+            {
+                if (!fixed[t])
+                {
+                    fit.energy[t] = start + change[column[t]];
+                }
+            }
+            break;
+        }
+    }
+    for (size_t t = 0; t < ntypes; t++)
+    {
+        if (fit.compounds[t] > 0)
+        {
+            fit.atMinimum += (fit.energy[t] <= minimum) ? 1 : 0;
+            fit.atMaximum += (fit.energy[t] >= maximum) ? 1 : 0;
+        }
+    }
+    fit.rmsdFit = rmsd();
+    return fit;
+}
+
+void AllBondeds::addCompoundEnergy(ACTMol *mmi)
+{
+    if (0 != mmi->totalCharge())
+    {
+        chargedCompounds_ += 1;
+        return;
+    }
+    // The structure closest to the minimum has the lowest energy
+    bool   haveEnergy = false;
+    double lowest     = 0;
+    for (const auto &exper : mmi->experimentConst())
+    {
+        if (!exper.hasProperty(MolPropObservable::DELTAE0))
+        {
+            continue;
+        }
+        for (const auto &ep : exper.propertyConst(MolPropObservable::DELTAE0))
+        {
+            const double energy = ep->getValue();
+            if (!haveEnergy || energy < lowest)
+            {
+                lowest     = energy;
+                haveEnergy = true;
+            }
+        }
+    }
+    CompoundEnergy ce;
+    ce.atomization   = -lowest;
+    const auto bType = InteractionType::BONDS;
+    const auto obs   = bondeds_.find(bType);
+    if (haveEnergy && bondeds_.end() != obs && mmi->topology()->hasEntry(bType))
+    {
+        for (const auto &bond : mmi->topology()->entry(bType))
+        {
+            const auto &bondId = bond->id();
+            const auto  ob     = std::find_if(obs->second.begin(), obs->second.end(),
+                                              [&bondId](const OneBonded &b){ return bondId == b.id(); });
+            if (obs->second.end() == ob)
+            {
+                // A bond without a length cannot get an energy either
+                haveEnergy = false;
+                break;
+            }
+            ce.bonds[ob - obs->second.begin()] += 1;
+        }
+    }
+    if (!haveEnergy || ce.bonds.empty())
+    {
+        noEnergyCompounds_ += 1;
+        return;
+    }
+    compoundEnergies_.push_back(std::move(ce));
+}
+
 void AllBondeds::addOptions(std::vector<t_pargs> *pargs)
 {
     t_pargs mypargs[] =
         {
             { "-De",    FALSE, etREAL, {&De_},
-              "Dissociation energy (kJ/mol) that the bonds start with: De of Morse, Hua and cubic bonds." },
+              "Dissociation energy (kJ/mol) that the bonds start with: De of Morse, Hua and cubic bonds. With [TT]-De_fit[tt] this is the energy of the bonds that the fit does not determine." },
+            { "-De_fit", FALSE, etBOOL, {&DeFit_},
+              "Take the energies that the bonds start with from the atomization energies (DeltaE0) of the compounds, if these are in the molprop file: the energy of a compound at its minimum is close to minus the sum of the energies of its bonds, so those follow from a linear least squares fit of the lowest atomization energy of each compound to the number of bonds of each type in it. This sets De of Morse, Hua and cubic bonds and, with a negative sign, the energy at the minimum of harmonic and quartic bonds (bondenergy, cb0), within the bounds of [TT]-De_min[tt] and [TT]-De_max[tt]. Only neutral compounds of the training set are used: the energy of an ion relative to neutral atoms holds an ionization energy or electron affinity, which is no energy of a bond. A bond type that is in none of these compounds keeps the energy of [TT]-De[tt], and what the compounds do not determine, such as the two energies of bond types that only occur together, stays as close to that as the fit allows. The log file has the energies and how well their sums match the atomization energies. Note that [TT]train_ff[tt] only starts from these energies with [TT]-norandom_init[tt]." },
             { "-De_min", FALSE, etREAL, {&DeMin_},
               "Smallest energy of a bond (kJ/mol) that training may reach. Together with [TT]-De_max[tt] it gives the bounds of De of Morse, Hua and cubic bonds and, with a negative sign, those of the energy at the minimum of harmonic and quartic bonds (bondenergy, cb0). The bounds are the same for all bonds and wide, from a weak single bond to a triple bond, since the energies of the bonds differ much more than [TT]-factor[tt] allows for: with absolute energies in the training, [TT]train_ff -fc_epot[tt], these parameters have to add up to the atomization energy of each compound." },
             { "-De_max", FALSE, etREAL, {&DeMax_},
@@ -599,6 +792,68 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
     {
         auto fs    = pd->findForces(bType);
         auto fType = fs->potential();
+        // The energies of bonds range from weak single bonds to triple
+        // bonds, much wider than a factor around one starting value,
+        // and they have to add up to the atomization energy when
+        // absolute energies are trained. The bounds include the
+        // starting value, whatever the user gave.
+        const double DeMin = std::min<double>({ DeMin_, DeMax_, De_ });
+        const double DeMax = std::max<double>({ DeMin_, DeMax_, De_ });
+        // The energy at the minimum of harmonic and quartic bonds is
+        // negative and starts at half the well depth of the other bonds
+        const bool   atMinimum   = (Potential::HARMONIC_BONDS == fType ||
+                                    Potential::QUARTIC_BONDS == fType);
+        const double startEnergy = atMinimum ? 200 : De_;
+        // The energy of each bond, the same for all unless there are
+        // atomization energies to fit them to
+        std::vector<double> bondEnergy(bondeds_[bType].size(), startEnergy);
+        if (DeFit_ && !compoundEnergies_.empty())
+        {
+            std::vector<std::map<size_t, int>> bonds;
+            std::vector<double>                atomization;
+            for (const auto &ce : compoundEnergies_)
+            {
+                bonds.push_back(ce.bonds);
+                atomization.push_back(ce.atomization);
+            }
+            const auto fit = fitBondEnergies(bonds, atomization, bondEnergy.size(), startEnergy,
+                                             std::min(DeMin, startEnergy), std::max(DeMax, startEnergy));
+            bondEnergy     = fit.energy;
+            int notFitted  = 0;
+            for (const auto n : fit.compounds)
+            {
+                notFitted += (0 == n) ? 1 : 0;
+            }
+            tw->writeStringFormatted("Energies of the bonds from a least squares fit to the lowest atomization energy (DeltaE0) of %zu neutral compounds of the training set, %zu with a net charge and %zu without such an energy were left out.\n",
+                                     compoundEnergies_.size(), chargedCompounds_, noEnergyCompounds_);
+            tw->writeStringFormatted("Root mean square deviation of the sum of the bond energies of a compound from its atomization energy: %.1f kJ/mol with %g kJ/mol for all bonds, %.1f kJ/mol after the fit.\n",
+                                     fit.rmsdStart, startEnergy, fit.rmsdFit);
+            tw->writeStringFormatted("%d of the %zu bond types are in none of these compounds and keep %g kJ/mol. The compounds do not determine %d combination(s) of the other bond types, which stay as close to that energy as the fit allows. %d bond type(s) at the minimum and %d at the maximum energy.\n",
+                                     notFitted, bondEnergy.size(), startEnergy, fit.undetermined,
+                                     fit.atMinimum, fit.atMaximum);
+            for (size_t b = 0; b < bondEnergy.size(); b++)
+            {
+                tw->writeStringFormatted("bondenergy-%s %.1f kJ/mol from %d compound(s)\n",
+                                         bondeds_[bType][b].id().id().c_str(), bondEnergy[b], fit.compounds[b]);
+            }
+            printf("Fitted the energies of %zu bond types to the atomization energies of %zu compounds, deviation %.1f kJ/mol (%.1f with %g kJ/mol for all).\n",
+                   bondEnergy.size() - notFitted, compoundEnergies_.size(), fit.rmsdFit, fit.rmsdStart, startEnergy);
+            // Energies that are relative to something else than the atoms
+            // push the bonds to their bounds
+            const size_t fitted = bondEnergy.size() - notFitted;
+            if (2*static_cast<size_t>(fit.atMinimum + fit.atMaximum) > fitted)
+            {
+                const std::string warning = gmx::formatString("WARNING: %d of the %zu fitted bond types are at a bound of their energy. The energies (DeltaE0) of the compounds may not be atomization energies, consider -noDe_fit.",
+                                                              fit.atMinimum + fit.atMaximum, fitted);
+                tw->writeStringFormatted("%s\n", warning.c_str());
+                printf("%s\n", warning.c_str());
+            }
+        }
+        else if (DeFit_)
+        {
+            tw->writeStringFormatted("No neutral compound of the training set with an atomization energy (DeltaE0), the bonds start with %g kJ/mol.\n",
+                                     startEnergy);
+        }
         for(auto &i : bondeds_[bType])
         {
             size_t N = 0;
@@ -609,13 +864,8 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
             // Rounding the numbers to 1/10 pm and 1/10 degree
             roundAverageSigma(&av, &sig, 10);
             auto pname = potentialToParameterName(fType);
-            // The energies of bonds range from weak single bonds to triple
-            // bonds, much wider than a factor around one starting value,
-            // and they have to add up to the atomization energy when
-            // absolute energies are trained. The bounds include the
-            // starting value, whatever the user gave.
-            const double DeMin = std::min<double>({ DeMin_, DeMax_, De_ });
-            const double DeMax = std::max<double>({ DeMin_, DeMax_, De_ });
+            // The depth of the well of this bond
+            const double De = bondEnergy[&i - bondeds_[bType].data()];
             switch (fType)
             {
             case Potential::MORSE_BONDS:
@@ -624,7 +874,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                                      ForceFieldParameter("pm", av, sig, N, av*bfactor_, av/bfactor_,
                                                          Mutability::Bounded, false, true));
                     fs->addParameter(bondId, pname[morseDE],
-                                     ForceFieldParameter("kJ/mol", De_, 0, 1, DeMin, DeMax,
+                                     ForceFieldParameter("kJ/mol", De, 0, 1, DeMin, DeMax,
                                                          Mutability::Bounded, false, true));
                     fs->addParameter(bondId, pname[morseBETA],
                                      ForceFieldParameter("1/nm", beta_, 0, 1, beta_*factor_, beta_/factor_,
@@ -641,7 +891,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                                      ForceFieldParameter("pm", av, sig, N, av*bfactor_, av/bfactor_,
                                                          Mutability::Bounded, false, true));
                     fs->addParameter(bondId, pname[huaDE],
-                                     ForceFieldParameter("kJ/mol", De_, 0, 1, DeMin, DeMax,
+                                     ForceFieldParameter("kJ/mol", De, 0, 1, DeMin, DeMax,
                                                          Mutability::Bounded, false, true));
                     // The steepness is limited, and with it and the longest
                     // bond the parameter c, such that the pole of the
@@ -667,7 +917,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                     fs->addParameter(bondId, pname[bondKB],
                                      ForceFieldParameter("kJ/mol/nm2", kb_, 0, 1, kb_*factor_, kb_/factor_, Mutability::Bounded, false, true));
                     // The bond energy is negative, as the Morse D0 above
-                    const double D0 = -200;
+                    const double D0 = -De;
                     fs->addParameter(bondId, pname[bondENERGY],
                                      ForceFieldParameter("kJ/mol", D0, 0, 1, std::min(D0, -DeMax), std::max(D0, -DeMin),
                                                          Mutability::Bounded, false, false));
@@ -684,7 +934,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                     fs->addParameter(bondId, pname[cubicKB],
                                      ForceFieldParameter("kJ/mol nm2", kb_, 0, 1, kb_*factor_, kb_/factor_, Mutability::Bounded, true, true));
                     fs->addParameter(bondId, pname[cubicDE],
-                                     ForceFieldParameter("kJ/mol", De_, 0, 1, DeMin, DeMax, Mutability::Bounded, true, true));
+                                     ForceFieldParameter("kJ/mol", De, 0, 1, DeMin, DeMax, Mutability::Bounded, true, true));
                 }
                 break;
             case Potential::QUARTIC_BONDS:
@@ -693,7 +943,7 @@ void AllBondeds::updateForceField(gmx::TextWriter *tw,
                                      ForceFieldParameter("pm", av, sig, N, av*bfactor_, av/bfactor_,
                                                          Mutability::Bounded, false, true));
                     // The bond energy is negative, as for the harmonic bond
-                    const double D0 = -200;
+                    const double D0 = -De;
                     fs->addParameter(bondId, pname[qbC0],
                                      ForceFieldParameter("kJ/mol", D0, 0, 1, std::min(D0, -DeMax), std::max(D0, -DeMin),
                                                          Mutability::Bounded, false, false));
@@ -996,6 +1246,11 @@ void AllBondeds::extractGeometries(MsgHandler           *msghandler,
                     addBondeds(msghandler, entry.first, mmi, topentry->id(),
                                topentry->atomIndices());
                 }
+            }
+            // The energies of the bonds are fitted to the training set only
+            if (DeFit_ && iMolSelect::Train == imol)
+            {
+                addCompoundEnergy(&mmi);
             }
             actmols->push_back(std::move(mmi));
         }

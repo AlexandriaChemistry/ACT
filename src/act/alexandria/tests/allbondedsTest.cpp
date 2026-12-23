@@ -298,12 +298,16 @@ TEST(AllBondedsVsiteTest, ExtractGeometries)
  * \param[in]  structures    Structure files in mols with more compounds
  * \param[out] pd            The force field with the new parameters
  * \param[in]  angleFunction Angle function to use instead of that of the force field
+ * \param[in]  fitEnergies   Whether to fit the energies of the bonds to the
+ *                           energies in molprop.xml, which are no
+ *                           atomization energies
  */
 void updateBondeds(const std::string              &ffName,
                    const char                     *bondFunction,
                    const std::vector<std::string> &structures,
                    ForceField                     *pd,
-                   const char                     *angleFunction = nullptr)
+                   const char                     *angleFunction = nullptr,
+                   bool                            fitEnergies   = false)
 {
     MsgHandler msghandler;
     msghandler.setPrintLevel(ACTStatus::Warning);
@@ -339,6 +343,7 @@ void updateBondeds(const std::string              &ffName,
     gms.read(selName.c_str());
 
     AllBondeds          bondeds;
+    bondeds.setFitBondEnergies(fitEnergies);
     std::vector<ACTMol> actmols;
     bondeds.extractGeometries(&msghandler, &mps, &actmols, pd, gms);
     ASSERT_TRUE(msghandler.ok());
@@ -487,6 +492,159 @@ TEST(AllBondedsUpdateTest, BondEnergyBounds)
                 EXPECT_EQ(bounds.maximum, energy.maximum()) << fn.first << " " << b.first.id() << " " << bounds.name;
                 EXPECT_LE(energy.minimum(), energy.value()) << fn.first << " " << b.first.id() << " " << bounds.name;
                 EXPECT_GE(energy.maximum(), energy.value()) << fn.first << " " << b.first.id() << " " << bounds.name;
+            }
+        }
+    }
+}
+
+/* Test: With atomization energies that determine them, the energies of the
+ * bonds are those that add up to the atomization energy of each compound,
+ * whatever the starting energy.
+ */
+TEST(BondEnergyFitTest, Determined)
+{
+    // Methane, ethane and water with bond types C-H, C-C and O-H
+    const double ch = 410, cc = 350, oh = 460;
+    const std::vector<std::map<size_t, int>> bonds = {
+        { { 0, 4 } }, { { 0, 6 }, { 1, 1 } }, { { 2, 2 } }
+    };
+    const std::vector<double> atomization = { 4*ch, 6*ch + cc, 2*oh };
+    for (const double start : { 400.0, 200.0, 1000.0 })
+    {
+        const auto fit = fitBondEnergies(bonds, atomization, 3, start, 40, 1200);
+        ASSERT_EQ(3u, fit.energy.size());
+        EXPECT_NEAR(ch, fit.energy[0], 1e-8) << start;
+        EXPECT_NEAR(cc, fit.energy[1], 1e-8) << start;
+        EXPECT_NEAR(oh, fit.energy[2], 1e-8) << start;
+        EXPECT_EQ(0, fit.undetermined);
+        EXPECT_EQ(0, fit.atMinimum);
+        EXPECT_EQ(0, fit.atMaximum);
+        EXPECT_EQ(std::vector<int>({ 2, 1, 1 }), fit.compounds);
+        EXPECT_NEAR(0, fit.rmsdFit, 1e-8);
+        // The deviation with the starting energy for all bonds
+        const double d0 = 4*(start - ch), d1 = 6*(start - ch) + start - cc, d2 = 2*(start - oh);
+        EXPECT_NEAR(std::sqrt((d0*d0 + d1*d1 + d2*d2)/3), fit.rmsdStart, 1e-8);
+    }
+}
+
+/* Test: More compounds than bond types give the least squares energies:
+ * the average for one bond type in compounds with one bond each.
+ */
+TEST(BondEnergyFitTest, LeastSquares)
+{
+    const std::vector<std::map<size_t, int>> bonds = { { { 0, 1 } }, { { 0, 1 } }, { { 0, 1 } } };
+    const auto fit = fitBondEnergies(bonds, { 390, 410, 430 }, 1, 400, 40, 1200);
+    EXPECT_NEAR(410, fit.energy[0], 1e-8);
+    EXPECT_NEAR(std::sqrt(800.0/3), fit.rmsdFit, 1e-8);
+    EXPECT_EQ(3, fit.compounds[0]);
+}
+
+/* Test: What the compounds do not determine stays close to the starting
+ * energy. A bond type that is in no compound keeps it, and two bond types
+ * that only occur together share the change of their sum, in proportion
+ * to their numbers.
+ */
+TEST(BondEnergyFitTest, Undetermined)
+{
+    {
+        const std::vector<std::map<size_t, int>> bonds = { { { 0, 1 }, { 1, 1 } } };
+        const auto fit = fitBondEnergies(bonds, { 900 }, 3, 400, 40, 1200);
+        EXPECT_NEAR(450, fit.energy[0], 1e-8);
+        EXPECT_NEAR(450, fit.energy[1], 1e-8);
+        EXPECT_EQ(400, fit.energy[2]);
+        EXPECT_EQ(1, fit.undetermined);
+        EXPECT_EQ(0, fit.compounds[2]);
+        EXPECT_NEAR(0, fit.rmsdFit, 1e-8);
+    }
+    {
+        // Two bonds of one type and one of the other: the changes are 2:1
+        const std::vector<std::map<size_t, int>> bonds = { { { 0, 2 }, { 1, 1 } } };
+        const auto fit = fitBondEnergies(bonds, { 1250 }, 2, 400, 40, 1200);
+        EXPECT_NEAR(420, fit.energy[0], 1e-8);
+        EXPECT_NEAR(410, fit.energy[1], 1e-8);
+        EXPECT_EQ(1, fit.undetermined);
+    }
+    {
+        // Nothing to fit to
+        const auto fit = fitBondEnergies({}, {}, 2, 400, 40, 1200);
+        EXPECT_EQ(std::vector<double>({ 400, 400 }), fit.energy);
+        EXPECT_EQ(0, fit.rmsdStart);
+        EXPECT_EQ(0, fit.rmsdFit);
+    }
+}
+
+/* Test: An energy outside the bounds is set to the bound, and the other
+ * bond types are fitted again with it.
+ */
+TEST(BondEnergyFitTest, Bounds)
+{
+    {
+        // Without bounds the energies would be 30 and 470
+        const std::vector<std::map<size_t, int>> bonds = { { { 0, 1 } }, { { 0, 1 }, { 1, 1 } } };
+        const auto fit = fitBondEnergies(bonds, { 30, 500 }, 2, 400, 40, 1200);
+        EXPECT_EQ(40, fit.energy[0]);
+        EXPECT_NEAR(460, fit.energy[1], 1e-8);
+        EXPECT_EQ(1, fit.atMinimum);
+        EXPECT_EQ(0, fit.atMaximum);
+        // The first compound is 10 off, the second fits
+        EXPECT_NEAR(std::sqrt(100.0/2), fit.rmsdFit, 1e-8);
+    }
+    {
+        // Without bounds the energies would be 1500 and 300
+        const std::vector<std::map<size_t, int>> bonds = { { { 0, 1 } }, { { 0, 1 }, { 1, 2 } } };
+        const auto fit = fitBondEnergies(bonds, { 1500, 2100 }, 2, 400, 40, 1200);
+        EXPECT_EQ(1200, fit.energy[0]);
+        EXPECT_NEAR(450, fit.energy[1], 1e-8);
+        EXPECT_EQ(0, fit.atMinimum);
+        EXPECT_EQ(1, fit.atMaximum);
+    }
+    {
+        // Energies that are no atomization energies: all bonds at the minimum
+        const std::vector<std::map<size_t, int>> bonds = { { { 0, 4 } }, { { 0, 6 }, { 1, 1 } } };
+        const auto fit = fitBondEnergies(bonds, { 20, 12 }, 2, 400, 40, 1200);
+        EXPECT_EQ(std::vector<double>({ 40, 40 }), fit.energy);
+        EXPECT_EQ(2, fit.atMinimum);
+    }
+}
+
+/* Test: The fitted energies are stored as the well depth De of Morse, Hua
+ * and cubic bonds and with a negative sign as the energy at the minimum of
+ * harmonic and quartic bonds. The energies in molprop.xml are much smaller
+ * than atomization energies, so all bonds end at the smallest energy,
+ * and without the fit they have the starting energy.
+ */
+TEST(AllBondedsUpdateTest, FittedBondEnergies)
+{
+    struct Energy
+    {
+        const char *name;
+        double      fitted;
+        double      start;
+    };
+    const std::vector<std::pair<const char *, Energy>> functions = {
+        { "HARMONIC_BONDS", { "bondenergy", -40, -200 } },
+        { "QUARTIC_BONDS",  { "cb0", -40, -200 } },
+        { "MORSE_BONDS",    { "De", 40, 400 } },
+        { "HUA_BONDS",      { "De", 40, 400 } },
+        { "CUBIC_BONDS",    { "De", 40, 400 } }
+    };
+    for (const auto &fn : functions)
+    {
+        for (const bool fit : { true, false })
+        {
+            ForceField pd;
+            updateBondeds("forcefields/ACS-g1.xml", fn.first, {}, &pd, nullptr, fit);
+            auto &bonds = pd.findForcesConst(InteractionType::BONDS);
+            ASSERT_FALSE(bonds.parametersConst().empty()) << fn.first;
+            for (const auto &b : bonds.parametersConst())
+            {
+                EXPECT_EQ(fit ? fn.second.fitted : fn.second.start, value(b.second, fn.second.name))
+                    << fn.first << " " << b.first.id() << " fit " << fit;
+                if (std::string("MORSE_BONDS") == fn.first)
+                {
+                    // The offset of the Morse potential is not used for the fit
+                    EXPECT_EQ(0, value(b.second, "D0")) << b.first.id();
+                }
             }
         }
     }
