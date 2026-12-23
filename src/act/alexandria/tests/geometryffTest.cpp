@@ -37,10 +37,12 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <iterator>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "act/alexandria/alex_modules.h"
@@ -124,6 +126,8 @@ TEST_F(GeometryFFTest, BondEnergyBounds)
         cmd.addOption("-g", fileManager().getTemporaryFilePath("harmonic.log"));
         cmd.addOption("-De_min", "100");
         cmd.addOption("-De_max", "900");
+        // The starting energy, not one fitted to the energies of the compounds
+        cmd.append("-noDe_fit");
         ASSERT_EQ(0, geometry_ff(cmd.argc(), cmd.argv()));
         ForceField pd;
         readForceField(output, &pd);
@@ -144,6 +148,7 @@ TEST_F(GeometryFFTest, BondEnergyBounds)
         cmd.addOption("-g", fileManager().getTemporaryFilePath("hua.log"));
         // Starts above the default of -De_max
         cmd.addOption("-De", "1300");
+        cmd.append("-noDe_fit");
         ASSERT_EQ(0, geometry_ff(cmd.argc(), cmd.argv()));
         ForceField pd;
         readForceField(output, &pd);
@@ -156,6 +161,80 @@ TEST_F(GeometryFFTest, BondEnergyBounds)
             EXPECT_EQ(40, energy.minimum()) << b.first.id();
             EXPECT_EQ(1300, energy.maximum()) << b.first.id();
             EXPECT_EQ(1300, energy.value()) << b.first.id();
+        }
+    }
+}
+
+// Test: The energies of the bonds are fitted to the energies of the compounds
+// of the training set, unless -noDe_fit is given. The energies in the
+// molprop file are much smaller than atomization energies, so the fitted
+// bonds end at the smallest energy, with a warning, and the log file lists
+// them. Bonds that are in compounds of the test set only keep the starting
+// energy.
+TEST_F(GeometryFFTest, BondEnergyFit)
+{
+    const auto selection = fileManager().getTemporaryFilePath("selection.dat");
+    {
+        std::ofstream sel(selection);
+        sel << "water|Train\n1-butanol|Test\nacetone|Test\n";
+    }
+    struct Run
+    {
+        const char *name;
+        bool        fit;
+        bool        select;
+        double      oh;
+        double      ch;
+    };
+    // The O-H bond is in water and butanol, the C-H bond in butanol and acetone
+    const std::vector<Run> runs = {
+        { "fit",    true,  false,  -40,  -40 },
+        { "nofit",  false, false, -200, -200 },
+        { "select", true,  true,   -40, -200 }
+    };
+    for (const auto &run : runs)
+    {
+        const auto output = fileManager().getTemporaryFilePath(std::string(run.name) + ".xml");
+        const auto log    = fileManager().getTemporaryFilePath(std::string(run.name) + ".log");
+        gmx::test::CommandLine cmd;
+        cmd.append("geometry_ff");
+        cmd.addOption("-mp", fileManager().getInputFilePath("molprop/molprop.xml"));
+        cmd.addOption("-ff", fileManager().getInputFilePath("forcefields/ACS-g1.xml"));
+        cmd.addOption("-o", output);
+        cmd.addOption("-g", log);
+        if (!run.fit)
+        {
+            cmd.append("-noDe_fit");
+        }
+        if (run.select)
+        {
+            cmd.addOption("-sel", selection);
+        }
+        ASSERT_EQ(0, geometry_ff(cmd.argc(), cmd.argv())) << run.name;
+        ForceField pd;
+        readForceField(output, &pd);
+        auto oh = bond(pd, "h_b~o3_b");
+        auto ch = bond(pd, "c3_b~h_b");
+        ASSERT_NE(nullptr, oh) << run.name;
+        ASSERT_NE(nullptr, ch) << run.name;
+        for (const auto &be : { std::make_pair(oh, run.oh), std::make_pair(ch, run.ch) })
+        {
+            auto &energy = be.first->find("bondenergy")->second;
+            EXPECT_EQ(be.second, energy.value()) << run.name;
+            EXPECT_EQ(-1200, energy.minimum()) << run.name;
+            EXPECT_EQ(-40, energy.maximum()) << run.name;
+        }
+        // What the log file tells
+        std::ifstream      in(log);
+        const std::string  text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const bool listed  = text.find("bondenergy-h_b~o3_b 40.0 kJ/mol") != std::string::npos;
+        const bool warning = text.find("may not be atomization energies") != std::string::npos;
+        EXPECT_EQ(run.fit, listed) << run.name;
+        EXPECT_EQ(run.fit, warning) << run.name;
+        if (run.select)
+        {
+            EXPECT_NE(std::string::npos, text.find("of 1 neutral compounds of the training set")) << run.name;
+            EXPECT_NE(std::string::npos, text.find("bondenergy-c3_b~h_b 200.0 kJ/mol from 0 compound(s)")) << run.name;
         }
     }
 }

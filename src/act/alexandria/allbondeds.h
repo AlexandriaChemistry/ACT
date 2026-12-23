@@ -169,6 +169,60 @@ class JsonTree;
      */
     double huaMaximumC(double bMax, double lengthMax);
 
+    /*! \brief The energies of the bonds from a fit to atomization energies
+     */
+    struct BondEnergyFit
+    {
+        //! The energy of each bond type (kJ/mol), the depth of its well
+        std::vector<double> energy;
+        //! The number of compounds that each bond type is in
+        std::vector<int>    compounds;
+        /*! How many combinations of the bond types that are in the compounds
+         * are not determined by them, for instance one for two bond types
+         * that only occur in one compound. Zero if all are determined.
+         */
+        int                 undetermined = 0;
+        //! How many bond types are at the smallest energy allowed
+        int                 atMinimum    = 0;
+        //! How many bond types are at the largest energy allowed
+        int                 atMaximum    = 0;
+        /*! Root mean square over the compounds of the sum of the energies
+         * of their bonds minus their atomization energy (kJ/mol), with the
+         * starting energy for all bonds
+         */
+        double              rmsdStart    = 0;
+        //! The same with the energies of the fit
+        double              rmsdFit      = 0;
+    };
+
+    /*! \brief Fit the energies of bond types to the atomization energies of compounds
+     * The energy of a compound at its minimum is close to minus the sum of
+     * the depths of the wells of its bonds, so these follow from a linear
+     * least squares fit of the atomization energies of the compounds to the
+     * number of bonds of each type in them. What the compounds do not
+     * determine stays as close to the starting energy as it can: a bond
+     * type that is in none of the compounds keeps it, and of two types
+     * that only occur together the sum is fitted with the same change in
+     * both. A bond type of which the energy comes out below the minimum or
+     * above the maximum is set to that bound, and the others are fitted
+     * again.
+     * \param[in] bonds       For each compound the number of bonds of each
+     *                        bond type, by the number of the bond type
+     * \param[in] atomization For each compound the atomization energy
+     *                        (kJ/mol), positive for a bound compound
+     * \param[in] ntypes      The number of bond types
+     * \param[in] start       The energy that the bonds start with (kJ/mol)
+     * \param[in] minimum     The smallest energy of a bond
+     * \param[in] maximum     The largest energy of a bond
+     * \return the energies of the bond types and how well they fit
+     */
+    BondEnergyFit fitBondEnergies(const std::vector<std::map<size_t, int>> &bonds,
+                                  const std::vector<double>                &atomization,
+                                  size_t                                    ntypes,
+                                  double                                    start,
+                                  double                                    minimum,
+                                  double                                    maximum);
+
     /*! Class to analyze structures and derive geometric statistics
      */
     class AllBondeds
@@ -220,6 +274,22 @@ class JsonTree;
         real                                               laspacing_ = 0.000001;
         //! Spacing for dihedrals in degrees
         real                                               dspacing_  = 1;
+        //! Whether to fit the energies of the bonds to atomization energies, see fitBondEnergies
+        gmx_bool                                           DeFit_     = true;
+        //! The bonds and the atomization energy of a compound, for that fit
+        struct CompoundEnergy
+        {
+            //! For each bond type, its place in the list of bonds, the number of bonds
+            std::map<size_t, int> bonds;
+            //! The atomization energy (kJ/mol), positive for a bound compound
+            double                atomization = 0;
+        };
+        //! The compounds that the energies of the bonds are fitted to
+        std::vector<CompoundEnergy>                        compoundEnergies_;
+        //! Compounds of the training set that are left out of that fit for their net charge
+        size_t                                             chargedCompounds_  = 0;
+        //! Compounds of the training set that are left out since they have no atomization energy
+        size_t                                             noEnergyCompounds_ = 0;
         //! Whether to test the distributions of bond lengths and angles for normality
         gmx_bool                                           analyse_   = false;
         //! Significance level of the test for normality
@@ -285,6 +355,15 @@ class JsonTree;
                         const Identifier       &bondId,         
                         const std::vector<int> &atomid);
 
+        /*! \brief Keep the bonds and the atomization energy of a compound
+         * for the fit of the energies of the bonds, after its bonds were
+         * added. Compounds with a net charge are counted but not kept:
+         * their energy relative to neutral atoms holds an ionization
+         * energy or electron affinity that is no energy of a bond.
+         * \param[in] mmi The compound
+         */
+        void addCompoundEnergy(ACTMol *mmi);
+
         /*! \brief Analyse the distribution of the values of one identifier, with -analyse
          * \param[in] iType     InteractionType
          * \param[in] ob        The values
@@ -323,6 +402,13 @@ class JsonTree;
          * \return the histograms, with the key histograms
          */
         JsonTree histogramsToJson(size_t maxSamples) const;
+
+        /*! \brief Whether to take the energies of the bonds from a fit to
+         * the atomization energies of the compounds (-De_fit), before
+         * extractGeometries
+         * \param[in] fit Whether to do so
+         */
+        void setFitBondEnergies(bool fit) { DeFit_ = fit; }
 
         //! \return whether the distributions are analysed (-analyse)
         bool analyse() const { return analyse_; }
@@ -366,7 +452,10 @@ class JsonTree;
             
         /*! \brief Store the bond lengths etc. in the force field
          * With -analyse the distributions of the bond lengths and angles
-         * are analysed as well, see analysisToJson.
+         * are analysed as well, see analysisToJson. With -De_fit the
+         * energies of the bonds are those of a fit to the lowest
+         * atomization energy (DeltaE0) of each neutral compound of the
+         * training set, see fitBondEnergies, if any compound has one.
          * \param[in]  tw  To print information to
          * \param[out] pd  The force field structure to update
          */
@@ -378,7 +467,8 @@ class JsonTree;
          * \param[in]  mp     MolProp array (will be destroyed)
          * \param[out] actmols ACTMol array will be filled here
          * \param[in]  pd     Force field structure
-         * \param[in]  gms    Selection of compounds
+         * \param[in]  gms    Selection of compounds. The energies of the
+         *                    bonds are fitted to those of the training set only.
          */                          
         void extractGeometries(MsgHandler           *msghandler,
                                std::vector<MolProp> *mp,

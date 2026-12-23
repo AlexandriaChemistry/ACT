@@ -180,7 +180,13 @@ int geometry_ff(int argc, char *argv[])
         "side) and the excess kurtosis (positive with outliers, negative with",
         "two peaks). The log file ends with the number of types that are not",
         "normal, and the json file has the result for each type under the key",
-        "analysis."
+        "analysis.[PAR]",
+        "The energies of the bonds cannot be derived from the structures. If",
+        "the molprop file has atomization energies (DeltaE0) the bonds start",
+        "with the energies of a least squares fit to those, see",
+        "[TT]-De_fit[tt], otherwise all bonds start with the same energy",
+        "([TT]-De[tt]). The fit uses the neutral compounds of the training",
+        "set, and the log file lists the energy of each bond type."
     };
 
     std::vector<t_filenm> fnm = {
