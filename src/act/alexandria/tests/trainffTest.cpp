@@ -62,6 +62,8 @@
 #include "act/forcefield/generate_dependent.h"
 #include "act/forcefield/particletype.h"
 #include "act/gpu/gpu.h"
+#include "act/molprop/molprop.h"
+#include "act/molprop/molprop_xml.h"
 #include "act/qgen/qgen_acm.h"
 #include "gromacs/math/units.h"
 #include "gromacs/utility/exceptions.h"
@@ -397,6 +399,125 @@ static double componentChi2(const TrainOutput &output, const std::string &compon
     return -1;
 }
 
+/*! \brief A chi squared component of the best parameters for the training set
+ * \param[in] output    The output of train_ff
+ * \param[in] component The name of the component, as in the log
+ * \return the chi squared and its total weight, which is the number of
+ * data points without Boltzmann weighting, -1 for both if not in the log
+ */
+static std::pair<double, double> bestComponent(const TrainOutput &output, const std::string &component)
+{
+    bool found = false;
+    for (const auto &line : output.log)
+    {
+        if (line.find("Chi2 components of the best parameter vector found (for Train)") != std::string::npos)
+        {
+            found = true;
+        }
+        else if (found && line.rfind(component + " ", 0) == 0)
+        {
+            std::istringstream iss(line);
+            std::string        name, tw;
+            double             chi2, weight;
+            if (iss >> name >> chi2 >> tw >> weight)
+            {
+                return { chi2, weight };
+            }
+            break;
+        }
+        else if (found && line.rfind("TOT", 0) == 0)
+        {
+            break;
+        }
+    }
+    return { -1, -1 };
+}
+
+/*! \brief The statistics that train_ff prints for an energy term of the training set
+ * \param[in] output The output of train_ff
+ * \param[in] term   The name of the term, as in the log
+ * \return the number of data points and the RMSD, -1 for both if not in the log
+ */
+static std::pair<int, double> trainStatistics(const TrainOutput &output, const std::string &term)
+{
+    bool found = false;
+    for (const auto &line : output.log)
+    {
+        if (line.find("*** Results for Train data set ***") != std::string::npos)
+        {
+            found = true;
+        }
+        else if (found && line.rfind(term + " (kJ/mol)", 0) == 0)
+        {
+            std::istringstream iss(line);
+            std::string        name, unit, slope;
+            int                npoints;
+            double             r, rmsd;
+            if (iss >> name >> unit >> npoints >> slope >> r >> rmsd)
+            {
+                return { npoints, rmsd };
+            }
+            break;
+        }
+        else if (found && line.find("*** Results for") != std::string::npos)
+        {
+            break;
+        }
+    }
+    return { -1, -1 };
+}
+
+/*! \brief Check that the printed statistics are those of the trained energies
+ * For each target the statistics of the training set should have as many
+ * data points as the chi squared, and the same sum of squared deviations.
+ * \param[in] output  The output of train_ff, without Boltzmann weighting
+ * \param[in] targets The names of the chi squared components and of their
+ *                    energy terms in the statistics
+ */
+static void expectStatisticsAsTrained(const TrainOutput                        &output,
+                                      const std::map<std::string, std::string> &targets)
+{
+    for (const auto &t : targets)
+    {
+        const auto trained = bestComponent(output, t.first);
+        const auto printed = trainStatistics(output, t.second);
+        ASSERT_GT(trained.second, 0) << "No data points for " << t.first;
+        EXPECT_EQ(trained.second, printed.first) << t.first;
+        if (printed.first > 0)
+        {
+            // The log has four decimals of the RMSD and three of the chi squared
+            const double toler = 2*printed.first*printed.second*1e-4 + 2e-3;
+            EXPECT_NEAR(trained.first, printed.first*printed.second*printed.second, toler) << t.first;
+        }
+    }
+}
+
+/*! \brief A molprop file with compounds with and without data for the induction correction
+ * \param[in] fileManager To find and make files
+ * \param[in] label       Unique label for the file
+ * \return the file, with the dimers of methanol-ethane-deltaHF.xml, which
+ * have the data, and those of mpdimer.xml, which do not
+ */
+static std::string mixedInductionCorrectionFile(gmx::test::TestFileManager *fileManager,
+                                                const std::string          &label)
+{
+    MsgHandler           msghandler;
+    std::vector<MolProp> all;
+    for (const char *fn : { "molprop/methanol-ethane-deltaHF.xml", "molprop/mpdimer.xml" })
+    {
+        std::vector<MolProp> mps;
+        MolPropRead(&msghandler, fileManager->getInputFilePath(fn).c_str(), &mps);
+        EXPECT_FALSE(mps.empty()) << fn;
+        for (auto &mp : mps)
+        {
+            all.push_back(std::move(mp));
+        }
+    }
+    const auto mpFile = fileManager->getTemporaryFilePath(label + "-molprop.xml");
+    MolPropWrite(mpFile.c_str(), all, false);
+    return mpFile;
+}
+
 //! \return whether a chi squared component is in the log of the initial parameters
 static bool hasInitialComponent(const TrainOutput &output, const std::string &component)
 {
@@ -538,6 +659,57 @@ TEST_F(TrainFFTest, InteractionComponents)
     EXPECT_LT(0u, trainedParameters(output).size());
     ASSERT_GT(output.initialChi2, 0);
     EXPECT_LT(output.finalChi2, output.initialChi2);
+}
+
+// Test: The statistics that train_ff prints for the energy terms are those
+// of the energies it trained on, in a data set where only some compounds
+// have data for the induction correction. Without a weight for the
+// induction correction it is part of the induction, also for the
+// compounds that have data for it.
+TEST_F(TrainFFTest, StatisticsAsTrainedInductionCorrectionNotSeparate)
+{
+    const auto ffFile  = fileManager().getInputFilePath("forcefields/ACS-pol.xml");
+    auto       options = combine(mcmcOptions(2),
+                                 { { "-fit", "alpha" }, { "-fc_induc", "1" },
+                                   { "-fc_elec", "1" }, { "-fc_allelec", "1" } });
+    // No Boltzmann weighting, such that the total weights are numbers of structures
+    options = setOption(options, "-ener_boltz_temp", "0");
+    const auto output = trainfftest::runTrainFF(&fileManager(), "statnosep", "", "", options,
+                                                mixedInductionCorrectionFile(&fileManager(), "statnosep"),
+                                                trainSelection(&fileManager(), "statnosep",
+                                                               { "methanol#ethane", "1-propanol#ethane" }),
+                                                ffFile);
+    ASSERT_EQ(0, output.status);
+    expectStatisticsAsTrained(output, { { "Induction", "INDUCTION" },
+                                        { "Electrostatics", "COULOMB" },
+                                        { "AllElec", "ALLELEC" } });
+    // No statistics for the induction correction on its own
+    EXPECT_EQ(-1, trainStatistics(output, "INDUCTIONCORRECTION").first);
+}
+
+// Test: The same with a weight for the induction correction, which then is
+// a term of its own, also for the compounds that have no data for it. Those
+// have no reference for the sums that include the induction correction.
+TEST_F(TrainFFTest, StatisticsAsTrainedInductionCorrectionSeparate)
+{
+    const auto ffFile  = fileManager().getInputFilePath("forcefields/ACS-pol.xml");
+    auto       options = combine(mcmcOptions(2),
+                                 { { "-fit", "alpha a1dexp a2dexp bdexp" }, { "-fc_induc", "1" },
+                                   { "-fc_deltahf", "1" }, { "-fc_elec", "1" }, { "-fc_allelec", "1" } });
+    options = setOption(options, "-ener_boltz_temp", "0");
+    const auto output = trainfftest::runTrainFF(&fileManager(), "statsep", "", "", options,
+                                                mixedInductionCorrectionFile(&fileManager(), "statsep"),
+                                                trainSelection(&fileManager(), "statsep",
+                                                               { "methanol#ethane", "1-propanol#ethane" }),
+                                                ffFile);
+    ASSERT_EQ(0, output.status);
+    expectStatisticsAsTrained(output, { { "Induction", "INDUCTION" },
+                                        { "DeltaHF", "INDUCTIONCORRECTION" },
+                                        { "Electrostatics", "COULOMB" },
+                                        { "AllElec", "ALLELEC" } });
+    // Fewer structures have data for the induction correction than for the induction
+    EXPECT_LT(bestComponent(output, "DeltaHF").second, bestComponent(output, "Induction").second);
+    EXPECT_EQ(bestComponent(output, "DeltaHF").second, bestComponent(output, "AllElec").second);
 }
 
 // Test: The van der Waals energy, exchange plus dispersion, is a training

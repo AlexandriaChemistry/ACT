@@ -167,6 +167,15 @@ private:
      * \param[in] jtree      JSon structure
      * \param[in]    pd         A force field
      * \param[in]    forceComp  The force computer
+     * \param[in]    targets    The fitting targets of the data set
+     * \param[in]    atomenergy The atomization energies
+     * \param[in]    mol        The compound
+     * \param[in]    ims        The data set of the compound
+     * \param[in]    oenv       For the plots
+     * \param[in]    printAll   Whether to include terms without a weight
+     * \param[in]    separateInductionCorrection Whether the induction correction
+     *                          is a term of its own, as in training, see
+     *                          StaticIndividualInfo::separateInductionCorrection
      */
     void printEnergyForces(MsgHandler                          *msghandler,
                            JsonTree                            *jtree,
@@ -177,7 +186,8 @@ private:
                            alexandria::ACTMol                  *mol,
                            iMolSelect                          ims,
                            const gmx_output_env_t              *oenv,
-                           bool                                 printAll);
+                           bool                                 printAll,
+                           bool                                 separateInductionCorrection);
     /*! \brief Print data on outliers.
      */
     void printOutliers(gmx::TextWriter                       *tw,

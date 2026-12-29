@@ -2791,7 +2791,7 @@ void ACMFitnessComputer::fillDevComputers(MsgHandler *msghandler,
                                                     rmsName(b.first), b.second));
             }
         }
-        devcomp->setSeparateInductionCorrection(dhfWeight >  0 && haveInductionCorrectionData);
+        devcomp->setSeparateInductionCorrection(sii_->separateInductionCorrection(haveInductionCorrectionData));
         devComputers_.push_back(std::move(devcomp));
     }
     if (sii_->target(iMolSelect::Train, eRMS::FREQUENCY)->weight() > 0)
