@@ -709,6 +709,30 @@ class MoleculeTest(unittest.TestCase):
         for first, second in zip(modes.frequencies, again.frequencies):
             self.assertAlmostEqual(first, second, delta=0.5)
 
+    def test_conformational_entropy(self):
+        """!
+        @brief The standard entropy of a flexible molecule has the gas
+        constant for each rotatable bond, unless that is turned off.
+        """
+        gas_constant = 8.314462618
+        # 1-butanol: the bonds to the methyl and the hydroxyl group do not count
+        mol = act.Molecule.from_smiles("CCCCO", self.ff)
+        entropy = {}
+        for add in (True, False):
+            modes = mol.normal_modes(conformational_entropy=add)
+            thermo = modes.thermochemistry
+            self.assertEqual(2, thermo["Rotatable bonds"])
+            entropy[add] = thermo["T=298.15"]["Standard entropy"]
+            self.assertAlmostEqual(2*gas_constant if add else 0.0,
+                                   entropy[add]["Conformation"]["value"], delta=1e-3)
+            self.assertEqual(0, thermo["T=0"]["Standard entropy"]["Conformation"]["value"])
+        self.assertAlmostEqual(2*gas_constant, entropy[True]["Total"]["value"] -
+                               entropy[False]["Total"]["value"], delta=0.05)
+        # Water has no such bond
+        thermo = act.Molecule.from_smiles("O", self.ff).normal_modes().thermochemistry
+        self.assertEqual(0, thermo["Rotatable bonds"])
+        self.assertEqual(0, thermo["T=298.15"]["Standard entropy"]["Conformation"]["value"])
+
     def test_spectrum(self):
         """!
         @brief The infrared spectrum: a line of a given width at each frequency.

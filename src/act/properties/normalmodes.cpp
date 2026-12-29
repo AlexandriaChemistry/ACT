@@ -194,7 +194,8 @@ int runNma(MsgHandler *msghandler, const NmaOptions &options, gmx_output_env_t *
         doFrequencyAnalysis(msghandler, &pd, &actmol, molhandler, &forceComp, &xmin,
                             atomenergy, nullptr, &jtree,
                             options.spectrumFile.empty() ? nullptr : options.spectrumFile.c_str(),
-                            options.lineWidth, output.get(), msghandler->verbose(), json);
+                            options.lineWidth, output.get(), msghandler->verbose(), json,
+                            sch.conformationalEntropy());
         if (json)
         {
             // The molecule and the structure the normal modes belong to
@@ -231,7 +232,11 @@ int nma(int argc, char *argv[])
         "alexandria nma performs a normal mode analysis, typically using",
         "a force field derived by the Alexandria Chemistry Toolkit.", 
         "The program will perform an energy minimization and a normal mode",
-        "analysis including thermochemistry calculations.[PAR]",
+        "analysis including thermochemistry calculations.",
+        "The standard entropy has, next to translation, rotation and",
+        "vibration, an empirical term for the conformations of a flexible",
+        "compound that the normal modes of one minimum do not know: the gas",
+        "constant for each rotatable bond (see [TT]-sconf[tt]).[PAR]",
         "The input is given by a coordinate file, a force field file,",
         "a molprop file containing charge information and",
         "command line options.[PAR]",
@@ -261,6 +266,7 @@ int nma(int argc, char *argv[])
           "Tolerance for shell force optimization (mean square force)" }
     };
     options.simulation.add_options(&pa, &fnm);
+    options.simulation.add_thermo_options(&pa);
     MsgHandler msghandler;
     options.compounds.addOptions(&pa, &fnm, &desc);
     msghandler.addOptions(&pa, &fnm, "nma");

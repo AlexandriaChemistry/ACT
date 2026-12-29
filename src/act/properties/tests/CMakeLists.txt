@@ -47,6 +47,7 @@ gmx_add_unit_test(
     pathintegralmdTest.cpp
     princTest.cpp
     ringpolymerTest.cpp
+    rotatablebondsTest.cpp
     simulateTest.cpp
     nmaTest.cpp
     symmetrynumberTest.cpp

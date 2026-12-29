@@ -139,13 +139,16 @@
   <Real Name="Standard entropy - Translation  (J/mol K)">167.7126679777777</Real>
   <Real Name="Standard entropy -    Rotation  (J/mol K)">116.38757539153914</Real>
   <Real Name="Standard entropy -   Vibration  (J/mol K)">54.489315867963278</Real>
+  <Real Name="Standard entropy - Conformation  (J/mol K)">0</Real>
   <Real Name="Standard entropy -       Total  (J/mol K)">338.58955923728013</Real>
   <Real Name="Heat capacity cV - Translation (J/mol K)">12.471693927229859</Real>
   <Real Name="Heat capacity cV -    Rotation (J/mol K)">12.471693927229859</Real>
   <Real Name="Heat capacity cV -   Vibration (J/mol K)">84.627047865456348</Real>
+  <Real Name="Heat capacity cV - Conformation (J/mol K)">0</Real>
   <Real Name="Heat capacity cV -       Total (J/mol K)">109.57043571991606</Real>
   <Real Name="Internal energy  - Translation (kJ/mol)">3.7184355444035821</Real>
   <Real Name="Internal energy  -    Rotation (kJ/mol)">3.7184355444035821</Real>
   <Real Name="Internal energy  -   Vibration (kJ/mol)">214.54023754986889</Real>
+  <Real Name="Internal energy  - Conformation (kJ/mol)">0</Real>
   <Real Name="Internal energy  -       Total (kJ/mol)">221.97710863867604</Real>
 </ReferenceData>

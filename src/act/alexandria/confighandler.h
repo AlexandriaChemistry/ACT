@@ -593,6 +593,8 @@ private:
     int                nquad_                = 4;
     //! Largest number of times that the thermochemistry starts again from a lower minimum
     int                nlower_               = 8;
+    //! Whether to add the entropy of the conformations to the standard entropy
+    bool               sconf_                = true;
     //! The times (ps) of the points of the annealing, as on the command line
     const char        *annealTime_           = "";
     //! The temperatures (K) of the points of the annealing, as on the command line
@@ -625,6 +627,12 @@ public:
      * \param[inout] pargs Pointer to arguments vector
      */
     void add_bead_options(std::vector<t_pargs> *pargs);
+
+    /*! \brief Add the command-line arguments for the thermochemistry
+     * of the normal mode analysis, which simulations with beads start from
+     * \param[inout] pargs Pointer to arguments vector
+     */
+    void add_thermo_options(std::vector<t_pargs> *pargs);
 
     /*! \brief Add the command-line arguments for energy minimization
      * \param[inout] pargs       Pointer to arguments vector
@@ -773,6 +781,15 @@ public:
      * \param[in] nlower The largest number of times, zero for no search
      */
     void setNlower(int nlower) { nlower_ = nlower; }
+
+    //! \return whether the empirical entropy of the conformations of a flexible
+    //! compound, see conformationalEntropy(), is added to the standard entropy
+    bool conformationalEntropy() const { return sconf_; }
+
+    /*! \brief Set whether to add the entropy of the conformations
+     * \param[in] sconf Whether to add it
+     */
+    void setConformationalEntropy(bool sconf) { sconf_ = sconf; }
     
     //! \return number of steps between coordinate output
     int nstxout() const { return nstxout_; }

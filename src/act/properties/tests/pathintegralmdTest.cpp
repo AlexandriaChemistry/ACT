@@ -563,6 +563,37 @@ TEST(ComputeThermochemistryTest, HarmonicCompound)
     }
 }
 
+TEST(ComputeThermochemistryTest, ConformationalEntropy)
+{
+    // The entropy of the conformations of a flexible compound is in the
+    // entropy of the reference, and the simulations get it as well: it is
+    // for what none of them sample.
+    const double      T     = 298.15;
+    const auto        rigid = harmonicCompound(T);
+    ThermoIntegration ti;
+    const auto        main  = harmonicSimulations(rigid, T, 16, 4, &ti);
+    const auto        plain = computeThermochemistry(rigid, main, &ti);
+    auto              flexible = rigid;
+    flexible.rotatableBonds      = 3;
+    flexible.entropyConformation = 3*RGAS;
+    flexible.entropy            += flexible.entropyConformation;
+    const auto        thermo = computeThermochemistry(flexible, main, &ti);
+    ASSERT_TRUE(plain.haveEntropy);
+    ASSERT_TRUE(thermo.haveEntropy);
+    EXPECT_NEAR(plain.entropy.average + 3*RGAS, thermo.entropy.average, 1e-9);
+    EXPECT_NEAR(flexible.entropy, thermo.entropy.average, 1e-7);
+    EXPECT_NEAR(plain.gibbsEnergy.average - T*3*RGAS/KILO, thermo.gibbsEnergy.average, 1e-9);
+    // It has no statistical error and nothing else changes
+    EXPECT_EQ(plain.entropy.error, thermo.entropy.error);
+    EXPECT_EQ(plain.gibbsEnergy.error, thermo.gibbsEnergy.error);
+    EXPECT_EQ(plain.internalEnergy.average, thermo.internalEnergy.average);
+    EXPECT_EQ(plain.heatCapacity.average, thermo.heatCapacity.average);
+    EXPECT_EQ(plain.anharmonic.average, thermo.anharmonic.average);
+    // The classical rigid rotor and harmonic oscillators, where the
+    // integral for the entropy starts, are those of one conformation
+    EXPECT_EQ(rigid.classicalEntropy(T), flexible.classicalEntropy(T));
+}
+
 TEST(ComputeThermochemistryTest, AnharmonicityAndErrors)
 {
     const double      T   = 298.15;

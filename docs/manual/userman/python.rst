@@ -223,6 +223,8 @@ The energy is minimized and the vibrations are computed as *alexandria minimize*
    print(modes.intensities, modes.intensity_unit)
    print(modes.modes[0]["reduced_mass"], modes.modes[0]["displacements"][0])
    print(modes.thermochemistry["T=298.15"]["Standard entropy"]["Total"])
+   print(modes.thermochemistry["Rotatable bonds"])   # R for each is in the entropy,
+                                                     # unless conformational_entropy=False
    x, y = modes.spectrum(linewidth=24)
 
 A molecular dynamics simulation, as *alexandria simulate* does it, starts from the structure of the molecule and leaves it as it is:

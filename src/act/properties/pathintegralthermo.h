@@ -124,8 +124,15 @@ struct HarmonicReference
     double              internalEnergy     = 0;
     //! The heat capacity at constant volume in J/mol K
     double              heatCapacity       = 0;
-    //! The standard entropy in J/mol K
+    //! The standard entropy in J/mol K, with the entropy of the conformations
     double              entropy            = 0;
+    //! The number of rotatable bonds, see numberOfRotatableBonds()
+    int                 rotatableBonds     = 0;
+    //! Whether the entropy of the conformations is added to the standard entropy
+    bool                conformations      = true;
+    //! The empirical entropy of the conformations of a flexible compound in
+    //! J/mol K, see conformationalEntropy(), zero if it is not added
+    double              entropyConformation = 0;
     //! Whether there are atomic data for the enthalpy of formation
     bool                haveEnthalpyOfFormation = false;
     //! The enthalpy of formation in kJ/mol, from the energy of the
@@ -172,6 +179,9 @@ bool haveAtomicData(const AtomizationEnergy        &atomenergy,
  * \param[in] forceComp   The force computer
  * \param[in] xmin        The minimized coordinates
  * \param[in] temperature The temperature in K
+ * \param[in] conformations Whether to add the empirical entropy of the
+ *                        conformations of a flexible compound, the gas
+ *                        constant for each rotatable bond, to the entropy
  * \return the reference
  * \throws gmx::InvalidInputError if the structure is not a minimum, that
  * is if a vibration has no frequency
@@ -181,7 +191,8 @@ HarmonicReference harmonicReference(MsgHandler                   *msghandler,
                                     const ACTMol                 *actmol,
                                     const ForceComputer          *forceComp,
                                     const std::vector<gmx::RVec> &xmin,
-                                    double                        temperature);
+                                    double                        temperature,
+                                    bool                          conformations = true);
 
 //! A minimum of the energy below the one that the thermochemistry started from, see lowerMinimum
 struct LowerMinimum
