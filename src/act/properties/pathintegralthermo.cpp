@@ -66,6 +66,9 @@ namespace
 //! The longest that a classical simulation at a lower temperature is, in units of the given length
 const double maxLonger = 16;
 
+//! What is said of a structure with a vibration that has no frequency
+const char *notMinimumMessage = "The minimized structure is not a minimum of the energy: a vibration has no frequency. The thermochemistry cannot be computed.";
+
 //! The largest number of steps of a simulation
 const double maxSteps  = 2e9;
 
@@ -266,7 +269,7 @@ HarmonicReference harmonicReference(MsgHandler                   *msghandler,
         {
             if (!(nu > 0))
             {
-                GMX_THROW(gmx::InvalidInputError("The minimized structure is not a minimum of the energy: a vibration has no frequency. The thermochemistry cannot be computed."));
+                GMX_THROW(gmx::InvalidInputError(notMinimumMessage));
             }
         }
     }
@@ -369,6 +372,23 @@ PathIntegralThermo computeThermochemistry(const HarmonicReference   &harmonic,
         const auto  &epot = integration->classicalEpot[i];
         anharmonic       -= w*(epot.average - harmonic.epot - 0.5*harmonic.nvibration()*kT*u);
         anharmonicVar    += w*w*epot.error*epot.error;
+        // For the report
+        auto relative     = epot;
+        relative.average -= harmonic.epot;
+        thermo.classicalTemperature.push_back(u*T);
+        thermo.classicalEpot.push_back(relative);
+        thermo.classicalHarmonic.push_back(0.5*harmonic.nvibration()*kT*u);
+        // A classical compound cannot be below its lowest minimum
+        if (relative.average + 3*relative.error < -lowerMinimumTolerance())
+        {
+            thermo.belowMinimum = true;
+        }
+    }
+    if (thermo.belowMinimum)
+    {
+        // The integral has no meaning, the energy that is too low is
+        // divided by the temperature squared
+        return thermo;
     }
     thermo.anharmonic.average = anharmonic;
     thermo.anharmonic.error   = std::sqrt(anharmonicVar);
@@ -411,6 +431,196 @@ PathIntegralThermo computeThermochemistry(const HarmonicReference   &harmonic,
     return thermo;
 }
 
+double lowerMinimumTolerance()
+{
+    // Minimizations of configurations of one minimum agree within 0.001 kJ/mol
+    return 0.01;
+}
+
+int lowerMinimumSnapshots()
+{
+    return 10;
+}
+
+namespace
+{
+
+/*! \brief Minimize configurations
+ * \param[in] msghandler For output and warnings
+ * \param[in] pd         The force field
+ * \param[in] actmol     The compound
+ * \param[in] forceComp  The force computer
+ * \param[in] simConfig  The settings of the minimizer
+ * \param[in] snapshots  The configurations of all particles in nm
+ * \param[in] below      Only minima with an energy below this in kJ/mol
+ * \return the minima, the lowest first
+ */
+std::vector<LowerMinimum> minimaOfSnapshots(MsgHandler                                *msghandler,
+                                            const ForceField                          *pd,
+                                            const ACTMol                              *actmol,
+                                            const ForceComputer                       *forceComp,
+                                            const SimulationConfigHandler             &simConfig,
+                                            const std::vector<std::vector<gmx::RVec>> &snapshots,
+                                            double                                     below)
+{
+    std::vector<LowerMinimum> minima;
+    const MolHandler          molhandler;
+    for(const auto &snapshot : snapshots)
+    {
+        auto                              coords = snapshot;
+        std::map<InteractionType, double> energies;
+        const auto status = molhandler.minimizeCoordinates(msghandler, pd, actmol->topology(), forceComp,
+                                                           simConfig, &coords, &energies, {});
+        if (!minimumUsable(status))
+        {
+            msghandler->msg(ACTStatus::Verbose,
+                            gmx::formatString("Minimization of a configuration: %s", eMinimizeStatusToString(status).c_str()));
+            continue;
+        }
+        // The energy as the normal mode analysis will compute it
+        std::vector<gmx::RVec> forces(coords.size());
+        energies.clear();
+        forceComp->compute(nullptr, pd, actmol->topology(), &coords, &forces, &energies);
+        const auto found = energies.find(InteractionType::EPOT);
+        if (energies.end() == found)
+        {
+            continue;
+        }
+        msghandler->msg(ACTStatus::Verbose,
+                        gmx::formatString("Minimum of a configuration: %.4f kJ/mol", found->second));
+        if (found->second < below)
+        {
+            LowerMinimum minimum;
+            minimum.found = true;
+            minimum.epot  = found->second;
+            minimum.x     = coords;
+            minima.push_back(std::move(minimum));
+        }
+    }
+    std::sort(minima.begin(), minima.end(),
+              [](const LowerMinimum &a, const LowerMinimum &b) { return a.epot < b.epot; });
+    return minima;
+}
+
+} // namespace
+
+LowerMinimum lowerMinimum(MsgHandler                                *msghandler,
+                          const ForceField                          *pd,
+                          const ACTMol                              *actmol,
+                          const ForceComputer                       *forceComp,
+                          const SimulationConfigHandler             &simConfig,
+                          const std::vector<std::vector<gmx::RVec>> &snapshots,
+                          double                                     epot,
+                          double                                     toler)
+{
+    if (toler < 0)
+    {
+        toler = lowerMinimumTolerance();
+    }
+    const auto minima = minimaOfSnapshots(msghandler, pd, actmol, forceComp, simConfig, snapshots, epot - toler);
+    return minima.empty() ? LowerMinimum() : minima.front();
+}
+
+bool takeLowerMinimum(MsgHandler             *msghandler,
+                      const ForceField       *pd,
+                      const ACTMol           *actmol,
+                      const ForceComputer    *forceComp,
+                      double                  temperature,
+                      const LowerMinimum     &lower,
+                      std::vector<gmx::RVec> *xmin,
+                      HarmonicReference      *harmonic)
+{
+    if (!lower.found)
+    {
+        return false;
+    }
+    try
+    {
+        const auto reference = harmonicReference(msghandler, pd, actmol, forceComp, lower.x, temperature);
+        msghandler->write(gmx::formatString("A lower minimum of the energy: %.4f kJ/mol, was %.4f kJ/mol. The thermochemistry starts from there.",
+                                            reference.epot, harmonic->epot));
+        *harmonic = reference;
+        *xmin     = lower.x;
+    }
+    catch (const gmx::InvalidInputError &)
+    {
+        msghandler->msg(ACTStatus::Warning,
+                        gmx::formatString("A structure with a lower energy, %.4f kJ/mol where the start has %.4f kJ/mol, has a vibration without frequency and cannot be used for the thermochemistry.",
+                                          lower.epot, harmonic->epot));
+        return false;
+    }
+    return true;
+}
+
+int searchLowestMinimum(MsgHandler                    *msghandler,
+                        const ForceField              *pd,
+                        const ACTMol                  *actmol,
+                        const ForceComputer           *forceComp,
+                        const SimulationConfigHandler &simConfig,
+                        int                            maxLower,
+                        bool                           haveReference,
+                        std::vector<gmx::RVec>        *xmin,
+                        HarmonicReference             *harmonic)
+{
+    int nlower = 0;
+    if (maxLower <= 0 || actmol->NAtom() < 3 || simConfig.nsteps() <= 0)
+    {
+        // An atom or a compound of two atoms has one minimum
+        if (!haveReference)
+        {
+            GMX_THROW(gmx::InvalidInputError(notMinimumMessage));
+        }
+        return nlower;
+    }
+    if (!haveReference)
+    {
+        // The energy of the start, any minimum below it will do
+        auto                              coords = *xmin;
+        std::map<InteractionType, double> energies;
+        std::vector<gmx::RVec>            forces(coords.size());
+        forceComp->compute(nullptr, pd, actmol->topology(), &coords, &forces, &energies);
+        harmonic->epot = energies[InteractionType::EPOT];
+    }
+    const std::vector<size_t> atomStart = { 0, xmin->size() };
+    msghandler->write(gmx::formatString("\nSearch for the lowest minimum of the energy: %d configurations of a classical simulation are minimized.",
+                                        lowerMinimumSnapshots()));
+    while (nlower < maxLower)
+    {
+        auto sch = simConfig;
+        // Other random numbers than the simulations that follow, unless they are random anyway
+        const int seed = simConfig.seed() == 0 ? 0 : simConfig.seed() + 1000 + nlower;
+        sch.setSimulation(simConfig.nsteps(), simConfig.deltat(), simConfig.temperature(), seed, 0, 0);
+        sch.setBeads(1, simConfig.tau(), simConfig.nequil());
+        const auto res    = pathIntegralMD(msghandler, pd, actmol->topology(), atomStart, *xmin,
+                                           forceComp, sch, sch.seed(), PathIntegralFiles(), nullptr, 1.0,
+                                           lowerMinimumSnapshots());
+        // Without a minimum to start from each minimum is tried, the lowest first
+        const auto minima = minimaOfSnapshots(msghandler, pd, actmol, forceComp, simConfig, res.snapshots,
+                                              harmonic->epot - (haveReference ? lowerMinimumTolerance() : 0.0));
+        bool       taken  = false;
+        for(size_t i = 0; !taken && i < minima.size() && (0 == i || !haveReference); i++)
+        {
+            taken = takeLowerMinimum(msghandler, pd, actmol, forceComp, simConfig.temperature(), minima[i],
+                                     xmin, harmonic);
+        }
+        if (!taken)
+        {
+            break;
+        }
+        haveReference = true;
+        nlower++;
+    }
+    if (!haveReference)
+    {
+        GMX_THROW(gmx::InvalidInputError(notMinimumMessage));
+    }
+    if (0 == nlower)
+    {
+        msghandler->write("No lower minimum was found.");
+    }
+    return nlower;
+}
+
 PathIntegralThermo pathIntegralThermochemistry(MsgHandler                         *msghandler,
                                                const ForceField                   *pd,
                                                const ACTMol                       *actmol,
@@ -419,7 +629,8 @@ PathIntegralThermo pathIntegralThermochemistry(MsgHandler                       
                                                const SimulationConfigHandler      &simConfig,
                                                const HarmonicReference            &harmonic,
                                                const PathIntegralResults          &main,
-                                               const std::function<void(int, int)> &progress)
+                                               const std::function<void(int, int)> &progress,
+                                               LowerMinimum                       *lower)
 {
     const int nquad = simConfig.nquad();
     if (nquad <= 0 || !main.finished || 0 == main.etot.n)
@@ -442,18 +653,31 @@ PathIntegralThermo pathIntegralThermochemistry(MsgHandler                       
                                         nquad, nquad == 1 ? "" : "s",
                                         quantum ? gmx::formatString(", and %d with %d beads and a smaller constant of Planck for the quantum effects",
                                                                     nquad, simConfig.nbeads()).c_str() : ""));
-    for(int i = 0; i < nquad; i++)
+    // From the highest temperature down: there a lower minimum is found
+    // soonest, and the simulations at the lowest temperatures are the longest
+    integration.classicalEpot.resize(nquad);
+    for(int i = nquad - 1; i >= 0; i--)
     {
         const double u      = integration.nodes[i];
         const double longer = std::min(maxLonger, 1/u);
         auto         sch    = simConfig;
         sch.setSimulation(static_cast<int>(std::min(maxSteps, longer*simConfig.nsteps())),
-                          simConfig.deltat(), u*T, seed(ndone), 0, 0);
+                          simConfig.deltat(), u*T, seed(i), 0, 0);
         sch.setBeads(1, simConfig.tau(),
                      static_cast<int>(std::min(maxSteps, longer*simConfig.nequil())));
         const auto res = pathIntegralMD(msghandler, pd, actmol->topology(), atomStart, xmin,
-                                        forceComp, sch, sch.seed(), PathIntegralFiles());
-        integration.classicalEpot.push_back(res.epot);
+                                        forceComp, sch, sch.seed(), PathIntegralFiles(), nullptr, 1.0,
+                                        lower ? lowerMinimumSnapshots() : 0);
+        integration.classicalEpot[i] = res.epot;
+        if (lower)
+        {
+            *lower = lowerMinimum(msghandler, pd, actmol, forceComp, simConfig, res.snapshots, harmonic.epot);
+            if (lower->found)
+            {
+                // The integral needs the lowest minimum, the caller starts again
+                return computeThermochemistry(harmonic, main, nullptr);
+            }
+        }
         ndone++;
         if (progress)
         {
@@ -476,7 +700,7 @@ PathIntegralThermo pathIntegralThermochemistry(MsgHandler                       
         else
         {
             auto sch = simConfig;
-            sch.setSimulation(simConfig.nsteps(), simConfig.deltat(), T, seed(ndone), 0, 0);
+            sch.setSimulation(simConfig.nsteps(), simConfig.deltat(), T, seed(nquad + i), 0, 0);
             sch.setBeads(nbeads, simConfig.tau(), simConfig.nequil());
             msghandler->write(gmx::formatString("\nThe constant of Planck is %.4f times its value.", g));
             const auto res = pathIntegralMD(msghandler, pd, actmol->topology(), atomStart, xmin,
@@ -513,6 +737,13 @@ void reportThermochemistry(MsgHandler               *msghandler,
     tree.addObject("Beads", thermo.nbeads);
     tree.addObject("Symmetry number", h.symmetryNumber);
     tree.addValueUnit("Minimum energy", h.epot, "kJ/mol");
+    if (thermo.nlower > 0)
+    {
+        msghandler->write(gmx::formatString("The simulations found a lower minimum %d time%s, the first minimum had %.4f kJ/mol.",
+                                            thermo.nlower, thermo.nlower == 1 ? "" : "s", thermo.epotFirst));
+        tree.addValueUnit("First minimum energy", thermo.epotFirst, "kJ/mol");
+    }
+    tree.addObject("Lower minima", thermo.nlower);
     if (thermo.nbeads > 1)
     {
         msghandler->write(gmx::formatString("The values of the simulation include what harmonic oscillators lack with %d beads: %.3f kJ/mol in the energy and %.3f J/mol K in the heat capacity.",
@@ -586,6 +817,41 @@ void reportThermochemistry(MsgHandler               *msghandler,
         add("Standard entropy", "J/mol K", h.entropy, nullptr);
         add("Gibbs energy", "kJ/mol", gharmonic, nullptr);
     }
+    if (!thermo.classicalEpot.empty())
+    {
+        msghandler->write("Potential energy of the classical simulations for the anharmonicity, relative to the minimum (kJ/mol):");
+        msghandler->write(gmx::formatString("  %-28s %12s %12s", "Temperature (K)", "Harmonic", "Simulation"));
+        std::vector<double> temperatures, averages, errors;
+        for(size_t i = 0; i < thermo.classicalEpot.size(); i++)
+        {
+            msghandler->write(gmx::formatString("  %-28.3f %12.4f %12.4f +/- %.4f", thermo.classicalTemperature[i],
+                                                thermo.classicalHarmonic[i], thermo.classicalEpot[i].average,
+                                                thermo.classicalEpot[i].error));
+            temperatures.push_back(thermo.classicalTemperature[i]);
+            averages.push_back(thermo.classicalEpot[i].average);
+            errors.push_back(thermo.classicalEpot[i].error);
+        }
+        JsonTree ctree("Classical simulations");
+        ctree.addArray("Temperature", temperatures);
+        // Not "Harmonic": programs take an object with that key for a quantity
+        ctree.addArray("Harmonic oscillators", thermo.classicalHarmonic);
+        ctree.addArray("Potential energy", averages);
+        ctree.addArray("Standard error", errors);
+        ctree.addObject("Unit", std::string("kJ/mol"));
+        tree.addObject(ctree);
+    }
+    if (thermo.belowMinimum)
+    {
+        msghandler->msg(ACTStatus::Warning,
+                        "A classical simulation has a potential energy below the minimum that the thermochemistry starts from. That is not the lowest minimum that the simulations visit, and the entropy and the Gibbs energy, which need it, are not given.");
+    }
+    if (thermo.lowerUnused)
+    {
+        msghandler->msg(ACTStatus::Warning,
+                        gmx::formatString("A simulation found a minimum of %.4f kJ/mol, below the %.4f kJ/mol that the thermochemistry starts from, which was not taken as the new start (see -nlower). The entropy and the Gibbs energy need the lowest minimum and are not given.",
+                                          thermo.epotUnused, h.epot));
+    }
+    tree.addBool("Lowest minimum", !thermo.belowMinimum && !thermo.lowerUnused);
     if (thermo.haveZeroPointEnergy)
     {
         msghandler->write("The zero point energy of the simulation is the harmonic one plus what the internal energy of the simulation differs from the harmonic one. It is exact if the vibrations are in their ground state and the rotation is classical.");

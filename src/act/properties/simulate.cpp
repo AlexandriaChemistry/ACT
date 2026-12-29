@@ -102,7 +102,10 @@ const char *fileOrNull(const std::string &fileName)
  * \param[in]    msghandler For output and warnings
  * \param[in]    pd         The force field
  * \param[in]    actmol     The compounds
- * \param[in]    x          The starting coordinates
+ * \param[inout] x          The starting coordinates. With the
+ *                          thermochemistry the simulations may find a
+ *                          lower minimum of the energy, which is then
+ *                          where they start and what is returned
  * \param[in]    forceComp  The force computer
  * \param[in]    sch        The settings
  * \param[in]    options    The files
@@ -112,7 +115,7 @@ const char *fileOrNull(const std::string &fileName)
 void simulateWithBeads(MsgHandler                    *msghandler,
                        const ForceField              *pd,
                        const ACTMol                  *actmol,
-                       const std::vector<gmx::RVec>  &x,
+                       std::vector<gmx::RVec>        *xstart,
                        const ForceComputer           *forceComp,
                        const SimulationConfigHandler &sch,
                        const SimulateOptions         &options,
@@ -127,6 +130,7 @@ void simulateWithBeads(MsgHandler                    *msghandler,
     {
         atomStart.push_back(atomStart.back() + top.atoms().size());
     }
+    std::vector<gmx::RVec> &x = *xstart;
     if (atomStart.back() != actmol->atomsConst().size() || atomStart.back() != x.size())
     {
         GMX_THROW(gmx::InternalError("The compounds do not have the particles of the molecule"));
@@ -148,29 +152,99 @@ void simulateWithBeads(MsgHandler                    *msghandler,
                         gmx::formatString("There are %zu compounds, the thermochemistry (-thermo) is that of one compound and is not computed.",
                                           tops.size()));
     }
+    // The entropy needs the lowest minimum that the simulations visit.
+    // When one of them finds a lower minimum, all starts again from there.
+    int    nlower    = 0;
+    double epotFirst = 0;
     if (thermo)
     {
-        harmonic = harmonicReference(msghandler, pd, actmol, forceComp, x, sch.temperature());
+        bool haveReference = true;
+        try
+        {
+            harmonic = harmonicReference(msghandler, pd, actmol, forceComp, x, sch.temperature());
+        }
+        catch (const gmx::InvalidInputError &)
+        {
+            if (0 == sch.nlower())
+            {
+                throw;
+            }
+            // For instance a saddle point that the minimizer does not
+            // leave since it is symmetric
+            haveReference = false;
+            msghandler->msg(ACTStatus::Warning,
+                            "The minimized structure is not a minimum of the energy: a vibration has no frequency. A classical simulation will look for a minimum.");
+        }
+        // The energy of the start, also if that is not a minimum
+        {
+            auto                              coords = x;
+            std::map<InteractionType, double> energies;
+            std::vector<gmx::RVec>            forces(coords.size());
+            forceComp->compute(nullptr, pd, actmol->topology(), &coords, &forces, &energies);
+            epotFirst = energies[InteractionType::EPOT];
+        }
+        // First with classical simulations, which take little time
+        nlower = searchLowestMinimum(msghandler, pd, actmol, forceComp, sch, sch.nlower(), haveReference,
+                                     &x, &harmonic);
     }
-    const auto all   = pathIntegralMD(msghandler, pd, actmol->topology(), atomStart, x,
-                                      forceComp, sch, sch.seed(), files);
+    PathIntegralResults all;
+    PathIntegralThermo  result;
+    bool                haveThermo = false;
+    // The simulations for the entropy write no files, a program that
+    // follows the progress gets a line after each
+    const auto progress = [&files](int done, int total)
+    {
+        if (files.progress)
+        {
+            FILE *fp = gmx_ffopen(files.progress, "a");
+            fprintf(fp, "{\"entropy\": {\"done\": %d, \"total\": %d}}\n", done, total);
+            gmx_ffclose(fp);
+        }
+    };
+    while (true)
+    {
+        all = pathIntegralMD(msghandler, pd, actmol->topology(), atomStart, x,
+                             forceComp, sch, sch.seed(), files, nullptr, 1.0,
+                             thermo ? lowerMinimumSnapshots() : 0);
+        if (!thermo || 0 == all.etot.n)
+        {
+            break;
+        }
+        // A compound of two atoms has one minimum
+        const bool search = harmonic.natom > 2;
+        LowerMinimum lower;
+        if (search)
+        {
+            lower = lowerMinimum(msghandler, pd, actmol, forceComp, sch, all.snapshots, harmonic.epot);
+        }
+        if (!lower.found)
+        {
+            result = pathIntegralThermochemistry(msghandler, pd, actmol, x, forceComp, sch,
+                                                 harmonic, all, progress, search ? &lower : nullptr);
+        }
+        if (lower.found)
+        {
+            if (nlower < sch.nlower() &&
+                takeLowerMinimum(msghandler, pd, actmol, forceComp, sch.temperature(), lower, &x, &harmonic))
+            {
+                nlower++;
+                msghandler->write("The simulations start again from the lower minimum.");
+                continue;
+            }
+            // Without the lowest minimum there is no entropy
+            result             = computeThermochemistry(harmonic, all, nullptr);
+            result.lowerUnused = true;
+            result.epotUnused  = lower.epot;
+        }
+        result.nlower    = nlower;
+        result.epotFirst = epotFirst;
+        haveThermo       = true;
+        break;
+    }
     JsonTree   tree("Simulation with beads");
     reportPathIntegral(msghandler, tops.size() > 1 ? "all compounds" : "the compound", all, &tree);
-    if (thermo && all.etot.n > 0)
+    if (haveThermo)
     {
-        // The simulations for the entropy write no files, a program that
-        // follows the progress gets a line after each
-        const auto progress = [&files](int done, int total)
-        {
-            if (files.progress)
-            {
-                FILE *fp = gmx_ffopen(files.progress, "a");
-                fprintf(fp, "{\"entropy\": {\"done\": %d, \"total\": %d}}\n", done, total);
-                gmx_ffclose(fp);
-            }
-        };
-        const auto result = pathIntegralThermochemistry(msghandler, pd, actmol, x, forceComp, sch,
-                                                        harmonic, all, progress);
         reportThermochemistry(msghandler, result, &tree);
     }
     if (sch.monomers() && tops.size() < 2)
@@ -406,7 +480,7 @@ int runSimulate(MsgHandler                *msghandler,
             // Start from the minimized coordinates, if we minimized
             if (sch.nbeads() > 0)
             {
-                simulateWithBeads(msghandler, &pd, &actmol, xmin, &forceComp, sch, options,
+                simulateWithBeads(msghandler, &pd, &actmol, &xmin, &forceComp, sch, options,
                                   output.get(), &jtree);
             }
             else
@@ -568,7 +642,12 @@ int simulate(int argc, char *argv[])
         "entropy is computed by thermodynamic integration, which takes",
         "2 x [TT]-nquad[tt] more simulations: classical ones at lower",
         "temperatures for the anharmonicity, and ones with beads in which",
-        "the constant of Planck is scaled down for the quantum effects."
+        "the constant of Planck is scaled down for the quantum effects.",
+        "The integration starts from the minimum, which has to be the lowest",
+        "one that the simulations visit. A classical simulation looks for it",
+        "first, and when a simulation finds a lower minimum the",
+        "thermochemistry starts again from there, at most [TT]-nlower[tt]",
+        "times. The structure that [TT]-c[tt] writes is that minimum."
     };
 
     std::vector<t_filenm>     fnm = {

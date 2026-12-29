@@ -2339,6 +2339,151 @@ TEST_F(SimulateBeadsTest, ThermochemistryClassicalAndWithoutEntropy)
     }
 }
 
+TEST_F(SimulateBeadsTest, ThermochemistryFromTheLowestMinimum)
+{
+    // The entropy is integrated from the harmonic oscillators of a
+    // minimum, which has to be the lowest one that the simulations visit.
+    // The minimized structure of 1-butanol is not: at 1000 K a classical
+    // simulation of 10 ps is in a minimum that is 0.76 kJ/mol lower in
+    // six of ten configurations on average, and in at least one of them
+    // for each of 24 seeds that were tried.
+    const auto butanol = [this](const std::string &label, SimulateFiles *files)
+    {
+        auto cmd = baseCommand("1-butanol.pdb", label, files);
+        cmd.addOption("-nbeads", 1);
+        cmd.addOption("-temp", 1000.0);
+        cmd.addOption("-deltat", 0.0005);
+        cmd.addOption("-nsteps", 20000);
+        cmd.addOption("-nstener", 0);
+        cmd.addOption("-nstxout", 0);
+        cmd.addOption("-seed", 1993);
+        cmd.addOption("-thermo");
+        cmd.addOption("-nquad", 1);
+        return cmd;
+    };
+    {
+        // The search finds it, and the thermochemistry starts from there
+        SimulateFiles files;
+        auto cmd = butanol("thermo-lower", &files);
+        const auto res = runBeads(&cmd, "thermo-lower");
+        ASSERT_TRUE(res.contains("Thermochemistry")) << res.dump();
+        const auto &tc = res["Thermochemistry"];
+        EXPECT_GE(tc["Lower minima"].get<int>(), 1);
+        ASSERT_TRUE(tc.contains("First minimum energy")) << tc.dump();
+        EXPECT_LT(tc["Minimum energy"]["value"].get<double>(),
+                  tc["First minimum energy"]["value"].get<double>() - 0.5);
+        EXPECT_TRUE(tc["Lowest minimum"].get<bool>());
+        EXPECT_TRUE(tc["Standard entropy"].contains("Average"));
+        ASSERT_TRUE(tc.contains("Classical simulations")) << tc.dump();
+        // One classical simulation at half the temperature, not below the minimum
+        const auto &cs = tc["Classical simulations"];
+        ASSERT_EQ(1U, cs["Temperature"].size());
+        EXPECT_NEAR(500.0, cs["Temperature"][0].get<double>(), 1e-6);
+        EXPECT_GT(cs["Potential energy"][0].get<double>(), 0.0);
+        EXPECT_GT(cs["Harmonic oscillators"][0].get<double>(), 0.0);
+        // Programs that list the quantities take the objects with this key
+        EXPECT_FALSE(cs.contains("Harmonic"));
+        EXPECT_TRUE(fileContains(files.log, "Search for the lowest minimum of the energy"));
+        EXPECT_TRUE(fileContains(files.log, "A lower minimum of the energy"));
+        EXPECT_TRUE(fileContains(files.log, "The simulations found a lower minimum"));
+        EXPECT_TRUE(fileContains(files.log, "Potential energy of the classical simulations for the anharmonicity"));
+    }
+    {
+        // Without the search the simulation finds the lower minimum as
+        // well, and then there is no entropy
+        SimulateFiles files;
+        auto cmd = butanol("thermo-nolower", &files);
+        cmd.addOption("-nlower", 0);
+        const auto res = runBeads(&cmd, "thermo-nolower");
+        ASSERT_TRUE(res.contains("Thermochemistry")) << res.dump();
+        const auto &tc = res["Thermochemistry"];
+        EXPECT_EQ(0, tc["Lower minima"].get<int>());
+        EXPECT_FALSE(tc.contains("First minimum energy"));
+        EXPECT_FALSE(tc["Lowest minimum"].get<bool>());
+        EXPECT_TRUE(tc["Standard entropy"].contains("Harmonic"));
+        EXPECT_FALSE(tc["Standard entropy"].contains("Average"));
+        EXPECT_FALSE(tc.contains("Free energy"));
+        // The energy does not need the lowest minimum
+        EXPECT_TRUE(tc["Internal energy"].contains("Average"));
+        EXPECT_FALSE(fileContains(files.log, "Search for the lowest minimum of the energy"));
+        EXPECT_TRUE(fileContains(files.log, "The entropy and the Gibbs energy need the lowest minimum and are not given"));
+    }
+    {
+        // Water has one minimum
+        SimulateFiles files;
+        auto cmd = baseCommand("water-3-oep.log.pdb", "thermo-one-minimum", &files);
+        cmd.addOption("-nbeads", 1);
+        cmd.addOption("-temp", 300.0);
+        cmd.addOption("-nsteps", 4000);
+        cmd.addOption("-nstener", 0);
+        cmd.addOption("-nstxout", 0);
+        cmd.addOption("-seed", 1993);
+        cmd.addOption("-thermo");
+        cmd.addOption("-nquad", 1);
+        const auto res = runBeads(&cmd, "thermo-one-minimum");
+        ASSERT_TRUE(res.contains("Thermochemistry")) << res.dump();
+        const auto &tc = res["Thermochemistry"];
+        EXPECT_EQ(0, tc["Lower minima"].get<int>());
+        EXPECT_TRUE(tc["Lowest minimum"].get<bool>());
+        EXPECT_TRUE(tc["Standard entropy"].contains("Average"));
+        EXPECT_TRUE(fileContains(files.log, "No lower minimum was found"));
+    }
+}
+
+TEST_F(SimulateBeadsTest, ThermochemistryFromASaddlePoint)
+{
+    // Planar ammonia is a saddle point that the minimizer does not leave,
+    // since the forces out of the plane are zero. Its normal mode
+    // analysis has a vibration without frequency. A classical simulation
+    // finds the minimum, which is 16 kJ/mol lower.
+    const auto planar = fileManager().getTemporaryFilePath("ammonia-planar.sdf");
+    {
+        std::ofstream out(planar);
+        out << "ammonia\n  planar\n\n  4  3  0  0  0  0  0  0  0  0999 V2000\n";
+        out << "    0.0000    0.0000    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0\n";
+        out << "    1.0120    0.0000    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0\n";
+        out << "   -0.5060    0.8764    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0\n";
+        out << "   -0.5060   -0.8764    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0\n";
+        out << "  1  2  1  0\n  1  3  1  0\n  1  4  1  0\nM  END\n$$$$\n";
+    }
+    const auto ammonia = [this, &planar](const std::string &label, SimulateFiles *files)
+    {
+        auto cmd = baseCommand(planar, label, files);
+        cmd.addOption("-nbeads", 1);
+        cmd.addOption("-temp", 300.0);
+        cmd.addOption("-deltat", 0.0005);
+        cmd.addOption("-nsteps", 4000);
+        cmd.addOption("-nstener", 0);
+        cmd.addOption("-nstxout", 0);
+        cmd.addOption("-seed", 1993);
+        cmd.addOption("-thermo");
+        cmd.addOption("-nquad", 1);
+        return cmd;
+    };
+    {
+        SimulateFiles files;
+        auto cmd = ammonia("thermo-saddle", &files);
+        const auto res = runBeads(&cmd, "thermo-saddle");
+        ASSERT_TRUE(res.contains("Thermochemistry")) << res.dump();
+        const auto &tc = res["Thermochemistry"];
+        EXPECT_GE(tc["Lower minima"].get<int>(), 1);
+        // The energy of the saddle point
+        EXPECT_NEAR(16.0, tc["First minimum energy"]["value"].get<double>() -
+                    tc["Minimum energy"]["value"].get<double>(), 1.0);
+        EXPECT_EQ(3, tc["Symmetry number"].get<int>());
+        EXPECT_TRUE(tc["Lowest minimum"].get<bool>());
+        EXPECT_TRUE(tc["Standard entropy"].contains("Average"));
+        EXPECT_TRUE(fileContains(files.log, "A classical simulation will look for a minimum"));
+    }
+    {
+        // Without the search the structure is refused, as it is without minimum
+        SimulateFiles files;
+        auto cmd = ammonia("thermo-saddle-refused", &files);
+        cmd.addOption("-nlower", 0);
+        expectRefused(&cmd, "a saddle point without a search for the minimum");
+    }
+}
+
 TEST_F(SimulateBeadsTest, WrongOptions)
 {
     const auto beads = [this](const std::string &label, SimulateFiles *files)
@@ -2420,6 +2565,11 @@ TEST_F(SimulateBeadsTest, WrongOptions)
         cmd4.addOption("-thermo");
         cmd4.addOption("-nquad", -1);
         expectRefused(&cmd4, "a negative number of simulations");
+        auto cmd6 = beads("wrong-nlower", &files);
+        cmd6.addOption("-nbeads", 4);
+        cmd6.addOption("-thermo");
+        cmd6.addOption("-nlower", -1);
+        expectRefused(&cmd6, "a negative number of lower minima");
         auto cmd5 = beads("wrong-nquad-large", &files);
         cmd5.addOption("-nbeads", 4);
         cmd5.addOption("-thermo");
@@ -2476,6 +2626,13 @@ TEST_F(SimulateBeadsTest, WrongOptions)
         EXPECT_EQ("", message(sch));
         EXPECT_TRUE(sch.thermochemistry());
         EXPECT_EQ(4, sch.nquad());
+        // How often the thermochemistry may start again from a lower minimum
+        EXPECT_EQ(8, sch.nlower());
+        sch.setNlower(-1);
+        EXPECT_NE(std::string::npos, message(sch).find("-nlower")) << message(sch);
+        sch.setNlower(2);
+        EXPECT_EQ("", message(sch));
+        EXPECT_EQ(2, sch.nlower());
         sch.setWall(1.0, 1000);
         EXPECT_NE(std::string::npos, message(sch).find("-thermo")) << message(sch);
         sch.setWall(0, 1000);

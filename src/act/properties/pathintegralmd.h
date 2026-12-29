@@ -213,6 +213,11 @@ struct PathIntegralResults
     double                                  binWidth     = 0.002;
     //! The number of steps with the distance in each bin, for two fragments
     std::vector<double>                     histogram;
+    /*! Configurations of the centroids of all particles in nm, evenly
+     * spread over the steps of the averages, if pathIntegralMD was asked
+     * for them
+     */
+    std::vector<std::vector<gmx::RVec>>     snapshots;
 };
 
 //! The files of a simulation with ring polymers, each may be nullptr for no file
@@ -267,6 +272,9 @@ struct PathIntegralFiles
  *                       due, and can end the simulation, may be nullptr
  * \param[in] planckScale The factor for the constant of Planck, see
  *                       RingPolymerSettings::planckScale
+ * \param[in] nsnapshot  The number of configurations of the centroids to
+ *                       keep in the results, evenly spread over the steps
+ *                       of the averages
  * \return the averages over the steps after the equilibration
  * \throws gmx::InvalidInputError for settings that are out of range, see
  * RingPolymerSettings::check
@@ -281,7 +289,8 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
                                    int                            seed,
                                    const PathIntegralFiles       &files,
                                    const SimulationObserver      *observer = nullptr,
-                                   double                         planckScale = 1.0);
+                                   double                         planckScale = 1.0,
+                                   int                            nsnapshot = 0);
 
 /*! \brief Write the averages of a simulation with ring polymers
  * \param[in]    msghandler For the log file

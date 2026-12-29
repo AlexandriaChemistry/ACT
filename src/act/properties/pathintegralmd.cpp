@@ -380,7 +380,8 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
                                    int                            seed,
                                    const PathIntegralFiles       &files,
                                    const SimulationObserver      *observer,
-                                   double                         planckScale)
+                                   double                         planckScale,
+                                   int                            nsnapshot)
 {
     PathIntegralResults results;
     const int nsteps  = simConfig.nsteps();
@@ -476,6 +477,8 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
     }
     // The averages over the steps after the equilibration
     const size_t  nsample = nsteps - firstAverage;
+    // The steps between configurations that are kept for the caller
+    const int     snapshotEvery = nsnapshot > 0 ? std::max(1, (nsteps - firstAverage)/nsnapshot) : 0;
     size_t        nterm   = 0;
     for(int step = firstAverage; nstener > 0 && step < nsteps; step++)
     {
@@ -540,9 +543,24 @@ PathIntegralResults pathIntegralMD(MsgHandler                    *msghandler,
         sample.gyration    = std::sqrt(sampler.gyration2());
         const bool writeEnergies = nstener > 0 && step % nstener == 0;
         const bool writeX        = nstxout > 0 && step % nstxout == 0;
-        if (haveDistance || writeX)
+        const bool snapshot      = (snapshotEvery > 0 && step >= firstAverage &&
+                                    (step - firstAverage + 1) % snapshotEvery == 0 &&
+                                    results.snapshots.size() < static_cast<size_t>(nsnapshot));
+        if (haveDistance || writeX || snapshot)
         {
             sampler.centroids(&xc);
+        }
+        if (snapshot)
+        {
+            std::vector<gmx::RVec> xs(xc.size());
+            for(size_t i = 0; i < xc.size(); i++)
+            {
+                for(int m = 0; m < DIM; m++)
+                {
+                    xs[i][m] = xc[i][m];
+                }
+            }
+            results.snapshots.push_back(std::move(xs));
         }
         if (haveDistance)
         {
