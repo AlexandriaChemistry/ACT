@@ -500,6 +500,26 @@ typedef std::map<InteractionType, ACTEnergy> ACTEnergyMap;
 //! \brief Vector of the above
 typedef std::vector<ACTEnergyMap>            ACTEnergyMapVector;
 
+/*! \brief Find the QM reference energy for an interaction energy term
+ * This decides, for training as well as for printing, whether a
+ * structure has reference data for a term. A term that corresponds to
+ * one QM observable has a reference only if that observable is there.
+ * The terms that are sums of QM observables, that is ALLELEC, EXCHIND
+ * and EXCHDISP, have a reference only if all their observables are
+ * there, with one exception: the induction correction may be missing
+ * from a sum if it is not treated separately. In that case it is also
+ * added to the induction, since the ACT induction includes it.
+ * \param[in]  eMap         The QM energies of one structure
+ * \param[in]  itype        The term
+ * \param[in]  sepIndCorr   Whether the induction correction is separate
+ * \param[out] eqm          The QM reference, to be used only if there is one
+ * \return whether there is a QM reference
+ */
+bool qmReference(const ACTEnergyMap &eMap,
+                 InteractionType     itype,
+                 bool                sepIndCorr,
+                 double             *eqm);
+
 //! \brief Coordinates, forces and energies of one structure of a molecule
 typedef struct
 {

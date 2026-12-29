@@ -415,6 +415,165 @@ protected:
         return nsum;
     }
 
+    /*! \brief Check that printing and training use the same reference data
+     * The components of the interaction energy are removed from every
+     * second structure, as in a data set that has structures with and
+     * without an energy decomposition. ACTMol::forceEnergyMaps, from which
+     * train_ff makes its statistics, correlation plots and lists of
+     * outliers, should then have a reference for the same structures as
+     * the deviation computer, and the same sum of squared deviations.
+     * \param[in] mpFile     The dimers, with the components for all structures
+     * \param[in] ffName     The force field
+     * \param[in] sepIndCorr Whether to separate the induction correction
+     * \return the number of structures without components
+     */
+    int checkReferenceAsInTraining(const std::string &mpFile,
+                                   const std::string &ffName,
+                                   bool               sepIndCorr)
+    {
+        const ForceComputer forceComputer;
+        MsgHandler          msghandler;
+        auto                pd = getForceField(ffName);
+        std::vector<alexandria::MolProp> mps;
+        MolPropRead(&msghandler, mpFile.c_str(), &mps);
+        // The targets and the terms of the interaction energy they train
+        const std::map<eRMS, InteractionType> terms = {
+            { eRMS::Interaction,    InteractionType::EPOT                },
+            { eRMS::Electrostatics, InteractionType::ELECTROSTATICS      },
+            { eRMS::Dispersion,     InteractionType::DISPERSION          },
+            { eRMS::Exchange,       InteractionType::EXCHANGE            },
+            { eRMS::Induction,      InteractionType::INDUCTION           },
+            { eRMS::ExchInd,        InteractionType::EXCHIND             },
+            { eRMS::AllElec,        InteractionType::ALLELEC             },
+            { eRMS::Vdw,            InteractionType::EXCHDISP            }
+        };
+        int nstripped = 0;
+        for(auto &mp : mps)
+        {
+            // The data files of the structures that keep the interaction energy only
+            std::set<std::string> stripped;
+            size_t                nexper = 0;
+            for(auto &exper : *mp.experiment())
+            {
+                if (!exper.hasProperty(MolPropObservable::INTERACTIONENERGY))
+                {
+                    continue;
+                }
+                if (nexper++ % 2 == 1)
+                {
+                    for(const auto mpo : { MolPropObservable::ELECTROSTATICS,
+                                           MolPropObservable::DISPERSION,
+                                           MolPropObservable::EXCHANGE,
+                                           MolPropObservable::INDUCTION,
+                                           MolPropObservable::INDUCTIONCORRECTION })
+                    {
+                        exper.properties()->erase(mpo);
+                    }
+                    EXPECT_TRUE(stripped.insert(exper.getDatafile()).second)
+                        << "Data file " << exper.getDatafile() << " twice in " << mp.getMolname();
+                }
+            }
+            EXPECT_FALSE(stripped.empty()) << mp.getMolname();
+            nstripped += stripped.size();
+
+            std::vector<ACTMol> actmols(1);
+            auto               &actmol = actmols[0];
+            actmol.Merge(&mp);
+            actmol.GenerateTopology(&msghandler, pd, missingParameters::Ignore);
+            EXPECT_TRUE(msghandler.ok());
+            if (!msghandler.ok())
+            {
+                continue;
+            }
+            std::vector<gmx::RVec> forces(actmol.atomsConst().size());
+            std::vector<gmx::RVec> coords = actmol.xOriginal();
+            actmol.generateCharges(&msghandler, pd, &forceComputer,
+                                   pd->chargeGenerationAlgorithm(), &coords, &forces);
+
+            // As printed
+            std::vector<std::vector<std::pair<double, double>>>               forceMap;
+            std::vector<ACTEnergy>                                            energyMap;
+            ACTEnergyMapVector                                                interactionEnergyMap;
+            std::vector<std::pair<double, std::map<InteractionType, double>>> energyComponentMap;
+            actmol.forceEnergyMaps(&msghandler, pd, &forceComputer, &forceMap, &energyMap,
+                                   &interactionEnergyMap, &energyComponentMap, sepIndCorr);
+            EXPECT_EQ(nexper, interactionEnergyMap.size()) << actmol.getMolname();
+            // Number of structures and sum of the squared deviations per term
+            std::map<InteractionType, std::pair<int, double>> printed;
+            size_t                                            nfound = 0;
+            for(const auto &iem : interactionEnergyMap)
+            {
+                const auto epot = iem.find(InteractionType::EPOT);
+                if (iem.end() == epot)
+                {
+                    ADD_FAILURE() << "No interaction energy for " << actmol.getMolname();
+                    continue;
+                }
+                EXPECT_TRUE(epot->second.haveQM()) << actmol.getMolname();
+                const bool isStripped = stripped.count(epot->second.datafile()) > 0;
+                if (isStripped)
+                {
+                    nfound += 1;
+                }
+                for(const auto &ie : iem)
+                {
+                    const std::string label = gmx::formatString("%s structure %s term %s",
+                                                                actmol.getMolname().c_str(),
+                                                                ie.second.datafile().c_str(),
+                                                                interactionTypeToString(ie.first).c_str());
+                    if (isStripped && InteractionType::EPOT != ie.first)
+                    {
+                        // No data is not the same as a reference of zero
+                        EXPECT_FALSE(ie.second.haveQM()) << label;
+                    }
+                    if (!isStripped && (InteractionType::ELECTROSTATICS == ie.first ||
+                                        InteractionType::DISPERSION == ie.first ||
+                                        InteractionType::EXCHANGE == ie.first ||
+                                        InteractionType::EXCHDISP == ie.first))
+                    {
+                        EXPECT_TRUE(ie.second.haveQM()) << label;
+                    }
+                    if (ie.second.haveQM() && ie.second.haveACT() && std::isfinite(ie.second.eact()))
+                    {
+                        const double de   = ie.second.eqm() - ie.second.eact();
+                        auto        &psum = printed[ie.first];
+                        psum.first       += 1;
+                        psum.second      += de*de;
+                    }
+                }
+            }
+            EXPECT_EQ(stripped.size(), nfound) << actmol.getMolname();
+
+            // As trained on
+            ForceEnergyDevComputer computer(std::map<eRMS, double>{});
+            computer.setSeparateInductionCorrection(sepIndCorr);
+            std::map<eRMS, FittingTarget> targets;
+            for(const auto &term : terms)
+            {
+                targets.insert({ term.first, FittingTarget(term.first, iMolSelect::Train) });
+                targets.find(term.first)->second.setWeight(1.0);
+            }
+            computer.calcDeviation(&msghandler, &forceComputer, pointers(&actmols),
+                                   &targets, pd, LossFunction::MSE);
+            for(const auto &term : terms)
+            {
+                const std::string label = gmx::formatString("%s target %s", actmol.getMolname().c_str(),
+                                                            rmsName(term.first));
+                const auto &target = targets.find(term.first)->second;
+                const auto  psum   = printed[term.second];
+                EXPECT_EQ(target.totalWeight(), psum.first) << label;
+                // The same energies, but not computed by the same code
+                const double toler = (GMX_DOUBLE ? 1e-8 : 1e-4)*std::max(1.0, target.chiSquared());
+                EXPECT_NEAR(target.chiSquared(), psum.second, toler) << label;
+            }
+            // The structures with data for the components only
+            EXPECT_EQ(nexper, static_cast<size_t>(printed[InteractionType::EPOT].first)) << actmol.getMolname();
+            EXPECT_EQ(nexper - stripped.size(),
+                      static_cast<size_t>(printed[InteractionType::ELECTROSTATICS].first)) << actmol.getMolname();
+        }
+        return nstripped;
+    }
+
     int checkInductionQM(const std::string &mpFile, bool sepIndCorr)
     {
         const ForceComputer forceComputer;
@@ -1039,6 +1198,33 @@ TEST_F(ForceEnergyDevComputerTest, ExchDispIsSum14_7)
 TEST_F(ForceEnergyDevComputerTest, ExchDispIsSum)
 {
     EXPECT_LT(0, checkExchDisp(dimerFile(), "ACS-g2"));
+}
+
+// Test: Structures without data for the components of the interaction
+// energy have no reference for those in the output of train_ff either, as
+// in training. Without shells, and without induction correction data.
+TEST_F(ForceEnergyDevComputerTest, MissingComponentsNotPrintedAsZero)
+{
+    EXPECT_LT(0, checkReferenceAsInTraining(dimerFile(), "ACS-g2", false));
+}
+
+// Test: The same if the induction correction is separate
+TEST_F(ForceEnergyDevComputerTest, MissingComponentsNotPrintedAsZeroSeparate)
+{
+    EXPECT_LT(0, checkReferenceAsInTraining(dimerFile(), "ACS-g2", true));
+}
+
+// Test: The same with shells, where there is an induction energy
+TEST_F(ForceEnergyDevComputerTest, MissingComponentsNotPrintedAsZeroPol)
+{
+    EXPECT_LT(0, checkReferenceAsInTraining(dimerFile(), "ACS-pol", false));
+}
+
+// Test: The same with induction correction data
+TEST_F(ForceEnergyDevComputerTest, MissingComponentsNotPrintedAsZeroInductionCorrection)
+{
+    EXPECT_LT(0, checkReferenceAsInTraining(deltaHFFile(), "ACS-pol", true));
+    EXPECT_LT(0, checkReferenceAsInTraining(deltaHFFile(), "ACS-pol", false));
 }
 
 // Test: The van der Waals target, the exchange plus the dispersion, with a
