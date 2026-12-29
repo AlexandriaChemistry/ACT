@@ -668,6 +668,44 @@ TEST(ComputeThermochemistryTest, WithoutEntropyAndWrongInput)
     EXPECT_THROW(computeThermochemistry(ref, main, &fewer), gmx::InvalidInputError);
 }
 
+TEST(ComputeThermochemistryTest, EnergyBelowTheMinimumGivesNoEntropy)
+{
+    const double      T   = 298.15;
+    const auto        ref = harmonicCompound(T);
+    ThermoIntegration ti;
+    const auto        main = harmonicSimulations(ref, T, 16, 4, &ti);
+    // The energies of the classical simulations are in the result,
+    // relative to the minimum, with the harmonic values
+    const auto        fine = computeThermochemistry(ref, main, &ti);
+    EXPECT_TRUE(fine.haveEntropy);
+    EXPECT_FALSE(fine.belowMinimum);
+    ASSERT_EQ(4U, fine.classicalEpot.size());
+    ASSERT_EQ(4U, fine.classicalTemperature.size());
+    ASSERT_EQ(4U, fine.classicalHarmonic.size());
+    for(size_t i = 0; i < 4; i++)
+    {
+        EXPECT_NEAR(ti.nodes[i]*T, fine.classicalTemperature[i], 1e-10);
+        EXPECT_NEAR(0.5*ref.nvibration()*BOLTZ*T*ti.nodes[i], fine.classicalHarmonic[i], 1e-10);
+        EXPECT_NEAR(ti.classicalEpot[i].average - ref.epot, fine.classicalEpot[i].average, 1e-10);
+    }
+    // A classical compound cannot be below its minimum: the simulation
+    // went to a lower one, and the integral would be meaningless.
+    // At the lowest temperature 1 kJ/mol would take 36 kJ/mol off the free energy.
+    auto lower = ti;
+    lower.classicalEpot[0].average = ref.epot - 1.0;
+    lower.classicalEpot[0].error   = 0.1;
+    const auto thermo = computeThermochemistry(ref, main, &lower);
+    EXPECT_TRUE(thermo.belowMinimum);
+    EXPECT_FALSE(thermo.haveEntropy);
+    // The energy does not need the minimum
+    EXPECT_NEAR(fine.internalEnergy.average, thermo.internalEnergy.average, 1e-10);
+    // Within three standard errors of the minimum it may be noise
+    lower.classicalEpot[0].average = ref.epot - 0.2;
+    EXPECT_FALSE(computeThermochemistry(ref, main, &lower).belowMinimum);
+    EXPECT_GT(lowerMinimumTolerance(), 0.0);
+    EXPECT_GT(lowerMinimumSnapshots(), 0);
+}
+
 TEST(HaveAtomicDataTest, ElementsAndTemperatures)
 {
     AtomizationEnergy atomenergy;

@@ -736,6 +736,19 @@ TEST_F(PathIntegralMDTest, ObserverGetsEnergiesAndCentroids)
         mean += e/epot.size();
     }
     EXPECT_NEAR(mean, res.terms.at(InteractionType::EPOT).average, 1e-9);
+    // Without being asked there are no configurations in the results
+    EXPECT_TRUE(res.snapshots.empty());
+    // Four configurations of all particles, evenly spread over the steps
+    // of the averages, that differ from each other
+    const auto snap = pathIntegralMD(&msghandler, &tm.pd, tm.top(), fragmentStart(tm), tm.x,
+                                     tm.forceComp.get(), sch, sch.seed(), PathIntegralFiles(), nullptr, 1.0, 4);
+    EXPECT_TRUE(snap.finished);
+    ASSERT_EQ(4U, snap.snapshots.size());
+    for(const auto &xs : snap.snapshots)
+    {
+        EXPECT_EQ(tm.top()->atoms().size(), xs.size());
+    }
+    EXPECT_NE(snap.snapshots[0][0][XX], snap.snapshots[3][0][XX]);
 }
 
 TEST_F(RingPolymerTest, KineticEnergyEstimators)

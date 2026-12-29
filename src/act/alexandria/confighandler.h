@@ -591,6 +591,8 @@ private:
     bool               thermo_               = false;
     //! Number of simulations for each of the two integrals of the entropy, zero for no entropy
     int                nquad_                = 4;
+    //! Largest number of times that the thermochemistry starts again from a lower minimum
+    int                nlower_               = 8;
     //! The times (ps) of the points of the annealing, as on the command line
     const char        *annealTime_           = "";
     //! The temperatures (K) of the points of the annealing, as on the command line
@@ -763,6 +765,14 @@ public:
         thermo_ = thermo;
         nquad_  = nquad;
     }
+
+    //! \return the largest number of times that the thermochemistry starts again from a lower minimum
+    int nlower() const { return nlower_; }
+
+    /*! \brief Set how often the thermochemistry may start again from a lower minimum
+     * \param[in] nlower The largest number of times, zero for no search
+     */
+    void setNlower(int nlower) { nlower_ = nlower; }
     
     //! \return number of steps between coordinate output
     int nstxout() const { return nstxout_; }

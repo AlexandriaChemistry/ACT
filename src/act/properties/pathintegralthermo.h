@@ -183,6 +183,52 @@ HarmonicReference harmonicReference(MsgHandler                   *msghandler,
                                     const std::vector<gmx::RVec> &xmin,
                                     double                        temperature);
 
+//! A minimum of the energy below the one that the thermochemistry started from, see lowerMinimum
+struct LowerMinimum
+{
+    //! Whether there is one
+    bool                   found = false;
+    //! Its potential energy in kJ/mol
+    double                 epot  = 0;
+    //! The minimized coordinates of all particles in nm
+    std::vector<gmx::RVec> x;
+};
+
+/*! \brief Look for a minimum of the energy below the reference
+ *
+ * The entropy is integrated from the harmonic oscillators of a minimum,
+ * see computeThermochemistry, which has to be the lowest minimum that
+ * the simulations visit: at low temperature the classical compound is in
+ * that minimum, and an energy below the reference is divided by the
+ * temperature squared. Each of the configurations is minimized, and the
+ * lowest of the minima is returned if its energy is below the reference.
+ * \param[in] msghandler For output and warnings
+ * \param[in] pd         The force field
+ * \param[in] actmol     The compound
+ * \param[in] forceComp  The force computer
+ * \param[in] simConfig  The settings of the minimizer
+ * \param[in] snapshots  Configurations of all particles in nm, see
+ *                       PathIntegralResults::snapshots
+ * \param[in] epot       The potential energy of the reference in kJ/mol
+ * \param[in] toler      How much lower in kJ/mol the energy of a minimum
+ *                       has to be, negative for lowerMinimumTolerance()
+ * \return the lowest minimum, found is false if none is below the reference
+ */
+LowerMinimum lowerMinimum(MsgHandler                                *msghandler,
+                          const ForceField                          *pd,
+                          const ACTMol                              *actmol,
+                          const ForceComputer                       *forceComp,
+                          const SimulationConfigHandler             &simConfig,
+                          const std::vector<std::vector<gmx::RVec>> &snapshots,
+                          double                                     epot,
+                          double                                     toler = -1);
+
+//! \return how much lower in kJ/mol a minimum has to be than the reference to replace it
+double lowerMinimumTolerance();
+
+//! \return the number of configurations of a simulation that are minimized in the search for a lower minimum
+int lowerMinimumSnapshots();
+
 /*! \brief The simulations of the two integrals that give the entropy
  *
  * Both integrals use the same points and weights between zero and one.
@@ -244,6 +290,27 @@ struct PathIntegralThermo
     double            beadEnergy       = 0;
     //! The correction in J/mol K of the heat capacity for the finite number of beads, which is included
     double            beadHeatCapacity = 0;
+    //! The temperatures in K of the classical simulations for the anharmonicity
+    std::vector<double>       classicalTemperature;
+    //! Their potential energies in kJ/mol relative to the minimum
+    std::vector<AverageError> classicalEpot;
+    //! The same for classical harmonic oscillators, half k_B T for each vibration
+    std::vector<double>       classicalHarmonic;
+    /*! Whether a classical simulation has a potential energy below the
+     * minimum, which cannot be: the minimum is not the lowest one that
+     * the simulations visit, and there is no entropy
+     */
+    bool              belowMinimum     = false;
+    //! The number of times that a simulation found a lower minimum, from which the thermochemistry started again
+    int               nlower           = 0;
+    //! The potential energy in kJ/mol of the minimum that the first of these started from
+    double            epotFirst        = 0;
+    /*! Whether a simulation found a lower minimum that could not be
+     * used as the reference, in which case there is no entropy either
+     */
+    bool              lowerUnused      = false;
+    //! The potential energy in kJ/mol of that minimum
+    double            epotUnused       = 0;
 };
 
 /*! \brief Thermochemistry from the averages of simulations with beads
@@ -270,6 +337,12 @@ struct PathIntegralThermo
  * integral for infinitely many beads, which is known, added, such that
  * few points are needed and the number of beads is corrected for here as
  * well.
+ *
+ * The integral of the anharmonicity holds only if the minimum of the
+ * normal mode analysis is the lowest minimum that the simulations
+ * visit. If the potential energy of a classical simulation is below
+ * that minimum, by more than three times its standard error and
+ * lowerMinimumTolerance(), there is no entropy and belowMinimum is set.
  * \param[in] harmonic    The normal mode analysis
  * \param[in] main        The simulation at the temperature with all beads
  * \param[in] integration The simulations of the integrals, nullptr for no entropy
@@ -290,6 +363,11 @@ PathIntegralThermo computeThermochemistry(const HarmonicReference   &harmonic,
  * squared. A simulation in which the constant of Planck is g times its
  * value has g times the beads, rounded down, and is left out if that is
  * one bead, which is classical.
+ *
+ * With lower, configurations of each classical simulation are minimized,
+ * see lowerMinimum, from the highest temperature down. If a minimum
+ * below the one of the normal mode analysis is found the simulations
+ * stop there, it is returned in lower, and the result has no entropy.
  * \param[in] msghandler For output and warnings
  * \param[in] pd         The force field
  * \param[in] actmol     The compound, one fragment
@@ -301,6 +379,8 @@ PathIntegralThermo computeThermochemistry(const HarmonicReference   &harmonic,
  * \param[in] main       The simulation at the temperature with all beads
  * \param[in] progress   Called after each simulation with the number done
  *                       and the total number, may be empty
+ * \param[out] lower     A lower minimum that a classical simulation
+ *                       found, may be nullptr for no search
  * \return the thermochemistry
  */
 PathIntegralThermo pathIntegralThermochemistry(MsgHandler                         *msghandler,
@@ -311,7 +391,70 @@ PathIntegralThermo pathIntegralThermochemistry(MsgHandler                       
                                                const SimulationConfigHandler      &simConfig,
                                                const HarmonicReference            &harmonic,
                                                const PathIntegralResults          &main,
-                                               const std::function<void(int, int)> &progress = {});
+                                               const std::function<void(int, int)> &progress = {},
+                                               LowerMinimum                       *lower = nullptr);
+
+/*! \brief Take a lower minimum as the reference of the thermochemistry
+ *
+ * Does the normal mode analysis of the lower minimum. If that fails, since
+ * a vibration has no frequency, nothing changes.
+ * \param[in]    msghandler  For output and warnings
+ * \param[in]    pd          The force field
+ * \param[in]    actmol      The compound
+ * \param[in]    forceComp   The force computer
+ * \param[in]    temperature The temperature in K
+ * \param[in]    lower       The lower minimum
+ * \param[inout] xmin        The coordinates of the reference
+ * \param[inout] harmonic    Its normal mode analysis
+ * \return whether the lower minimum is the reference now
+ */
+bool takeLowerMinimum(MsgHandler             *msghandler,
+                      const ForceField       *pd,
+                      const ACTMol           *actmol,
+                      const ForceComputer    *forceComp,
+                      double                  temperature,
+                      const LowerMinimum     &lower,
+                      std::vector<gmx::RVec> *xmin,
+                      HarmonicReference      *harmonic);
+
+/*! \brief Look for the lowest minimum of the energy with classical simulations
+ *
+ * A classical simulation at the temperature of the settings, with one
+ * bead and without files, starts from the minimum. Configurations of it
+ * are minimized, see lowerMinimum, and if one of them is lower it becomes
+ * the reference and the search starts again from there. This is cheap
+ * compared to the simulations with beads, which would otherwise have to
+ * be done again.
+ *
+ * The start may be a structure that is not a minimum, one for which
+ * harmonicReference() throws, such as a saddle point that the minimizer
+ * does not leave since it is symmetric. Then the lowest of the minima of
+ * the configurations that is a minimum becomes the reference.
+ * \param[in]    msghandler For output and warnings
+ * \param[in]    pd         The force field
+ * \param[in]    actmol     The compound, one fragment
+ * \param[in]    forceComp  The force computer
+ * \param[in]    simConfig  The settings of the simulation with beads
+ * \param[in]    maxLower   The largest number of lower minima to take
+ * \param[in]    haveReference Whether the start is a minimum, of which
+ *                          harmonic is the normal mode analysis
+ * \param[inout] xmin       The coordinates of the reference
+ * \param[inout] harmonic   Its normal mode analysis, on return its energy
+ *                          is that of the start if that is not a minimum
+ *                          and no minimum was taken
+ * \return the number of times that a lower minimum became the reference
+ * \throws gmx::InvalidInputError if the start is not a minimum and no
+ * minimum was found
+ */
+int searchLowestMinimum(MsgHandler                    *msghandler,
+                        const ForceField              *pd,
+                        const ACTMol                  *actmol,
+                        const ForceComputer           *forceComp,
+                        const SimulationConfigHandler &simConfig,
+                        int                            maxLower,
+                        bool                           haveReference,
+                        std::vector<gmx::RVec>        *xmin,
+                        HarmonicReference             *harmonic);
 
 /*! \brief Write the thermochemistry from simulations with beads
  * \param[in]    msghandler For the log file
