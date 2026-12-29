@@ -41,7 +41,6 @@
 #include <map>
 #include <memory>
 #include <random>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -256,14 +255,18 @@ std::vector<gmx::RVec> ACTMol::xOriginal() const
     return xOriginal_;
 }
 
-void ACTMol::collectCoordsEnergy(MsgHandler *msghandler)
+/*! \brief The QM interaction energies of one structure
+ * Only the observables that the structure has data for get an energy.
+ * The reference for a term of the interaction energy follows from these
+ * with qmReference, for training and for printing alike.
+ * \param[in] msghandler For fatal errors
+ * \param[in] exper      The structure with its data
+ * \return the QM energies, empty if the structure has no interaction energies
+ */
+static ACTEnergyMap qmInteractionEnergies(MsgHandler       *msghandler,
+                                          const Experiment &exper)
 {
-    // The conformations are made anew
-    for(auto &cd : conformationData_)
-    {
-        cd.invalidate();
-    }
-    std::map<MolPropObservable, InteractionType> interE = {
+    static const std::map<MolPropObservable, InteractionType> interE = {
         { MolPropObservable::INTERACTIONENERGY,   InteractionType::EPOT                 },
         { MolPropObservable::ELECTROSTATICS,      InteractionType::ELECTROSTATICS       },
         { MolPropObservable::DISPERSION,          InteractionType::DISPERSION           },
@@ -273,6 +276,29 @@ void ACTMol::collectCoordsEnergy(MsgHandler *msghandler)
         { MolPropObservable::INDUCTION,           InteractionType::INDUCTION            },
         { MolPropObservable::CHARGETRANSFER,      InteractionType::CHARGETRANSFER       }
     };
+    ACTEnergyMap eMap;
+    for(const auto &ie : interE)
+    {
+        if (exper.hasProperty(ie.first))
+        {
+            auto &propvec = exper.propertyConst(ie.first);
+            if (propvec.size() != 1)
+            {
+                msghandler->fatal(gmx::formatString("Expected just one QM value per experiment for %s iso %zu", mpo_name(ie.first), propvec.size()));
+            }
+            eMap[ie.second].setQM(propvec[0]->getValue());
+        }
+    }
+    return eMap;
+}
+
+void ACTMol::collectCoordsEnergy(MsgHandler *msghandler)
+{
+    // The conformations are made anew
+    for(auto &cd : conformationData_)
+    {
+        cd.invalidate();
+    }
     std::map<MolPropObservable, InteractionType> intraE = {
         { MolPropObservable::DELTAE0, InteractionType::EPOT }
     };
@@ -286,16 +312,10 @@ void ACTMol::collectCoordsEnergy(MsgHandler *msghandler)
         // We compute either interaction energies or normal energies for one experiment
         if (isDimer())
         {
-            bool doInter = false;
-            for(auto &ie : interE)
-            {
-                if (exper.hasProperty(ie.first))
-                {
-                    doInter = true;
-                }
-            }
+            // The QM energies of the observables this structure has
+            auto qmMap = qmInteractionEnergies(msghandler, exper);
             // Not all data has corresponding coordinates, e.g. if it is from wet lab experiments.
-            if (doInter && !exper.getCoordinates().empty())
+            if (!qmMap.empty() && !exper.getCoordinates().empty())
             {
                 // Copy coordinates
                 const auto &exp_x = exper.getCoordinates();
@@ -318,24 +338,16 @@ void ACTMol::collectCoordsEnergy(MsgHandler *msghandler)
                     cd.confs.back().xrelax = cd.x(nDimer-1).toRVec();
                 }
                 // Lowest energy for Boltzmann weighting
-                double eMin = 1e8;
-                // Copy energies for the correct QM observables
-                for(const auto &ie : interE)
+                double     eMin = 1e8;
+                const auto epot = qmMap.find(InteractionType::EPOT);
+                if (qmMap.end() != epot)
                 {
-                    if (exper.hasProperty(ie.first))
-                    {
-                        auto &propvec = exper.propertyConst(ie.first);
-                        if (propvec.size() != 1)
-                        {
-                            msghandler->fatal(gmx::formatString("Expected just one QM value per experiment for %s iso %zu", mpo_name(ie.first), propvec.size()));
-                        }
-                        double eqm = propvec[0]->getValue();
-                        conformationData_[2].confs.back().eMap[ie.second].setQM(eqm);
-                        if (ie.second == InteractionType::EPOT)
-                        {
-                            eMin = std::min(eMin, eqm);
-                        }
-                    }
+                    eMin = std::min(eMin, epot->second.eqm());
+                }
+                // Copy energies for the correct QM observables
+                for(auto &qm : qmMap)
+                {
+                    conformationData_[2].confs.back().eMap[qm.first].setQM(qm.second.eqm());
                 }
                 conformationData_[2].confs.back().eMin = eMin;
             }
@@ -425,16 +437,6 @@ void ACTMol::forceEnergyMaps(MsgHandler                                         
     energyMap->clear();
     interactionEnergyMap->clear();
     energyComponentMap->clear();
-    std::map<MolPropObservable, InteractionType> interE = { 
-        { MolPropObservable::INTERACTIONENERGY, InteractionType::EPOT           },
-        { MolPropObservable::ELECTROSTATICS,    InteractionType::ELECTROSTATICS },
-        { MolPropObservable::DISPERSION,        InteractionType::DISPERSION     },
-        { MolPropObservable::EXCHANGE,          InteractionType::EXCHANGE       },
-        { MolPropObservable::VDWCORRECTION,     InteractionType::VDWCORRECTION  },
-        { MolPropObservable::INDUCTIONCORRECTION, InteractionType::INDUCTIONCORRECTION  },
-        { MolPropObservable::INDUCTION,         InteractionType::INDUCTION      },
-        { MolPropObservable::CHARGETRANSFER,    InteractionType::CHARGETRANSFER }
-    };
     if (!forceComp)
     {
         msghandler->fatal("No force computer supplied to ACTMol::forceEnergyMaps");
@@ -443,6 +445,9 @@ void ACTMol::forceEnergyMaps(MsgHandler                                         
     // their coordinates. The conformations of each kind are computed together.
     std::vector<const Experiment *>     interExper, energyExper;
     std::vector<std::vector<gmx::RVec>> interCoords, energyCoords;
+    // The QM energies of the observables that the experiments with
+    // interaction energies have
+    ACTEnergyMapVector                  interQM;
     for (const auto &exper : experimentConst())
     {
         // Not all data has corresponding coordinates, e.g. if it is from wet lab experiments.
@@ -451,21 +456,15 @@ void ACTMol::forceEnergyMaps(MsgHandler                                         
             continue;
         }
         // We compute either interaction energies or normal energies for one experiment
-        bool doInter = false;
-        for(auto &ie : interE)
-        {
-            if (exper.hasProperty(ie.first))
-            {
-                doInter = true;
-            }
-        }
-        if (doInter)
+        auto qmMap = qmInteractionEnergies(msghandler, exper);
+        if (!qmMap.empty())
         {
             // Only a dimer has interaction energies
             if (isDimer())
             {
                 interExper.push_back(&exper);
                 interCoords.push_back(experCoords(exper.getCoordinates()));
+                interQM.push_back(std::move(qmMap));
             }
         }
         else if (exper.hasProperty(MolPropObservable::DELTAE0))
@@ -476,26 +475,6 @@ void ACTMol::forceEnergyMaps(MsgHandler                                         
     }
     if (!interCoords.empty())
     {
-        // Complicated way of combined multiple terms into one observable
-        std::map<InteractionType,  std::set<MolPropObservable>> combined = {
-            { InteractionType::ALLELEC, { MolPropObservable::ELECTROSTATICS,
-                                          MolPropObservable::INDUCTION,
-                                          MolPropObservable::INDUCTIONCORRECTION } },
-            { InteractionType::EXCHIND,  { MolPropObservable::EXCHANGE,
-                                           MolPropObservable::INDUCTION,
-                                           MolPropObservable::INDUCTIONCORRECTION } },
-            { InteractionType::EXCHDISP, { MolPropObservable::EXCHANGE,
-                                           MolPropObservable::DISPERSION } }
-        };
-        if (!separateInductionCorrection)
-        {
-            // The induction correction is summed into the ACT induction
-            // (see ForceComputer::computeInteraction), so the QM reference
-            // should include it as well.
-            combined.insert({ InteractionType::INDUCTION,
-                              { MolPropObservable::INDUCTION,
-                                MolPropObservable::INDUCTIONCORRECTION } });
-        }
         // The conformations of the molecule, which hold the reference data
         // for training, are replaced by computeInteraction. Hence they are
         // restored afterwards.
@@ -514,50 +493,14 @@ void ACTMol::forceEnergyMaps(MsgHandler                                         
             ACTEnergyMap aemap;
             for (auto &ener : einter)
             {
-                std::set<MolPropObservable> mpos;
-                // Check whether one is enough or we have to look up multiple
-                const auto combine = combined.find(ener.first);
-                if (combine != combined.end())
-                {
-                    // Combine multiple QM observable
-                    for(const auto &mpo : combine->second)
-                    {
-                        mpos.insert(mpo);
-                    }
-                }
-                else
-                {
-                    // Find the correct QM observable
-                    for(const auto &ie : interE)
-                    {
-                        if (ie.second == ener.first)
-                        {
-                            mpos.insert(ie.first);
-                            break;
-                        }
-                    }
-                }
-                // Loop over sets of observable to combine QM data
-                double my_qm    = 0;
-                size_t foundQM  = 0;
-                for(const auto &mpo : mpos)
-                {
-                    if (exper.hasProperty(mpo))
-                    {
-                        auto &propvec = exper.propertyConst(mpo);
-                        if (propvec.size() != 1)
-                        {
-                            msghandler->fatal(gmx::formatString("Expected just one QM value per experiment for %s iso %zu", mpo_name(mpo), propvec.size()));
-                        }
-                        my_qm += propvec[0]->getValue();
-                        foundQM    += 1;
-                    }
-                }
                 //! \todo Store the interaction forces
                 ACTEnergy my_all(exper.id(), exper.datafile());
                 my_all.setACT(ener.second);
-                if (foundQM == mpos.size() ||
-                    (foundQM == mpos.size()-1 && !separateInductionCorrection))
+                // The same reference as in training: a term without
+                // data for this structure has none, which is not the same
+                // as a reference of zero.
+                double my_qm = 0;
+                if (qmReference(interQM[k], ener.first, separateInductionCorrection, &my_qm))
                 {
                     my_all.setQM(my_qm);
                 }

@@ -673,67 +673,6 @@ static const ForceReference *forceReference(ConformationData           *cdata,
     return &ref;
 }
 
-/*! \brief Find the QM reference energy for an interaction energy term
- * Some terms combine several QM observables. The induction correction
- * may be missing if it is not treated separately, in which case it is also
- * added to the induction.
- * \param[in]  eMap         The energies
- * \param[in]  itype        The term
- * \param[in]  sepIndCorr   Whether the induction correction is separate
- * \param[out] eqm          The QM reference
- * \return whether there is a QM reference
- */
-static bool qmReference(const ACTEnergyMap &eMap,
-                        InteractionType     itype,
-                        bool                sepIndCorr,
-                        double             *eqm)
-{
-    auto itICorr = InteractionType::INDUCTIONCORRECTION;
-    std::vector<InteractionType> terms;
-    switch (itype)
-    {
-    case InteractionType::ALLELEC:
-        terms = { InteractionType::ELECTROSTATICS, InteractionType::INDUCTION, itICorr };
-        break;
-    case InteractionType::EXCHIND:
-        terms = { InteractionType::EXCHANGE, InteractionType::INDUCTION, itICorr };
-        break;
-    case InteractionType::EXCHDISP:
-        terms = { InteractionType::EXCHANGE, InteractionType::DISPERSION };
-        break;
-    case InteractionType::INDUCTION:
-        if (sepIndCorr)
-        {
-            terms = { itype };
-        }
-        else
-        {
-            // The ACT induction includes the induction correction
-            terms = { itype, itICorr };
-        }
-        break;
-    default:
-        terms = { itype };
-    }
-    *eqm         = 0;
-    size_t found = 0;
-    for(auto t : terms)
-    {
-        const auto ee = eMap.find(t);
-        if (eMap.end() != ee && ee->second.haveQM())
-        {
-            *eqm  += ee->second.eqm();
-            found += 1;
-        }
-        else if (t == itICorr && !sepIndCorr && terms.size() > 1)
-        {
-            // Allowed to be missing
-            found += 1;
-        }
-    }
-    return found == terms.size();
-}
-
 /*! \brief Whether the reference data was made for these conformations and settings
  * \param[in] ref    The reference data
  * \param[in] cdata  The conformation data it belongs to

@@ -119,7 +119,9 @@ Table :ref:`tab-fitness` lists the supported observables and the corresponding c
    | -fc_deltahf  | The :math:`\Delta` HF part of the induction can be trained |
    |              | independently of the induction component. If this is used, |
    |              | this part should be subtracted from the induction to       |
-   |              | prevent double counting.                                   |
+   |              | prevent double counting. Without this option that part is  |
+   |              | added to the induction, of all compounds, both in training |
+   |              | and in the statistics and outliers that are printed.       |
    +--------------+------------------------------------------------------------+
    | -fc_bound    | Penalty for going outside bounds (see below).              |
    +--------------+------------------------------------------------------------+

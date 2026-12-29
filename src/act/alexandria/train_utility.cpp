@@ -1040,6 +1040,9 @@ void TrainForceFieldPrinter::writeMolpropsEnergies(MsgHandler          *msghandl
         std::vector<std::vector<std::pair<double, double> > >               forceMap;
         std::vector<std::pair<double, std::map<InteractionType, double> > > energyComponentMap;
         ACTEnergyMapVector                                                  interactionEnergyMap;
+        // Here each observable of a compound gets its ACT energy, so the
+        // induction correction is separate for the compounds that have
+        // it, independent of what was trained.
         mol->forceEnergyMaps(msghandler, pd, forceComp, &forceMap,
                              &energyMap, &interactionEnergyMap, &energyComponentMap,
                              mol->hasMolPropObservable(MolPropObservable::INDUCTIONCORRECTION));
@@ -1109,16 +1112,20 @@ void TrainForceFieldPrinter::printEnergyForces(MsgHandler                       
                                                alexandria::ACTMol                  *mol,
                                                iMolSelect                           ims,
                                                const gmx_output_env_t              *oenv,
-                                               bool                                 printAll)
+                                               bool                                 printAll,
+                                               bool                                 separateInductionCorrection)
 {
     std::vector<ACTEnergy>                                              energyMap;
     std::vector<std::vector<std::pair<double, double> > >               forceMap;
     std::vector<std::pair<double, std::map<InteractionType, double> > > energyComponentMap;
     ACTEnergyMapVector                                                  interactionEnergyMap;
+    // The induction correction as in training, not depending on the data
+    // of this compound, such that the statistics are those of the
+    // energies that were trained.
     mol->forceEnergyMaps(msghandler, pd, forceComp, &forceMap,
                          &energyMap, &interactionEnergyMap,
                          &energyComponentMap,
-                         mol->hasMolPropObservable(MolPropObservable::INDUCTIONCORRECTION));
+                         separateInductionCorrection);
     molEnergyMap_.insert({mol->getMolname(), energyMap});
     molInteractionEnergyMap_.insert({mol->getMolname(), interactionEnergyMap});
     if (diatomic_ && mol->nRealAtoms() == 2)
@@ -1573,6 +1580,11 @@ void TrainForceFieldPrinter::print(MsgHandler                  *msghandler,
 {
     const auto pd = sii->forcefield();
     int        n  = 0;
+    // Whether the induction correction is a term of its own, as in training
+    const bool sepIndCorr = sii->separateInductionCorrection(
+        std::any_of(actmol->begin(), actmol->end(),
+                    [](const ACTMol &mol)
+                    { return mol.hasMolPropObservable(MolPropObservable::INDUCTIONCORRECTION); }));
     std::map<iMolSelect, qtStats>                               lsq_charge, lsq_esp;
     std::map<iMolSelect, std::map<std::string, gmx_stats> >     lsqt;
     // The net charges of the atoms, with the charges of all their shells
@@ -1789,7 +1801,7 @@ void TrainForceFieldPrinter::print(MsgHandler                  *msghandler,
             {
                 const std::vector<std::string> tcout;
                 printEnergyForces(msghandler, &jtmol, pd, forceComp, sii->fittingTargetsConst(ims),
-                                  atomenergy, &(*mol), ims, oenv, printAll);
+                                  atomenergy, &(*mol), ims, oenv, printAll, sepIndCorr);
 
                 for(const auto &tout : tcout)
                 {

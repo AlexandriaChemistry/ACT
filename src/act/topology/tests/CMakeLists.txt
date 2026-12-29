@@ -41,6 +41,7 @@ gmx_add_unit_test(
     ${exename}
     # files with code for tests
     actmolLowTest.cpp
+    coordsEnergyTest.cpp
     symmetrizeChargesTest.cpp
     topologyCountsTest.cpp
     topologyTest.cpp

@@ -338,6 +338,28 @@ public:
         return tt->second;
     }
 
+    /*! \brief Whether the induction correction is an energy term of its own
+     * It is only if it is trained on, which takes a weight for it in the
+     * training set and reference data. If not, the induction correction is
+     * part of the induction energy, both that of ACT and the reference.
+     * The training and the statistics, correlation plots and lists of
+     * outliers that train_ff prints all use this, for all compounds,
+     * whether or not a compound has data for the induction correction.
+     * \param[in] haveInductionCorrectionData Whether any compound has
+     *                                        reference data for the induction correction
+     * \return whether to treat it separately
+     */
+    bool separateInductionCorrection(bool haveInductionCorrectionData) const
+    {
+        const auto itarget = targets_.find(iMolSelect::Train);
+        if (!haveInductionCorrectionData || targets_.end() == itarget)
+        {
+            return false;
+        }
+        const auto dhf = itarget->second.find(eRMS::DeltaHF);
+        return itarget->second.end() != dhf && dhf->second.weight() > 0;
+    }
+
     /*!
      * \brief get a pointer to a FittingTarget given a dataset choice and \f$ \chi^2 \f$ component
      * \param[in] ims The selection dataset
