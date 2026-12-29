@@ -2734,6 +2734,78 @@ TEST_F(PropertyDevComputerTest, ShellKeepSameEnergiesGpu)
     EXPECT_TRUE(compareShellKeep(&pd, make, true, 1e-5)) << "The GPU cannot compute these molecules";
 }
 
+// Test: The GPU memory that ForceComputer::measureGpuMemory finds for the
+// molecules, with which train_ff -lockstep 0 plans the processes, is what
+// they take while they are computed, not only once they are put on the GPU.
+// The shells kept, the state of the relaxation and the energies for the
+// deviations are made when the evaluations first need them, and were not
+// counted: nearly half as much again for a set of dimers with shells, with
+// which a training ran out of GPU memory. Only the tables of the deviations are
+// not in the measurement, and the shells at the start of the relaxation
+// are, which only the steps of the Monte Carlo chain use.
+TEST_F(PropertyDevComputerTest, MeasuredMemoryCoversEvaluationsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpu::useGpu() && !GMX_DOUBLE, "no GPU or double precision"))
+    {
+        return;
+    }
+    MsgHandler msghandler;
+    ForceField pd;
+    readForceField(fileManager().getInputFilePath("forcefields/PG-pol-ions.xml"), &pd);
+    ASSERT_TRUE(pd.polarizable());
+    const auto    mpFile = fileManager().getInputFilePath("molprop/ion-water.xml");
+    ForceComputer kept(1e-8, 100, pd.epsilonr());
+    ForceComputer fromCores(1e-8, 100, pd.epsilonr());
+    kept.setKeepShells(true);
+    fromCores.setKeepShells(false);
+    for (auto fc : { &kept, &fromCores })
+    {
+        fc->setGpuResident(true);
+        fc->setGpuReplicas(2);
+    }
+    auto mols = prepareMolecules(&msghandler, &pd, &kept, {}, mpFile);
+    ASSERT_FALSE(mols.empty());
+    double first = 0, replica = 0, firstCores = 0, replicaCores = 0, firstInduction = 0, replicaInduction = 0;
+    ASSERT_TRUE(kept.measureGpuMemory(&pd, pointers(&mols), false, false, &first, &replica))
+        << "The GPU cannot compute these molecules";
+    ASSERT_TRUE(fromCores.measureGpuMemory(&pd, pointers(&mols), false, false, &firstCores, &replicaCores));
+    ASSERT_TRUE(kept.measureGpuMemory(&pd, pointers(&mols), false, true, &firstInduction, &replicaInduction));
+    EXPECT_GT(replicaCores, 0);
+    // The shells kept of each replica
+    EXPECT_GT(first, firstCores);
+    EXPECT_GT(replica, replicaCores);
+    // The coordinates of the dimers instead of the energies and the shells at the start
+    EXPECT_NE(first, firstInduction);
+    EXPECT_NE(replica, replicaInduction);
+    // Both replicas as the evaluations get them
+    ASSERT_TRUE(kept.prepareGpuResident(&pd, pointers(&mols)));
+    auto gs = kept.gpuTrainingSystem();
+    ASSERT_NE(nullptr, gs);
+    ASSERT_EQ(2u, gs->nreplica());
+    const double prepared = gs->bytes();
+    EXPECT_LT(prepared, first + replica);
+    ForceEnergyDevComputer computer(sameTemperature({ eRMS::EPOT, eRMS::Interaction }, 0.0));
+    computer.setSeparateInductionCorrection(false);
+    std::map<eRMS, FittingTarget> targets;
+    for (auto erms : { eRMS::EPOT, eRMS::Interaction })
+    {
+        targets.insert({ erms, FittingTarget(erms, iMolSelect::Train) });
+        targets.find(erms)->second.setWeight(1);
+    }
+    ASSERT_TRUE(computer.setupGpuDeviations(&kept, pointers(&mols), targets, LossFunction::MSE));
+    // Twice, the second time from the shells kept
+    for (int i = 0; i < 2; i++)
+    {
+        ASSERT_TRUE(kept.computeGpuDeviations(&msghandler, &pd, pointers(&mols)));
+    }
+    const double used = gs->bytes();
+    EXPECT_GT(used, prepared);
+    // No more than measured, but for the tables of the deviations
+    EXPECT_LE(used, 1.02*(first + replica));
+    // And not much less: the shells at the start of the relaxation
+    EXPECT_GE(used, 0.9*(first + replica));
+}
+
 /*! \brief Replace the virtual sites of one kind in a force field by another kind
  * The sites keep their particles, such that molecules get sites of the
  * new kind where they had those of the old one. For kinds that the

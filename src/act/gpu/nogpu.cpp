@@ -138,6 +138,10 @@ size_t systemBytes(const System *)
     return 0;
 }
 
+void reserveEvaluation(System *, const EvaluationBuffers &)
+{
+}
+
 double deviceMemory()
 {
     return 0;

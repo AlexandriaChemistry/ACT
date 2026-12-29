@@ -217,16 +217,20 @@ private:
     void fitGpuReplicas(const ForceField *pd, const std::vector<ACTMol *> &allmols) const;
 
     /*! \brief Measure the GPU memory of the molecules with one replica and of each further one
-     * The molecules are put on the GPU with one replica and with two.
+     * The molecules are put on the GPU with one replica and with two, each
+     * time with the buffers that the evaluations make when they first need
+     * them, see GpuTrainingSystem::reserveEvaluation: for dimers with
+     * shells nearly half as much again as the molecules themselves.
      * \param[in]  system  The system on the GPU to put them in
      * \param[in]  pd      The force field
      * \param[in]  allmols The molecules
+     * \param[in]  inductionCorrection Whether the induction correction will be computed, see setGpuInductionCorrection
      * \param[out] first   The memory with one replica in bytes
      * \param[out] replica The memory of one more replica in bytes, -1 if two do not fit
      * \return whether the GPU can compute the molecules
      */
     bool measureReplicas(GpuTrainingSystem *system, const ForceField *pd,
-                         const std::vector<ACTMol *> &allmols,
+                         const std::vector<ACTMol *> &allmols, bool inductionCorrection,
                          double *first, double *replica) const;
     //! Whether to keep the energies as the GPU gives them, see setKeepGpuEnergies
     bool           keepGpuEnergies_  = false;
@@ -260,6 +264,8 @@ private:
     mutable std::shared_ptr<GpuTrainingSystem> gpuSystem_;
     //! Whether the GPU computes the dipoles and quadrupoles, see setGpuMultipoles
     bool gpuMultipoles_ = false;
+    //! Whether the induction correction is computed, see setGpuInductionCorrection
+    bool gpuInductionCorrection_ = false;
 
     /*! \brief Compute the energies of relaxed shells on the GPU
      * As computeRelaxedEnergies, with all topologies and conformations on
@@ -624,12 +630,13 @@ private:
      * \param[in]  pd         The force field
      * \param[in]  allmols    The molecules
      * \param[in]  multipoles Whether the GPU will compute their multipoles, see setGpuMultipoles
+     * \param[in]  inductionCorrection Whether the induction correction will be computed, see setGpuInductionCorrection
      * \param[out] first      The memory with one replica in bytes
      * \param[out] replica    The memory of each further replica in bytes
      * \return whether the GPU can compute the molecules and their memory is known
      */
     bool measureGpuMemory(const ForceField *pd, const std::vector<ACTMol *> &allmols,
-                          bool multipoles, double *first, double *replica) const;
+                          bool multipoles, bool inductionCorrection, double *first, double *replica) const;
 
     /*! \brief Set the GPU memory that this process may use
      * With several replicas, as many are put on the GPU as fit, at the
@@ -757,6 +764,14 @@ private:
      * \param[in] multipoles Whether it does
      */
     void setGpuMultipoles(bool multipoles) { gpuMultipoles_ = multipoles; }
+
+    /*! \brief Whether the evaluations compute the induction correction, the separateInductionCorrection of computeRelaxedEnergies
+     * Only for the GPU memory that the molecules take, see measureGpuMemory:
+     * the coordinates of the dimers are saved then, and the processor
+     * computes the deviations.
+     * \param[in] inductionCorrection Whether they do
+     */
+    void setGpuInductionCorrection(bool inductionCorrection) { gpuInductionCorrection_ = inductionCorrection; }
 
     //! \return Whether the GPU computes the dipoles and quadrupoles, of each replica, if it computes the molecules
     bool gpuMultipoles() const { return gpuMultipoles_ && useGpuResident() && !gpuResidentUnavailable_; }

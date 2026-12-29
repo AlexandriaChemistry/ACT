@@ -201,6 +201,21 @@ public:
     //! \return the memory that the molecules take on the GPU in bytes, see gpu::systemBytes
     size_t bytes() const;
 
+    /*! \brief Make the buffers on the GPU that the evaluations make when they first need them
+     * After prepare, such that bytes counts what the molecules take while
+     * they are computed, see gpu::reserveEvaluation: the shells kept, the
+     * state of the relaxation, and either the energies before and after it
+     * for the deviations, with the shells at its start for the steps of
+     * the Monte Carlo chain, or the coordinates of the dimers that the
+     * induction correction saves. The tables of setDeviations and setChain
+     * are not made, they are small.
+     * \param[in] keepShells          Whether the shells are kept, see keepShells
+     * \param[in] relaxIterations     The most iterations of relax
+     * \param[in] inductionCorrection Whether the induction correction is computed, see saveDimers,
+     *                                without deviations and chain on the GPU
+     */
+    void reserveEvaluation(bool keepShells, int relaxIterations, bool inductionCorrection);
+
     /*! \brief Copy the parameters of the topologies to the GPU, and generate the charges there
      * All replicas get the same parameters.
      * \param[in] pd The force field

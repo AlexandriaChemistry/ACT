@@ -4730,6 +4730,7 @@ GpuTrainingSystem::~GpuTrainingSystem() = default;
 bool GpuTrainingSystem::prepare(const ForceField *, const std::vector<ACTMol *> &, double, bool, const ForceComputer *, size_t) { return false; }
 size_t GpuTrainingSystem::nreplica() const { return 1; }
 size_t GpuTrainingSystem::bytes() const { return 0; }
+void GpuTrainingSystem::reserveEvaluation(bool, int, bool) {}
 void GpuTrainingSystem::updateParameters(const ForceField *, const ForceComputer *) {}
 void GpuTrainingSystem::stageParameters(size_t, const ForceField *, const ForceComputer *) {}
 void GpuTrainingSystem::uploadParameters(const ForceField *) {}
@@ -6125,6 +6126,31 @@ size_t GpuTrainingSystem::nreplica() const
 size_t GpuTrainingSystem::bytes() const
 {
     return gpu::systemBytes(impl_->system);
+}
+
+void GpuTrainingSystem::reserveEvaluation(bool keepShells, int relaxIterations, bool inductionCorrection)
+{
+    const auto            &im = *impl_;
+    gpu::EvaluationBuffers buffers;
+    buffers.relaxIterations = relaxIterations;
+    buffers.keptShells      = keepShells;
+    // The dimers, see saveDimers
+    std::vector<char>      saved(im.blocks.size(), 0);
+    if (inductionCorrection)
+    {
+        for (size_t b = 0; b < im.blocks.size(); b++)
+        {
+            saved[b] = im.blocks[b].what == 2 ? 1 : 0;
+        }
+        buffers.saved = saved.data();
+    }
+    else
+    {
+        // The deviations, and the steps of the chain, see ForceComputer::chainEvaluateGpu
+        buffers.fixedEnergies = true;
+        buffers.shellStart    = true;
+    }
+    gpu::reserveEvaluation(im.system, buffers);
 }
 
 void GpuTrainingSystem::updateParameters(const ForceField *pd, const ForceComputer *fc)
