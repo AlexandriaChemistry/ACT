@@ -1621,6 +1621,11 @@ struct ChainMolecule
     //! conformations that did not converge add to its bound, see
     //! blockShellFailures and ChainSystem::shellFailurePenalty
     int32_t  shellBlocks[3] = { -1, -1, -1 };
+    /*! The weight of the molecule in the selection: each of its pairs of
+     * weight and loss is multiplied by it when it is added to a term, as
+     * addMoleculeIncrease in devcomputer.h. The sets kept are without it.
+     */
+    double   weight      = 1;
 };
 
 //! The bound of the charge of a particle and those that are added to it

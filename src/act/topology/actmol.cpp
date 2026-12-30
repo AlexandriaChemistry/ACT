@@ -1786,6 +1786,7 @@ CommunicationStatus ACTMol::BroadCast(const CommunicationRecord *cr, int root, M
         int ims = static_cast<int>(dataset_type_);
         cr->bcast(&ims, comm);
         set_datasetType(static_cast<iMolSelect>(ims));
+        cr->bcast(&weight_, comm);
     }
     return cs;
 }

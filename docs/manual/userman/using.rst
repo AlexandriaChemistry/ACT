@@ -155,6 +155,14 @@ The ACT contains a number of specific file formats, in principle all of them gen
     water#water|Train
     ethanol#ethanol|Train
 
+  A line may have a third field with the weight of the compound in the training, a number that is zero or larger. The compound then counts as if it were in its data set that many times (Sec. :ref:`sec-compound-weights`), without the field the weight is one. A compound with weight zero is not used::
+
+    water#ethanol|Test
+    water#water|Train|50
+    ethanol#ethanol|Train|2.5
+
+  Programs other than *train_ff* that read a selection file do not use the weights.
+
 * Force field file, with *.xml* extension. 
 * Molprop file, with *.xml* extension.
 

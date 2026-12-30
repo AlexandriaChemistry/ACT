@@ -1094,6 +1094,136 @@ TEST_F(TrainFFMpiTest, MCMCHelpers)
     runAndCheck("halgren-PG.xml", "booze-mono", options, 0);
 }
 
+/*! \brief The components of chi squared of the initial parameters of the training set
+ * \param[in] log The lines of the log file
+ * \return for each component but the total its chi squared and its total weight
+ */
+static std::map<std::string, std::pair<double, double>> trainComponents(const std::vector<std::string> &log)
+{
+    std::map<std::string, std::pair<double, double>> values;
+    bool                                             reading = false;
+    for (const auto &line : log)
+    {
+        if (line.find("initial parameter vector chi2 components") != std::string::npos)
+        {
+            reading = true;
+        }
+        else if (reading && line.find("weighted:") != std::string::npos)
+        {
+            std::istringstream iss(line);
+            std::string        name, tw, fc, weighted, ims;
+            double             chi2, total, force, product;
+            if ((iss >> name >> chi2 >> tw >> total >> fc >> force >> weighted >> product >> ims) &&
+                ims == "Train" && name != "TOT")
+            {
+                values[name] = { chi2, total };
+            }
+        }
+        else if (reading && line.rfind("TOT", 0) == 0)
+        {
+            break;
+        }
+    }
+    return values;
+}
+
+/*! \brief A selection of the alcohol and water dimers with weights for the training compounds
+ * \param[in] fileManager The test files
+ * \param[in] label       For the name of the file
+ * \param[in] first       The weight of the first training compound, none if empty
+ * \param[in] second      The same for the second one
+ * \return The selection file, written by the first process
+ */
+static std::string weightedSelection(gmx::test::TestFileManager *fileManager,
+                                     const std::string          &label,
+                                     const std::string          &first,
+                                     const std::string          &second)
+{
+    const auto selFile = fileManager->getTemporaryFilePath(label + ".dat");
+    if (gmx_node_rank() == 0)
+    {
+        std::ofstream sel(selFile);
+        sel << "methanol#water|Train" << (first.empty() ? "" : "|" + first) << "\n";
+        sel << "methanol#methanol|Train" << (second.empty() ? "" : "|" + second) << "\n";
+        sel << "water#water|Test\n";
+    }
+    trainfftest::barrier();
+    return selFile;
+}
+
+// Test: The weights of the compounds in the selection file reach the
+// processes that compute them (issue 1569): the chi squared and the total
+// weight of each component are the sums over the compounds of their weight
+// times their part, such that those with weight three for one training
+// compound and those with weight three for the other one add up to four
+// times the ones without weights, see TrainFFTest.SelectionWeights.
+TEST_F(TrainFFMpiTest, SelectionWeights)
+{
+    auto options = combine(gaOptions("MCMC", 1), mcmcOptions(1));
+    for (auto &o : options)
+    {
+        if (o.first == "-pop_size")
+        {
+            o.second = "2";
+        }
+        else if (o.first == "-ener_boltz_temp")
+        {
+            // The total weights are numbers of structures
+            o.second = "0";
+        }
+    }
+    options.emplace_back("-fit", "sigma epsilon");
+    options.emplace_back("-fc_allelec", "1");
+    options.emplace_back("-fc_exch", "1");
+    options.emplace_back("-fc_disp", "1");
+    options.emplace_back("-lockstep", "1");
+    const auto train = [this, &options](const std::string &label, const std::string &first, const std::string &second)
+    {
+        return trainfftest::runTrainFF(&fileManager(), label, "lj-pc.xml", "booze-inter", options, "",
+                                       weightedSelection(&fileManager(), label, first, second));
+    };
+    const auto plain  = train("mpi-weights-none", "", "");
+    const auto first  = train("mpi-weights-first", "3", "");
+    const auto second = train("mpi-weights-second", "", "3");
+    const auto same   = train("mpi-weights-same", "0.5", "0.5");
+    for (const auto *output : { &plain, &first, &second, &same })
+    {
+        EXPECT_EQ(0, output->status);
+    }
+    if (gmx_node_rank() == 0)
+    {
+        const auto p = trainComponents(plain.log);
+        const auto a = trainComponents(first.log);
+        const auto b = trainComponents(second.log);
+        const auto s = trainComponents(same.log);
+        ASSERT_FALSE(p.empty());
+        ASSERT_EQ(p.size(), a.size());
+        ASSERT_EQ(p.size(), b.size());
+        ASSERT_EQ(p.size(), s.size());
+        for (const auto &c : p)
+        {
+            SCOPED_TRACE(c.first);
+            const auto &pc = c.second;
+            const auto &ac = a.at(c.first);
+            const auto &bc = b.at(c.first);
+            const auto &sc = s.at(c.first);
+            EXPECT_GT(pc.second, 0);
+            EXPECT_NE(pc.second, ac.second);
+            EXPECT_NE(pc.second, bc.second);
+            EXPECT_DOUBLE_EQ(4*pc.second, ac.second + bc.second);
+            // The log has three decimals
+            EXPECT_NEAR(4*pc.first, ac.first + bc.first, 0.004 + 1e-9*pc.first);
+            EXPECT_DOUBLE_EQ(0.5*pc.second, sc.second);
+            EXPECT_NEAR(0.5*pc.first, sc.first, 0.001 + 1e-9*pc.first);
+        }
+        ASSERT_GT(plain.initialChi2, 0);
+        // The same weight for all changes nothing, the log has six digits
+        EXPECT_NEAR(plain.initialChi2, same.initialChi2, 1e-5*plain.initialChi2);
+        EXPECT_GT(std::abs(plain.initialChi2 - first.initialChi2), 1e-3*plain.initialChi2);
+    }
+    trainfftest::barrier();
+}
+
 // Test: As MCMCHelpers, with the charges of hydrogen fluoride generated
 // from the monomer and copied to the dimer, see -qcompound, which each
 // processor does for its own molecules. The reference data are from a run on
@@ -2121,6 +2251,110 @@ TEST_F(TrainFFMpiTest, ChainIncompleteGroupGpu)
         EXPECT_NEAR(chains.finalChi2, single.finalChi2, 2e-5*chains.finalChi2);
     }
     trainfftest::barrier();
+}
+
+// Test: The weights of the compounds in the selection file (issue 1569) on
+// the GPU, which multiplies the deviations of each molecule by its weight
+// when it adds them to chi squared, see gpu::ChainMolecule::weight. With
+// different weights for the two training compounds the Monte Carlo chain on
+// the GPU gives the result of the steps as separate evaluations
+// (ACT_NO_GPU_CHAIN), where the processor adds the deviations of the GPU,
+// and the processor alone finds the same chi squared for the first
+// parameters, within single precision, which differs from the one without
+// weights. For a polarizable model with the interaction energies of dimers
+// and the bounds of the charges, and for a model without shells with the
+// potential energies and forces of monomers.
+TEST_F(TrainFFMpiTest, SelectionWeightsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    struct Case
+    {
+        //! For the names of the files
+        std::string label;
+        //! The force field, the compounds and their molprop file, that of the compounds if empty
+        std::string forceField;
+        std::string molName;
+        std::string mpFile;
+        //! The selection with and without weights
+        std::string weighted;
+        std::string plain;
+        //! The options
+        Options     options;
+    };
+    std::vector<Case> cases;
+    {
+        Case c = { "weights-pol", "alc-pol-wbh.xml", "booze-inter", "",
+                   weightedSelection(&fileManager(), "gpu-weights-pol", "3", "0.4"),
+                   weightedSelection(&fileManager(), "gpu-weights-pol-plain", "", ""),
+                   polarizableOptions(12, 2, "charge") };
+        c.options.emplace_back("-noshell_keep", "");
+        c.options.emplace_back("-n_elites", "2");
+        c.options.emplace_back("-lockstep", "4");
+        cases.push_back(c);
+    }
+    {
+        const Case c = { "weights-noshells", "ACS-g1.xml", "booze-mono", hydrogenMonomers(&fileManager()),
+                   fileManager().getTemporaryFilePath("gpu-weights-mono.dat"),
+                   fileManager().getTemporaryFilePath("gpu-weights-mono-plain.dat"),
+                   { { "-seed", "219463979" }, { "-v", "3" }, { "-optimizer", "HYBRID" }, { "-pop_size", "6" },
+                     { "-max_generations", "1" }, { "-norandom_init", "" }, { "-n_crossovers", "1" },
+                     { "-max_iter", "2" }, { "-temp", "0.025" }, { "-fc_epot", "1" }, { "-fc_force", "1" },
+                     { "-lockstep", "1" }, { "-fit", "kb bondlength kt angle sigma epsilon" } } };
+        if (gmx_node_rank() == 0)
+        {
+            std::ofstream weighted(c.weighted), plain(c.plain);
+            weighted << "methanol|Train|3\nethanol|Train|0.4\n";
+            plain << "methanol|Train\nethanol|Train\n";
+        }
+        trainfftest::barrier();
+        cases.push_back(c);
+    }
+    for (auto &c : cases)
+    {
+        SCOPED_TRACE(c.label);
+        // Its points would be chains as well, see SensitivityChainGpu
+        c.options.emplace_back("-sensitivity", "No");
+        const auto train = [this, &c](const std::string &label, const std::string &selFile)
+        {
+            return trainfftest::runTrainFF(&fileManager(), c.label + label, c.forceField, c.molName,
+                                           c.options, c.mpFile, selFile);
+        };
+        const auto chain = train("-1", c.weighted);
+        setenv("ACT_NO_GPU_CHAIN", "1", 1);
+        const auto steps = train("-2", c.weighted);
+        unsetenv("ACT_NO_GPU_CHAIN");
+        const auto plain     = train("-3", c.plain);
+        const bool gpuBefore = gpu::setUseGpu(false);
+        const auto processor = train("-4", c.weighted);
+        (void) gpu::setUseGpu(gpuBefore);
+        for (const auto *output : { &chain, &steps, &plain, &processor })
+        {
+            EXPECT_EQ(0, output->status);
+        }
+        if (gmx_node_rank() == 0)
+        {
+            EXPECT_GT(gpuChainCalls(chain.log), 0) << "The GPU chain did not run";
+            EXPECT_EQ(0, gpuChainCalls(steps.log)) << "The GPU chain ran";
+            EXPECT_EQ(0, gpuChainCalls(processor.log)) << "The GPU chain ran";
+            for (const auto *output : { &chain, &steps, &processor })
+            {
+                EXPECT_TRUE(logHas(*output, "2 Train and 0 Test compounds have a weight that is not one"));
+            }
+            ASSERT_GT(chain.finalChi2, 0);
+            // The log has six significant digits
+            EXPECT_NEAR(chain.finalChi2, steps.finalChi2, 2e-5*chain.finalChi2);
+            ASSERT_GT(processor.initialChi2, 0);
+            EXPECT_NEAR(processor.initialChi2, chain.initialChi2, 1e-4*processor.initialChi2);
+            EXPECT_NEAR(processor.initialChi2, steps.initialChi2, 1e-4*processor.initialChi2);
+            // The weights matter
+            ASSERT_GT(plain.initialChi2, 0);
+            EXPECT_GT(std::abs(plain.initialChi2 - chain.initialChi2), 1e-2*plain.initialChi2);
+        }
+        trainfftest::barrier();
+    }
 }
 
 // Test: The molecules whose parameters did not change are not computed again

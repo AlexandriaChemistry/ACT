@@ -32,6 +32,8 @@
  * \author David van der Spoel <david.vanderspoel@icm.uu.se>
  */
 
+#include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -42,6 +44,8 @@
 #include "act/basics/dataset.h"
 #include "act/molprop/molprop.h"
 #include "act/utility/stringutil.h"
+#include "gromacs/utility/exceptions.h"
+#include "gromacs/utility/stringutil.h"
 #include "gromacs/utility/textreader.h"
 #include "molselect.h"
 
@@ -50,9 +54,43 @@ namespace alexandria
 
 void MolSelect::addOne(const std::string &iupac,
                        int                index,
-                       iMolSelect         ims)
+                       iMolSelect         ims,
+                       double             weight)
 {
-    ims_.emplace_back(iupac, ims, index);
+    ims_.emplace_back(iupac, ims, index, weight);
+}
+
+/*! \brief The weight of a compound in a selection file
+ * \param[in]  field  The text of the third field of the line
+ * \param[out] weight The weight
+ * \return Whether the text is a number that is finite and not negative,
+ *         nothing but white space may come before or after it
+ */
+static bool readWeight(const std::string &field, double *weight)
+{
+    // A decimal number, with or without exponent: no hexadecimal numbers,
+    // infinity or the like, which strtod reads as well
+    if (field.find_first_not_of("0123456789+-.eE \t\r") != std::string::npos)
+    {
+        return false;
+    }
+    const char *start = field.c_str();
+    char       *end   = nullptr;
+    const double w    = std::strtod(start, &end);
+    if (end == start)
+    {
+        return false;
+    }
+    while (*end != '\0' && std::isspace(static_cast<unsigned char>(*end)))
+    {
+        end++;
+    }
+    if (*end != '\0' || !std::isfinite(w) || w < 0)
+    {
+        return false;
+    }
+    *weight = w;
+    return true;
 }
 
 void MolSelect::read(const char *fn)
@@ -68,19 +106,32 @@ void MolSelect::read(const char *fn)
             tmp.erase(tmp.length()-1);
         }
         auto ptr = split(tmp, '|');
-        if ((ptr.size() == 2) && (ptr[0].length() > 1)
+        if ((ptr.size() == 2 || ptr.size() == 3) && (ptr[0].length() > 1)
             && (ptr[1].length() > 1))
         {
             iMolSelect status;
-            if (name2molselect(ptr[1], &status))
-            {
-                addOne(ptr[0], index++, status);
-            }
-            else
+            if (!name2molselect(ptr[1], &status))
             {
                 fprintf(stderr, "Unknown status '%s' for molecule %s on line %d in file %s\n",
                         ptr[1].c_str(), ptr[0].c_str(), index, fn);
+                continue;
             }
+            double weight = 1.0;
+            if (ptr.size() == 3)
+            {
+                if (!readWeight(ptr[2], &weight))
+                {
+                    GMX_THROW(gmx::InvalidInputError(gmx::formatString("The weight '%s' of %s in selection file %s is not a number that is zero or larger",
+                                                                       ptr[2].c_str(), ptr[0].c_str(), fn).c_str()));
+                }
+                if (weight == 0 && status != iMolSelect::Ignore)
+                {
+                    fprintf(stderr, "The weight of %s in selection file %s is zero, it is ignored instead of used for %s\n",
+                            ptr[0].c_str(), fn, ptr[1].c_str());
+                    status = iMolSelect::Ignore;
+                }
+            }
+            addOne(ptr[0], index++, status, weight);
         }
         else
         {
@@ -142,6 +193,18 @@ bool MolSelect::index(const std::string &iupac, int *index) const
     return true;
 }
 
+bool MolSelect::weight(const std::string &iupac, double *weight) const
+{
+    auto imi = findIupac(iupac);
+
+    if (!imi)
+    {
+        return false;
+    }
+    *weight = imi->weight();
+    return true;
+}
+
 void MolSelect::bcast(const CommunicationRecord *cr)
 {
     std::map<iMolSelect, int> mmm = {
@@ -167,6 +230,8 @@ void MolSelect::bcast(const CommunicationRecord *cr)
             cr->bcast(&index, cr->comm_world());
             int ims = mmm[ims_[i].status()];
             cr->bcast(&ims, cr->comm_world());
+            double weight = ims_[i].weight();
+            cr->bcast(&weight, cr->comm_world());
         }
     }
     else
@@ -180,8 +245,10 @@ void MolSelect::bcast(const CommunicationRecord *cr)
             int         ims, index;
             cr->bcast(&index, cr->comm_world());
             cr->bcast(&ims, cr->comm_world());
+            double      weight;
+            cr->bcast(&weight, cr->comm_world());
             iMolSelect  status = rmm[ims];
-            addOne(iupac, index, status);
+            addOne(iupac, index, status, weight);
         }
     }
 }

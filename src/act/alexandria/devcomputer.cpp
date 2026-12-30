@@ -73,6 +73,13 @@
 namespace alexandria
 {
 
+void addMoleculeIncrease(FittingTarget *target, double molWeight, double weight, double loss)
+{
+    // The products are not fused with the sums, see CMakeLists.txt: the GPU
+    // stores them before it adds them, see gpu::ChainView::gatherPair
+    target->increase(molWeight*weight, molWeight*loss);
+}
+
 double boltzmannWeight(double earg)
 {
     // The largest argument: exp(-708) is 3.3e-308, the last one above the
@@ -103,8 +110,9 @@ void BoundsDevComputer::calcDeviation(MsgHandler                    *,
     }
     for(auto mol : actmols)
     {
-        mytarget->second.increase(1, moleculeBound(mol, cachedBounds(mol, forcefield), lossFunction) +
-                                  shellFailurePenalty*mol->shellFailures());
+        addMoleculeIncrease(&mytarget->second, mol->weight(), 1,
+                            moleculeBound(mol, cachedBounds(mol, forcefield), lossFunction) +
+                            shellFailurePenalty*mol->shellFailures());
     }
 }
 
@@ -256,7 +264,7 @@ void EspDevComputer::calcDeviation(MsgHandler                    *msghandler,
     for (auto actmol : actmols)
     {
         const auto inc = moleculeIncrease(msghandler, forceComputer, actmol, forcefield);
-        ft->second.increase(inc.weight, inc.loss);
+        addMoleculeIncrease(&ft->second, actmol->weight(), inc.weight, inc.loss);
     }
 }
 
@@ -309,7 +317,7 @@ void PolarDevComputer::calcDeviation(MsgHandler                    *msghandler,
                 ndiff += 1;
             }
         }
-        (*targets).find(eRMS::Polar)->second.increase(ndiff, diff2);
+        addMoleculeIncrease(&(*targets).find(eRMS::Polar)->second, actmol->weight(), ndiff, diff2);
     }
 }
 
@@ -405,7 +413,7 @@ void MultiPoleDevComputer::calcDeviation(MsgHandler                    *msghandl
     for (auto actmol : actmols)
     {
         const auto inc = moleculeIncrease(msghandler, forceComputer, actmol, forcefield, lossFunction);
-        ft->second.increase(inc.weight, inc.loss);
+        addMoleculeIncrease(&ft->second, actmol->weight(), inc.weight, inc.loss);
     }
 }
 
@@ -466,7 +474,7 @@ void HarmonicsDevComputer::calcDeviation(MsgHandler                    *msghandl
                     {
                         delta += loss(lossFunction, 1, frequencies[k]-ref_freqs[k]);
                     }
-                    (*targets).find(eRMS::FREQUENCY)->second.increase(1, delta);
+                    addMoleculeIncrease(&(*targets).find(eRMS::FREQUENCY)->second, actmol->weight(), 1, delta);
                 }
             }
             break;
@@ -485,7 +493,7 @@ void HarmonicsDevComputer::calcDeviation(MsgHandler                    *msghandl
                     {
                         delta += loss(lossFunction, 1, intensities[k]-ref_intens[k]);
                     }
-                    (*targets).find(eRMS::INTENSITY)->second.increase(1, delta);
+                    addMoleculeIncrease(&(*targets).find(eRMS::INTENSITY)->second, actmol->weight(), 1, delta);
                 }
             }
             break;
@@ -881,7 +889,7 @@ void ForceEnergyDevComputer::calcDeviation(MsgHandler                     *msgha
     {
         increases.clear();
         moleculeIncreases(msghandler, actmol, *targets, lossFunction, &increases);
-        addIncreases(increases, targets);
+        addIncreases(increases, actmol->weight(), targets);
     }
 }
 
@@ -905,6 +913,7 @@ void ForceEnergyDevComputer::sumIncreases(std::vector<TargetIncrease> *increases
 }
 
 void ForceEnergyDevComputer::addIncreases(const std::vector<TargetIncrease> &increases,
+                                          double                             molWeight,
                                           std::map<eRMS, FittingTarget>     *targets)
 {
     auto last = targets->end();
@@ -914,7 +923,7 @@ void ForceEnergyDevComputer::addIncreases(const std::vector<TargetIncrease> &inc
         {
             last = targets->find(inc.rms);
         }
-        last->second.increase(inc.weight, inc.loss);
+        addMoleculeIncrease(&last->second, molWeight, inc.weight, inc.loss);
     }
 }
 
@@ -1389,19 +1398,22 @@ void ForceEnergyDevComputer::gpuTargets(const std::map<eRMS, FittingTarget> &tar
 }
 
 void ForceEnergyDevComputer::addGpuDeviations(const std::vector<const GpuMoleculeDeviations *> &molecules,
+                                              const std::vector<double>                        &molWeights,
                                               std::map<eRMS, FittingTarget>                    *targets) const
 {
-    // In the order of GpuTrainingSystem::deviationSums
+    // In the order of GpuTrainingSystem::deviationSums. The sums of each
+    // molecule are multiplied by its weight, as addMoleculeIncrease.
     auto et = energyTargets(*targets);
     for (size_t j = 0; j < et.rms.size(); j++)
     {
         double sw = 0, sl = 0;
-        for (const auto *dev : molecules)
+        for (size_t m = 0; m < molecules.size(); m++)
         {
+            const auto *dev = molecules[m];
             if (dev->dimer)
             {
-                sw += dev->targets[2*j];
-                sl += dev->targets[2*j + 1];
+                sw += molWeights[m]*dev->targets[2*j];
+                sl += molWeights[m]*dev->targets[2*j + 1];
             }
         }
         targets->find(et.rms[j])->second.increase(sw, sl);
@@ -1413,8 +1425,9 @@ void ForceEnergyDevComputer::addGpuDeviations(const std::vector<const GpuMolecul
         // gpu::ChainView::gatherPair, since the sum over all conformations of
         // all molecules in each step took most of its time
         double sw = 0, sl = 0;
-        for (const auto *dev : molecules)
+        for (size_t m = 0; m < molecules.size(); m++)
         {
+            const auto *dev = molecules[m];
             if (!dev->epot)
             {
                 continue;
@@ -1425,8 +1438,8 @@ void ForceEnergyDevComputer::addGpuDeviations(const std::vector<const GpuMolecul
                 mw += dev->epotTerms[c];
                 ml += dev->epotTerms[c + 1];
             }
-            sw += mw;
-            sl += ml;
+            sw += molWeights[m]*mw;
+            sl += molWeights[m]*ml;
         }
         targets->find(eRMS::EPOT)->second.increase(sw, sl);
     }
@@ -1434,11 +1447,12 @@ void ForceEnergyDevComputer::addGpuDeviations(const std::vector<const GpuMolecul
     {
         // Each molecule by itself, as calcDeviation
         auto &force = targets->find(eRMS::Force2)->second;
-        for (const auto *dev : molecules)
+        for (size_t m = 0; m < molecules.size(); m++)
         {
+            const auto *dev = molecules[m];
             if (dev->force)
             {
-                force.increase(dev->forceWeight, dev->forceLoss);
+                addMoleculeIncrease(&force, molWeights[m], dev->forceWeight, dev->forceLoss);
             }
         }
     }
@@ -1498,7 +1512,7 @@ bool ForceEnergyDevComputer::calcDeviationCompact(const ForceComputer           
             const std::vector<ActAtom> *atoms = nullptr;
             const auto *cdata = forceConformations(actmol, &atoms);
             calc_force_loss(nullptr, actmol->getMolname(), *atoms, cdata, lossFunction, &weight, &loss);
-            tf->second.increase(weight, loss);
+            addMoleculeIncrease(&tf->second, actmol->weight(), weight, loss);
         }
         if (doInter)
         {
@@ -1532,7 +1546,7 @@ bool ForceEnergyDevComputer::calcDeviationCompact(const ForceComputer           
             }
             for (size_t j = 0; j < rmsE.size(); j++)
             {
-                targets->find(rmsE[j].rms)->second.increase(weight[j], losses[j]);
+                addMoleculeIncrease(&targets->find(rmsE[j].rms)->second, actmol->weight(), weight[j], losses[j]);
             }
         }
         if (doEpot)
@@ -1567,7 +1581,7 @@ bool ForceEnergyDevComputer::calcDeviationCompact(const ForceComputer           
                     ml += w[i] * loss(lossFunction, 1, eqm[i]-epot->act[i]);
                 }
             }
-            te->second.increase(mw, ml);
+            addMoleculeIncrease(&te->second, actmol->weight(), mw, ml);
         }
     }
     return true;

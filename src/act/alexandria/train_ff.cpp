@@ -1648,9 +1648,17 @@ int train_ff(int argc, char *argv[])
         if (tw)
         {
             print_header(tw, pargs, filenms);
-            tw->writeStringFormatted("Found %d Train and %d Test compounds in %s\n\n",
+            tw->writeStringFormatted("Found %d Train and %d Test compounds in %s\n",
                                      gms.count(iMolSelect::Train), gms.count(iMolSelect::Test),
                                      opt2fn("-sel", filenms.size(), filenms.data()));
+            const int nweighted[2] = { gms.countWeighted(iMolSelect::Train), gms.countWeighted(iMolSelect::Test) };
+            if (nweighted[0] + nweighted[1] > 0)
+            {
+                // See ACTMol::weight
+                tw->writeStringFormatted("%d Train and %d Test compounds have a weight that is not one: the weights and losses of their deviations are multiplied by it in chi squared, the statistics of the deviations printed are without it.\n",
+                                         nweighted[0], nweighted[1]);
+            }
+            tw->writeStringFormatted("\n");
         }
         if (opt.msgHandler())
         {

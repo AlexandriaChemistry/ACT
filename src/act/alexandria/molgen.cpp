@@ -1196,6 +1196,7 @@ size_t MolGen::Read(MsgHandler                          *msghandler,
                 {
                     // Only include the compound if we have all data.
                     actmol.set_datasetType(sel.status());
+                    actmol.setWeight(sel.weight());
 
                     // actmol_ contains all molecules
                     actmol_.push_back(std::move(actmol));
