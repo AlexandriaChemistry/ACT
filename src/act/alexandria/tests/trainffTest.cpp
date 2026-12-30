@@ -1717,6 +1717,168 @@ TEST_F(TrainFFTest, FrequenciesAndForces)
     }
 }
 
+//! \return the points of each set in an xvg file with a correlation: reference and force field
+static std::vector<std::vector<std::pair<double, double>>> xvgPoints(const std::string &fileName)
+{
+    std::vector<std::vector<std::pair<double, double>>> sets;
+    std::vector<std::pair<double, double>>              current;
+    for (const auto &line : trainfftest::readLines(fileName))
+    {
+        if (line.empty() || line[0] == '@' || line[0] == '#')
+        {
+            continue;
+        }
+        if (line[0] == '&')
+        {
+            sets.push_back(current);
+            current.clear();
+            continue;
+        }
+        std::istringstream iss(line);
+        double             x, y;
+        EXPECT_TRUE(static_cast<bool>(iss >> x >> y)) << line;
+        current.emplace_back(x, y);
+    }
+    return sets;
+}
+
+// Test: The json output has the potential energy of each calculation of a
+// compound, with the data file, such that a point in the file of -epotcorr
+// can be traced to the structure it is of: the points of a data set in the
+// file are those of its compounds in the json output.
+TEST_F(TrainFFTest, PotentialEnergyPerCalculation)
+{
+    const auto epot   = fileManager().getTemporaryFilePath("epot.xvg");
+    const auto output = trainfftest::runTrainFF(&fileManager(), "epotcalc", "lj-pc-trained.xml", "booze-mono",
+                                                { { "-nooptimize", "" }, { "-fit", "kb" },
+                                                  { "-fc_epot", "1" }, { "-epotcorr", epot } });
+    ASSERT_EQ(0, output.status);
+    const auto legends = xvgSets(epot).second;
+    const auto sets    = xvgPoints(epot);
+    ASSERT_EQ(std::vector<std::string>({ "Train", "Test" }), legends);
+    ASSERT_EQ(legends.size(), sets.size());
+    std::map<std::string, std::vector<std::pair<double, double>>> found;
+    std::set<std::string>                                         keys;
+    const auto &molecules = output.json["train_ff"]["molecules"];
+    ASSERT_EQ(2u, molecules.size());
+    for (const auto &mol : molecules)
+    {
+        const auto name = mol["name"].get<std::string>();
+        ASSERT_TRUE(mol.contains("potential_energies")) << name;
+        const auto &energies = mol["potential_energies"];
+        EXPECT_GT(energies.size(), 1u) << name;
+        for (const auto &calc : energies.items())
+        {
+            // The key has the data file, which the molprop file has for one calculation
+            EXPECT_EQ(0u, calc.key().find("calculation-")) << calc.key();
+            EXPECT_GT(calc.key().size(), std::string("calculation-").size());
+            EXPECT_TRUE(keys.insert(name + " " + calc.key()).second) << calc.key();
+            ASSERT_TRUE(calc.value().contains("EPOT")) << calc.key();
+            const auto &pair = calc.value()["EPOT"];
+            found[mol["dataset"].get<std::string>()].emplace_back(trainfftest::jsonNumber(pair["QM"]),
+                                                                    trainfftest::jsonNumber(pair["ACT"]));
+            for (const auto &what : { "program", "method", "basisset" })
+            {
+                ASSERT_TRUE(calc.value().contains(what)) << calc.key();
+                EXPECT_FALSE(calc.value()[what].get<std::string>().empty()) << calc.key() << " " << what;
+            }
+        }
+    }
+    for (size_t s = 0; s < sets.size(); s++)
+    {
+        SCOPED_TRACE(legends[s]);
+        // The calculations of a compound are read in the order of their keys
+        auto mine = found[legends[s]];
+        auto file = sets[s];
+        std::sort(mine.begin(), mine.end());
+        std::sort(file.begin(), file.end());
+        ASSERT_EQ(file.size(), mine.size());
+        ASSERT_GT(mine.size(), 1u);
+        bool differ = false;
+        for (size_t i = 0; i < mine.size(); i++)
+        {
+            // The file has six digits
+            EXPECT_NEAR(file[i].first, mine[i].first, 1e-5*std::abs(mine[i].first) + 1e-5) << i;
+            EXPECT_NEAR(file[i].second, mine[i].second, 1e-5*std::abs(mine[i].second) + 1e-5) << i;
+            differ = differ || std::abs(mine[i].first - mine[0].first) > 1e-3;
+        }
+        // The structures have different energies, so that each is told from the others
+        EXPECT_TRUE(differ);
+    }
+
+}
+
+// Test: The json output tells for each compound with an electrostatic
+// potential where its points are in the file of -espcorr: the first point
+// and the number of points of each calculation in the series of its data
+// set, with the root mean square deviation over these points.
+TEST_F(TrainFFTest, EspPointsPerCompound)
+{
+    // Two compounds for training and two for testing, not in the order of the molprop file
+    const auto selection = fileManager().getTemporaryFilePath("esp-selection.dat");
+    {
+        std::ofstream out(selection);
+        out << "methanol|Train\n1-butanol|Test\nethanol|Train\n1-propanol|Test\n";
+    }
+    const auto esp    = fileManager().getTemporaryFilePath("esp.xvg");
+    const auto output = trainfftest::runTrainFF(&fileManager(), "esppoints", "ACS-g1.xml", "testAlcohol",
+                                                { { "-nooptimize", "" }, { "-fit", "kb" },
+                                                  { "-fc_esp", "1" }, { "-espcorr", esp } },
+                                                "", selection);
+    ASSERT_EQ(0, output.status);
+    const auto legends = xvgSets(esp).second;
+    const auto sets    = xvgPoints(esp);
+    ASSERT_EQ(std::vector<std::string>({ "Train", "Test" }), legends);
+    ASSERT_EQ(legends.size(), sets.size());
+    std::map<std::string, int> next, ncompound;
+    const auto &molecules = output.json["train_ff"]["molecules"];
+    ASSERT_EQ(4u, molecules.size());
+    for (const auto &mol : molecules)
+    {
+        const auto name    = mol["name"].get<std::string>();
+        const auto dataset = mol["dataset"].get<std::string>();
+        SCOPED_TRACE(name);
+        // Only this compound has an energy in the molprop file
+        EXPECT_EQ(name == "1-butanol", mol.contains("potential_energies"));
+        ASSERT_TRUE(mol.contains("esp"));
+        ASSERT_TRUE(mol["esp"].is_array());
+        ASSERT_EQ(1u, mol["esp"].size());
+        const auto &calc = mol["esp"][0];
+        EXPECT_NE(std::string::npos, calc["datafile"].get<std::string>().find(".log"));
+        EXPECT_EQ("B3LYP", calc["method"].get<std::string>());
+        EXPECT_EQ("aug-cc-pVTZ", calc["basisset"].get<std::string>());
+        EXPECT_EQ("ACM", calc["qtype"].get<std::string>());
+        const auto set = std::find(legends.begin(), legends.end(), dataset) - legends.begin();
+        ASSERT_LT(static_cast<size_t>(set), sets.size());
+        const int  first  = calc["first"].get<int>();
+        const int  points = calc["points"].get<int>();
+        // The compounds of a data set follow each other without gaps
+        EXPECT_EQ(next[dataset], first);
+        EXPECT_GT(points, 500);
+        ASSERT_LE(static_cast<size_t>(first + points), sets[set].size());
+        next[dataset]       = first + points;
+        ncompound[dataset] += 1;
+        // The deviation of this compound is that of its points in the file
+        double sum2 = 0;
+        for (int i = first; i < first + points; i++)
+        {
+            const double diff = sets[set][i].second - sets[set][i].first;
+            sum2 += diff*diff;
+        }
+        const double rmsd = trainfftest::jsonNumber(calc["rmsd"]["value"]);
+        EXPECT_EQ("kJ/mol e", calc["rmsd"]["unit"].get<std::string>());
+        EXPECT_GT(rmsd, 1);
+        EXPECT_NEAR(std::sqrt(sum2/points), rmsd, 1e-3*rmsd);
+    }
+    for (size_t s = 0; s < sets.size(); s++)
+    {
+        EXPECT_EQ(2, ncompound[legends[s]]) << legends[s];
+        EXPECT_EQ(sets[s].size(), static_cast<size_t>(next[legends[s]])) << legends[s];
+    }
+    // The compounds differ in size, so that a wrong order would show
+    EXPECT_NE(sets[0].size(), sets[1].size());
+}
+
 // Test: Without optimizing, structures that change much in the minimization
 // are written as well. With the crude starting force field methanol falls
 // apart.
