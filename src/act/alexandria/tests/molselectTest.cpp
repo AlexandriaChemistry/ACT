@@ -36,10 +36,10 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <string>
+#include <vector>
 
 #include "act/alexandria/molselect.h"
 #include "act/basics/dataset.h"
-#include "gromacs/utility/exceptions.h"
 #include "testutils/testfilemanager.h"
 
 
@@ -273,15 +273,38 @@ TEST(MolSelectTest, ReadZeroWeightIsIgnored)
     EXPECT_EQ(iMolSelect::Train, status);
 }
 
-// A weight that is not a number, not finite or negative stops the program
-TEST(MolSelectTest, ReadWrongWeightThrows)
+// A compound with a weight that is not a number, not finite or negative
+// is ignored, with a warning
+TEST(MolSelectTest, ReadWrongWeightIsIgnored)
 {
     gmx::test::TestFileManager fileManager;
-    for (const std::string weight : { "-1", "-0.5", "abc", "2x", "1,5", "nan", "inf", " ", "1 2" })
+    for (const std::string weight : { "-1", "-0.5", "abc", "2x", "1,5", "nan", "inf", " ", "1 2", "0x10" })
     {
-        EXPECT_THROW(readSelection(&fileManager, "water|Train\nethanol|Train|" + weight + "\n"),
-                     gmx::InvalidInputError) << "'" << weight << "'";
+        SCOPED_TRACE("'" + weight + "'");
+        testing::internal::CaptureStderr();
+        const auto ms       = readSelection(&fileManager, "water|Train\nethanol|Train|" + weight + "\nmethanol|Test|" + weight +
+                                            "\nmethane|Train|2\n");
+        const auto messages = testing::internal::GetCapturedStderr();
+        ASSERT_EQ(4U, ms.nMol());
+        EXPECT_EQ(2, ms.count(iMolSelect::Train));
+        EXPECT_EQ(0, ms.count(iMolSelect::Test));
+        EXPECT_EQ(2, ms.count(iMolSelect::Ignore));
+        EXPECT_EQ(1, ms.countWeighted(iMolSelect::Train));
+        iMolSelect status;
+        EXPECT_TRUE(ms.status("ethanol", &status));
+        EXPECT_EQ(iMolSelect::Ignore, status);
+        EXPECT_TRUE(ms.status("methanol", &status));
+        EXPECT_EQ(iMolSelect::Ignore, status);
+        EXPECT_TRUE(ms.status("methane", &status));
+        EXPECT_EQ(iMolSelect::Train, status);
+        // Which compounds, and why
+        EXPECT_EQ(std::vector<std::string>({ "ethanol", "methanol" }), ms.wrongWeights());
+        EXPECT_NE(std::string::npos, messages.find("Warning: the weight '" + weight + "' of ethanol")) << messages;
+        EXPECT_NE(std::string::npos, messages.find("ignored instead of used for Train")) << messages;
+        EXPECT_NE(std::string::npos, messages.find("ignored instead of used for Test")) << messages;
     }
+    // Nothing of the kind with weights that can be used
+    EXPECT_TRUE(readSelection(&fileManager, "water|Train|0\nethanol|Train|2\n").wrongWeights().empty());
     // More fields than three is not a line of a selection, as before
     const auto ms = readSelection(&fileManager, "water|Train\nethanol|Train|2|3\n");
     EXPECT_EQ(1U, ms.nMol());

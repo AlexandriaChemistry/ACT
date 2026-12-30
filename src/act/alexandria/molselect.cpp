@@ -44,8 +44,6 @@
 #include "act/basics/dataset.h"
 #include "act/molprop/molprop.h"
 #include "act/utility/stringutil.h"
-#include "gromacs/utility/exceptions.h"
-#include "gromacs/utility/stringutil.h"
 #include "gromacs/utility/textreader.h"
 #include "molselect.h"
 
@@ -121,10 +119,14 @@ void MolSelect::read(const char *fn)
             {
                 if (!readWeight(ptr[2], &weight))
                 {
-                    GMX_THROW(gmx::InvalidInputError(gmx::formatString("The weight '%s' of %s in selection file %s is not a number that is zero or larger",
-                                                                       ptr[2].c_str(), ptr[0].c_str(), fn).c_str()));
+                    // Not used, rather than used with a weight that was not meant
+                    fprintf(stderr, "Warning: the weight '%s' of %s in selection file %s is not a number that is zero or larger, it is ignored instead of used for %s\n",
+                            ptr[2].c_str(), ptr[0].c_str(), fn, ptr[1].c_str());
+                    weight = 1.0;
+                    status = iMolSelect::Ignore;
+                    wrongWeights_.push_back(ptr[0]);
                 }
-                if (weight == 0 && status != iMolSelect::Ignore)
+                else if (weight == 0 && status != iMolSelect::Ignore)
                 {
                     fprintf(stderr, "The weight of %s in selection file %s is zero, it is ignored instead of used for %s\n",
                             ptr[0].c_str(), fn, ptr[1].c_str());

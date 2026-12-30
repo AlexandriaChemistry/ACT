@@ -1658,6 +1658,18 @@ int train_ff(int argc, char *argv[])
                 tw->writeStringFormatted("%d Train and %d Test compounds have a weight that is not one: the weights and losses of their deviations are multiplied by it in chi squared, the statistics of the deviations printed are without it.\n",
                                          nweighted[0], nweighted[1]);
             }
+            if (!gms.wrongWeights().empty())
+            {
+                // Not used, such that no compound counts in another way than was meant
+                std::string names;
+                for (size_t i = 0; i < gms.wrongWeights().size() && i < 10; i++)
+                {
+                    names += (i > 0 ? ", " : "") + gms.wrongWeights()[i];
+                }
+                tw->writeStringFormatted("Warning: %zu compounds are ignored since their weight is not a number that is zero or larger: %s%s\n",
+                                         gms.wrongWeights().size(), names.c_str(),
+                                         gms.wrongWeights().size() > 10 ? " and others" : "");
+            }
             tw->writeStringFormatted("\n");
         }
         if (opt.msgHandler())

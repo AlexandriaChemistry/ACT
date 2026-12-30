@@ -144,7 +144,7 @@ where :math:`m` runs over the compounds of the data set and :math:`N_{i,m}` is t
 
 * Without the field the weight is one. The same weight for all compounds changes nothing.
 * Since a weight multiplies the data points of a compound, a compound with many data points, for instance many conformations, counts for more than one with few data points at the same weight.
-* A compound with weight zero is not used, as one with *Ignore*, and a message says so. A weight that is not a number or is negative is an error.
+* A compound with weight zero is not used, as one with *Ignore*, and a message says so. A compound with a weight that is not a number or is negative is not used either: the program gives a warning, also in the log file, and goes on without the compound.
 * The log file gives the weight of each compound and the number of compounds with a weight that is not one. The total weight (*TW*) of each component of :math:`\chi^2` in the log file is :math:`\sum_m w_m N_{i,m}`, which is the number of data points only if no weights are used. The statistics of the deviations, such as the RMSD, the lists of outliers and the correlation plots are not weighted.
 
 --------------------

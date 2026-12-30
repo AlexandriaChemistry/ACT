@@ -94,6 +94,8 @@ class MolSelect
 private:
     //! Vector of iMolSelect entries
     std::vector<IMolSelect> ims_;
+    //! The compounds that read() ignored since their weight could not be used
+    std::vector<std::string> wrongWeights_;
     //! Look up iupac
     const IMolSelect *findIupac(const std::string &iupac) const;
 public:
@@ -115,11 +117,17 @@ public:
      * a vertical bar, and optionally a third field with the weight of the
      * compound: the compound then counts as if it were in the data set
      * that many times, see ACTMol::weight. Without the field the weight is
-     * one. A compound with weight zero is ignored, with a message.
+     * one. A compound with weight zero is ignored, with a message, and so
+     * is a compound with a weight that is not a number or is negative,
+     * with a warning, see wrongWeights.
      * \param[in] filename The name of the file
-     * \throws gmx::InvalidInputError for a weight that is not a number or is negative
      */
     void read(const char *filename);
+
+    /*! \return the compounds that read() ignored since their weight is
+     * not a number or is negative, on the process that read the file
+     */
+    const std::vector<std::string> &wrongWeights() const { return wrongWeights_; }
     
     //! \return the number of molecules in the selection
     size_t nMol() const { return ims_.size(); }

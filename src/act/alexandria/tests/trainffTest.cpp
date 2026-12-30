@@ -1653,11 +1653,19 @@ TEST_F(TrainFFTest, SelectionWeights)
     EXPECT_GT(zero.initialChi2, 0);
     EXPECT_EQ(without.initialChi2, zero.initialChi2);
     EXPECT_EQ(componentValues(without.log, "Train"), componentValues(zero.log, "Train"));
-    // Weights that cannot be used
+    // A compound with a weight that cannot be used is ignored as well, with a warning
     for (const std::string bad : { "-1", "two", "2x", "nan", "inf", " " })
     {
-        EXPECT_THROW(train("weights-bad", { bad, "", "" }), gmx::InvalidInputError) << "'" << bad << "'";
+        SCOPED_TRACE("'" + bad + "'");
+        const auto wrong = train("weights-bad", { bad, "", "" });
+        ASSERT_EQ(0, wrong.status);
+        EXPECT_TRUE(logContains(wrong.log, "Found 1 Train and 1 Test compounds"));
+        EXPECT_TRUE(logContains(wrong.log, "Warning: 1 compounds are ignored since their weight is not a number that is zero or larger: " + compounds[0]));
+        EXPECT_FALSE(logContains(wrong.log, "Name: " + compounds[0] + ","));
+        EXPECT_EQ(without.initialChi2, wrong.initialChi2);
+        EXPECT_EQ(componentValues(without.log, "Train"), componentValues(wrong.log, "Train"));
     }
+    EXPECT_FALSE(logContains(zero.log, "ignored since their weight"));
 }
 
 //! \return the number of points and the legends of the sets in an xvg file
