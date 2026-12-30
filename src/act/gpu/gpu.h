@@ -768,6 +768,34 @@ void destroySystem(System *system);
  */
 size_t systemBytes(const System *system);
 
+/*! \brief The buffers that the operations on a system make when they first need them
+ * Next to these there are the tables of createDeviations and createChain,
+ * which are small compared to the particles.
+ */
+struct EvaluationBuffers
+{
+    //! The energies after and before the relaxation, at fixed places, see createDeviations
+    bool        fixedEnergies   = false;
+    //! The iterations of relaxBlocks, see RelaxSettings::maxIter, 0 if the shells are not relaxed
+    int         relaxIterations = 0;
+    //! Whether relaxBlocks starts from the forces on the shells, see RelaxSettings::shellStart, if the system can
+    bool        shellStart      = false;
+    //! For each block whether its coordinates are saved, see saveCoordinates, nullptr for none
+    const char *saved           = nullptr;
+    //! Whether the shells are kept, see keepShells
+    bool        keptShells      = false;
+};
+
+/*! \brief Make the buffers of the operations on a system now
+ * Such that systemBytes counts them: it then tells how much memory the
+ * system takes on the GPU while it is used, not only after createSystem.
+ * The operations find the buffers made.
+ * \param[in] system  The system, may be nullptr
+ * \param[in] buffers Which ones
+ * \throws OutOfMemory if the GPU has no memory left
+ */
+void reserveEvaluation(System *system, const EvaluationBuffers &buffers);
+
 //! \return the memory of the GPU of this process in bytes, 0 without GPU
 double deviceMemory();
 

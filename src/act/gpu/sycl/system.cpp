@@ -743,6 +743,92 @@ public:
         p = nullptr;
     }
 
+    /* The buffers that an operation makes when it first needs them. Each
+     * is made in one place here, such that reserveEvaluation makes the same
+     * ones ahead, for systemBytes to count them.
+     */
+
+    //! The shells kept, see keepShells
+    void needKeptShells()
+    {
+        if (!keptShells_ && nresetWork_ > 0)
+        {
+            keptShells_ = allocate<int64_t>(nx_);
+        }
+    }
+
+    //! The saved coordinates of a block, see saveCoordinates
+    void needSaved(size_t block)
+    {
+        if (!saved_[block])
+        {
+            const auto &b = blocksHost_[block];
+            saved_[block] = allocate<int64_t>(3*b.natom*b.stride);
+        }
+    }
+
+    /*! \brief The state of each fragment and the history of each slot in relaxBlocks
+     * \param[in] maxIter The number of iterations, those that slots may wait included
+     * \return whether there is anything to relax
+     */
+    bool needRelaxState(int maxIter)
+    {
+        // Without shells that move there is nothing to relax, as for a force
+        // field without polarization
+        if (nslotAll_ == 0 || nmovingPart_ == 0)
+        {
+            return false;
+        }
+        if (!state_)
+        {
+            state_ = allocate<FragmentState>(2*nslotAll_);
+        }
+        if (maxIter > maxIterAllocated_)
+        {
+            doneHistory_      = allocate<char>(maxIter*nslotAll_);
+            maxIterAllocated_ = maxIter;
+        }
+        return true;
+    }
+
+    //! The shells at the start of relaxBlocks, see RelaxSettings::shellStart
+    void needStartShells()
+    {
+        if (!startShells_)
+        {
+            startShells_ = allocate<int64_t>(3*std::max<uint64_t>(nmovingPart_, 1));
+        }
+    }
+
+    //! The slots left after a poll in relaxBlocks, see ActiveSlot
+    void needActiveSlots()
+    {
+        if (relaxActive_ && !activeSlots_)
+        {
+            activeSlots_ = allocate<ActiveSlot>(nslotAll_);
+        }
+    }
+
+    //! The energies after and before the relaxation at fixed places, see createDeviations
+    void needFixedEnergies()
+    {
+        if (fixedStart_)
+        {
+            return;
+        }
+        std::vector<uint64_t> start(nblock_ + 1, 0);
+        for (uint32_t b = 0; b < nblock_; b++)
+        {
+            const auto &db = blocksHost_[b];
+            start[b+1] = start[b] + static_cast<uint64_t>(db.nenergy)*pairEnergyTerms*db.stride;
+        }
+        fixedStart_     = allocate<uint64_t>(nblock_ + 1);
+        energiesAfter_  = allocate<double>(start[nblock_]);
+        energiesBefore_ = allocate<double>(start[nblock_]);
+        upload(fixedStart_, start.data(), nblock_ + 1);
+        queue_->wait_and_throw();
+    }
+
     //! Copy n elements to the device
     template <typename T>
     void upload(T *d, const T *h, size_t n)
@@ -2376,6 +2462,54 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
 size_t systemBytes(const System *system)
 {
     return system ? system->allocatedBytes_ : 0;
+}
+
+/*! \brief After how many iterations relaxBlocks asks the GPU whether all slots are done
+ * Asking waits for the GPU, not asking submits iterations that do nothing
+ * but look at each slot once all are done. For developers,
+ * ACT_GPU_RELAX_POLL sets the number of iterations.
+ */
+static int relaxPollInterval()
+{
+    static const int checkEvery = []()
+    {
+        const char *env = std::getenv("ACT_GPU_RELAX_POLL");
+        return env ? std::max(1, std::atoi(env)) : 2;
+    }();
+    return checkEvery;
+}
+
+void reserveEvaluation(System *sys, const EvaluationBuffers &buffers)
+{
+    if (!sys)
+    {
+        return;
+    }
+    if (buffers.fixedEnergies)
+    {
+        sys->needFixedEnergies();
+    }
+    // As relaxBlocks counts the iterations
+    if (buffers.relaxIterations > 0 &&
+        sys->needRelaxState(std::max(buffers.relaxIterations, 1) + relaxPollInterval()))
+    {
+        sys->needActiveSlots();
+        if (buffers.shellStart && sys->shellRowsComplete_)
+        {
+            sys->needStartShells();
+        }
+    }
+    for (size_t b = 0; buffers.saved && b < sys->nblock_; b++)
+    {
+        if (buffers.saved[b])
+        {
+            sys->needSaved(b);
+        }
+    }
+    if (buffers.keptShells)
+    {
+        sys->needKeptShells();
+    }
 }
 
 void destroySystem(System *system)
@@ -4802,10 +4936,7 @@ void keepShells(System *sys, const char *use, bool restore)
     {
         return;
     }
-    if (!sys->keptShells_)
-    {
-        sys->keptShells_ = sys->allocate<int64_t>(sys->nx_);
-    }
+    sys->needKeptShells();
     auto     dB = sys->blocks_;
     auto     dU = sys->deviceMask(use, sys->nblock_);
     auto     dX = sys->x_;
@@ -5033,31 +5164,12 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     *nFailed   = 0;
     auto *queue = sys->queue_;
     uint64_t nslotAll = sys->nslotAll_;
-    // Without shells that move there is nothing to relax, as for a force
-    // field without polarization
-    if (nslotAll == 0 || sys->nmovingPart_ == 0)
-    {
-        return;
-    }
-    if (!sys->state_)
-    {
-        sys->state_ = sys->allocate<FragmentState>(2*nslotAll);
-    }
-    // With polling, the GPU is asked whether all slots are done after every
-    // few iterations. Asking waits for the GPU, not asking submits iterations
-    // that do nothing but look at each slot once all are done. For
-    // developers, ACT_GPU_RELAX_POLL sets the number of iterations.
-    static const int checkEvery = []()
-    {
-        const char *env = std::getenv("ACT_GPU_RELAX_POLL");
-        return env ? std::max(1, std::atoi(env)) : 2;
-    }();
+    const int checkEvery = relaxPollInterval();
     // The iterations, and those that slots may wait, see below
     int maxIter = std::max(settings.maxIter, 1) + checkEvery;
-    if (maxIter > sys->maxIterAllocated_)
+    if (!sys->needRelaxState(maxIter))
     {
-        sys->doneHistory_      = sys->allocate<char>(maxIter*nslotAll);
-        sys->maxIterAllocated_ = maxIter;
+        return;
     }
 
     auto dB   = sys->blocks_;
@@ -5117,9 +5229,9 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                                "whose interactions are all in lists with shells");
     }
     auto dWant = sys->wantAtomForces_;
-    if (shellStart && !sys->startShells_)
+    if (shellStart)
     {
-        sys->startShells_ = sys->allocate<int64_t>(3*std::max<uint64_t>(sys->nmovingPart_, 1));
+        sys->needStartShells();
     }
     auto dStart = sys->startShells_;
     queue->memset(dDx, 0, sys->nx_*sizeof(float));
@@ -5348,10 +5460,7 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     char *hWant = shellStart ? sys->wantHost_.reserve(*queue, nslotAll) : nullptr;
     // After a poll, the slots left, over which the kernels of an iteration
     // run until the next, see ActiveSlot
-    if (sys->relaxActive_ && !sys->activeSlots_)
-    {
-        sys->activeSlots_ = sys->allocate<ActiveSlot>(nslotAll);
-    }
+    sys->needActiveSlots();
     auto     dAct            = sys->relaxActive_ ? sys->activeSlots_ : nullptr;
     uint32_t nactive         = 0;
     uint64_t activeShellWork = 0, activeMoveWork = 0;
@@ -6009,10 +6118,7 @@ void saveCoordinates(System *sys, size_t block)
 {
     const auto &b = sys->blocksHost_[block];
     size_t      n = 3*b.natom*b.stride;
-    if (!sys->saved_[block])
-    {
-        sys->saved_[block] = sys->allocate<int64_t>(n);
-    }
+    sys->needSaved(block);
     sys->queue_->memcpy(sys->saved_[block], sys->x_ + b.xOffset, n*sizeof(int64_t));
 }
 
@@ -6185,20 +6291,7 @@ void createDeviations(System *sys, const DeviationSystem &d)
     uint32_t nb    = sys->nblock_;
     uint64_t nconf = d.blockFirstConf[nb];
     // The energies at fixed places, as the blocks one after the other
-    if (!sys->fixedStart_)
-    {
-        std::vector<uint64_t> start(nb + 1, 0);
-        for (uint32_t b = 0; b < nb; b++)
-        {
-            const auto &db = sys->blocksHost_[b];
-            start[b+1] = start[b] + static_cast<uint64_t>(db.nenergy)*pairEnergyTerms*db.stride;
-        }
-        sys->fixedStart_     = sys->allocate<uint64_t>(nb + 1);
-        sys->energiesAfter_  = sys->allocate<double>(start[nb]);
-        sys->energiesBefore_ = sys->allocate<double>(start[nb]);
-        sys->upload(sys->fixedStart_, start.data(), nb + 1);
-        sys->queue_->wait_and_throw();
-    }
+    sys->needFixedEnergies();
     // The buffers of an earlier call
     sys->queue_->wait_and_throw();
     sys->release(sys->devTypes_);

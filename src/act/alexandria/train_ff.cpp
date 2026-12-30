@@ -485,11 +485,14 @@ void OptACM::layoutAfterRead()
         double first   = 0;
         double replica = 0;
         bool   known   = false;
+        // Whether the evaluations compute the induction correction, as ACMFitnessComputer::fillDevComputers
+        const bool inductionCorrection =
+            sii_->separateInductionCorrection(mg_.hasMolPropObservable(MolPropObservable::INDUCTIONCORRECTION));
         try
         {
             known = forceComp_->measureGpuMemory(sii_->forcefield(), mols,
                                                  ACMFitnessComputer::gpuMultipolesWanted(sii_),
-                                                 &first, &replica);
+                                                 inductionCorrection, &first, &replica);
         }
         catch (const gpu::OutOfMemory &)
         {

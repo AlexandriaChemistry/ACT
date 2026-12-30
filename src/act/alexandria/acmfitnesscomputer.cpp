@@ -2791,7 +2791,10 @@ void ACMFitnessComputer::fillDevComputers(MsgHandler *msghandler,
                                                     rmsName(b.first), b.second));
             }
         }
-        devcomp->setSeparateInductionCorrection(sii_->separateInductionCorrection(haveInductionCorrectionData));
+        const bool sepIndCorr = sii_->separateInductionCorrection(haveInductionCorrectionData);
+        devcomp->setSeparateInductionCorrection(sepIndCorr);
+        // For the GPU memory that the molecules take, see ForceComputer::measureGpuMemory
+        forceComp_->setGpuInductionCorrection(sepIndCorr);
         devComputers_.push_back(std::move(devcomp));
     }
     if (sii_->target(iMolSelect::Train, eRMS::FREQUENCY)->weight() > 0)

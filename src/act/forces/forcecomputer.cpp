@@ -1919,7 +1919,7 @@ size_t replicasOfEqualSets(size_t group, size_t fit)
 }
 
 bool ForceComputer::measureReplicas(GpuTrainingSystem *system, const ForceField *pd,
-                                    const std::vector<ACTMol *> &allmols,
+                                    const std::vector<ACTMol *> &allmols, bool inductionCorrection,
                                     double *first, double *replica) const
 {
     const double distance = shellMaxDistance(pd);
@@ -1930,11 +1930,15 @@ bool ForceComputer::measureReplicas(GpuTrainingSystem *system, const ForceField 
     {
         return false;
     }
+    // With what the evaluations add to the molecules when they first need
+    // it, about a third of the total for a force field with shells
+    system->reserveEvaluation(keepShells_, maxiter_, inductionCorrection);
     *first = system->bytes();
     try
     {
         if (system->prepare(pd, allmols, distance, charges, this, 2))
         {
+            system->reserveEvaluation(keepShells_, maxiter_, inductionCorrection);
             *replica = system->bytes() - *first;
         }
     }
@@ -1947,7 +1951,7 @@ bool ForceComputer::measureReplicas(GpuTrainingSystem *system, const ForceField 
 }
 
 bool ForceComputer::measureGpuMemory(const ForceField *pd, const std::vector<ACTMol *> &allmols,
-                                     bool multipoles, double *first, double *replica) const
+                                     bool multipoles, bool inductionCorrection, double *first, double *replica) const
 {
     *first   = 0;
     *replica = 0;
@@ -1958,7 +1962,7 @@ bool ForceComputer::measureGpuMemory(const ForceField *pd, const std::vector<ACT
     // A system of its own, such that nothing of it is left afterwards
     GpuTrainingSystem system;
     system.setMultipoleBlocks(multipoles);
-    if (!measureReplicas(&system, pd, allmols, first, replica))
+    if (!measureReplicas(&system, pd, allmols, inductionCorrection, first, replica))
     {
         return false;
     }
@@ -1975,7 +1979,7 @@ void ForceComputer::fitGpuReplicas(const ForceField *pd, const std::vector<ACTMo
     const size_t wanted = gpuReplicas_;
     double       one    = 0;
     double       per    = 0;
-    if (!measureReplicas(gpuSystem_.get(), pd, allmols, &one, &per))
+    if (!measureReplicas(gpuSystem_.get(), pd, allmols, gpuInductionCorrection_, &one, &per))
     {
         return;
     }
