@@ -67,6 +67,20 @@ class ActMol;
  */
 double boltzmannWeight(double earg);
 
+/*! \brief Add the weight and the loss of one molecule to a fitting target
+ * Both are multiplied by the weight of the molecule in the selection, see
+ * ACTMol::weight, such that the molecule counts as if it were in the data
+ * set that many times. All deviations of a molecule are added to their
+ * targets like this, on the processor and on the GPU, see
+ * gpu::ChainMolecule::weight, such that both give the same sums. What is
+ * kept of a molecule for another evaluation is without its weight.
+ * \param[inout] target    The fitting target
+ * \param[in]    molWeight The weight of the molecule
+ * \param[in]    weight    The weight of its deviations, e.g. their number
+ * \param[in]    loss      The sum of their losses
+ */
+void addMoleculeIncrease(FittingTarget *target, double molWeight, double weight, double loss);
+
 /*!
  * Abstract class for chi-squared deviation computation
  * Each DevComputer handles a particular component of chi-squared
@@ -519,10 +533,12 @@ public:
     /*! \brief Add the deviations of the molecules to the targets
      * As calcDeviationGpu, from the deviations of each molecule, computed
      * on the GPU now or before, in the order of the molecules.
-     * \param[in]    molecules The deviations of each molecule
-     * \param[inout] targets   The fitting targets
+     * \param[in]    molecules  The deviations of each molecule
+     * \param[in]    molWeights The weight of each molecule, see addMoleculeIncrease
+     * \param[inout] targets    The fitting targets
      */
     void addGpuDeviations(const std::vector<const GpuMoleculeDeviations *> &molecules,
+                          const std::vector<double>                        &molWeights,
                           std::map<eRMS, FittingTarget>                    *targets) const;
 
     /*! \brief Whether calcDeviation computes the energies
@@ -560,10 +576,12 @@ public:
     static void sumIncreases(std::vector<TargetIncrease> *increases);
 
     /*! \brief Add increases to the targets, in their order
-     * \param[in]    increases The increases, see moleculeIncreases
+     * \param[in]    increases The increases of a molecule, see moleculeIncreases
+     * \param[in]    molWeight The weight of the molecule, see addMoleculeIncrease
      * \param[inout] targets   The fitting targets
      */
     static void addIncreases(const std::vector<TargetIncrease> &increases,
+                             double                             molWeight,
                              std::map<eRMS, FittingTarget>     *targets);
 
     /*! \brief Create a new ForceEnergyDevComputer

@@ -123,6 +123,18 @@ static std::vector<ACTMol *> pointers(std::vector<ACTMol> *mols)
 }
 
 //! \return key for the DevResults map
+/*! \brief Give the molecules different weights, as a selection file can, see ACTMol::weight
+ * \param[in] mols The molecules
+ */
+static void setDifferentWeights(std::vector<ACTMol> *mols)
+{
+    const double weights[] = { 3.0, 0.3, 1.7, 1.0 };
+    for (size_t m = 0; m < mols->size(); m++)
+    {
+        (*mols)[m].setWeight(weights[m % 4]);
+    }
+}
+
 static std::string resultKey(const std::string &molname, eRMS erms)
 {
     return gmx::formatString("%s-%s", molname.c_str(), rmsName(erms));
@@ -2416,6 +2428,99 @@ protected:
             }
         }
     }
+
+    /*! \brief Check the weights of the molecules, see ACTMol::weight
+     * A molecule with weight w counts as w copies of it: the targets of all
+     * molecules are the sums over the molecules of w times the targets of
+     * each molecule by itself. The same weight for all molecules does not
+     * change chi squared. The weights are one again afterwards.
+     * \param[in] computer      The DevComputer
+     * \param[in] erms          Its fitting targets
+     * \param[in] forceComputer The force computer
+     * \param[in] pd            The force field
+     * \param[in] mols          The molecules, two or more
+     * \param[in] lossFunction  The loss function
+     * \param[in] tolerance     Of the sums of the losses, relative to them
+     */
+    static void checkMoleculeWeights(DevComputer             *computer,
+                                     const std::vector<eRMS> &erms,
+                                     const ForceComputer     *forceComputer,
+                                     const ForceField        *pd,
+                                     std::vector<ACTMol>     *mols,
+                                     LossFunction             lossFunction = LossFunction::MSE,
+                                     double                   tolerance    = 1e-10)
+    {
+        ASSERT_LE(2U, mols->size());
+        MsgHandler msghandler;
+        const auto compute = [&](const std::vector<ACTMol *> &these)
+        {
+            std::map<eRMS, FittingTarget> targets;
+            for (auto rms : erms)
+            {
+                targets.insert({ rms, FittingTarget(rms, iMolSelect::Train) });
+                targets.find(rms)->second.setWeight(0.5);
+            }
+            computer->calcDeviation(&msghandler, forceComputer, these, &targets, pd, lossFunction);
+            EXPECT_TRUE(msghandler.ok());
+            return targets;
+        };
+        // Each molecule by itself and all of them, without weights
+        std::vector<std::map<eRMS, FittingTarget>> alone;
+        for (auto &mol : *mols)
+        {
+            EXPECT_EQ(1.0, mol.weight());
+            alone.push_back(compute({ &mol }));
+        }
+        const auto plain = compute(pointers(mols));
+        // The same weight for all: all sums twice as large, which is exact
+        for (auto &mol : *mols)
+        {
+            mol.setWeight(2.0);
+        }
+        const auto twice = compute(pointers(mols));
+        // Different weights, also below one and not a whole number
+        std::vector<double> weights;
+        for (size_t m = 0; m < mols->size(); m++)
+        {
+            weights.push_back(m == 0 ? 3.0 : (m + 1 == mols->size() ? 0.3 : 1.0));
+            (*mols)[m].setWeight(weights[m]);
+        }
+        const auto weighted = compute(pointers(mols));
+        for (auto &mol : *mols)
+        {
+            mol.setWeight(1.0);
+        }
+        size_t nused = 0;
+        for (auto rms : erms)
+        {
+            SCOPED_TRACE(rmsName(rms));
+            const auto &p = plain.find(rms)->second;
+            const auto &t = twice.find(rms)->second;
+            const auto &w = weighted.find(rms)->second;
+            // The energies are computed again, with shells from where they were
+            EXPECT_EQ(2*p.totalWeight(), t.totalWeight());
+            EXPECT_NEAR(2*p.chiSquared(), t.chiSquared(), tolerance*std::abs(t.chiSquared()));
+            EXPECT_NEAR(p.chiSquaredWeighted(), t.chiSquaredWeighted(), tolerance*std::abs(p.chiSquaredWeighted()));
+            double sw = 0, sl = 0, change = 0;
+            for (size_t m = 0; m < mols->size(); m++)
+            {
+                const auto &a = alone[m].find(rms)->second;
+                sw     += weights[m]*a.totalWeight();
+                sl     += weights[m]*a.chiSquared();
+                change += std::abs((weights[m] - 1)*a.chiSquared());
+            }
+            EXPECT_NEAR(sw, w.totalWeight(), 1e-12*std::abs(sw));
+            EXPECT_NEAR(sl, w.chiSquared(), tolerance*std::abs(sl));
+            if (p.totalWeight() > 0 && change > 0)
+            {
+                // The weights change the target
+                EXPECT_NE(p.chiSquared(), w.chiSquared());
+                nused += 1;
+            }
+        }
+        // Without deviations the test says nothing
+        EXPECT_LT(0U, nused);
+    }
 };
 
 /*! \brief Tolerance for comparing second charges with virtual sites
@@ -3105,6 +3210,10 @@ TEST_F(PropertyDevComputerTest, ForceDeviationsAsCalcDeviationGpu)
             }
         }
         EXPECT_EQ(fcase.second == "ion-water", ndimerForces > 0);
+        // With weights for the molecules, which the processor and the GPU
+        // have to use in the same way
+        setDifferentWeights(&molsCpu);
+        setDifferentWeights(&molsGpu);
         ASSERT_TRUE(resident.prepareGpuResident(&pd, pointers(&molsGpu)))
             << "The GPU cannot compute these molecules: " << resident.gpuResidentWhyNot();
         for (auto lf : { LossFunction::MSE, LossFunction::MAE, LossFunction::Huber, LossFunction::Asinh })
@@ -3332,7 +3441,7 @@ TEST(ForceEnergyDevComputerSums, SumIncreases)
             targets->insert({ rms, FittingTarget(rms, iMolSelect::Train) });
         }
     }
-    ForceEnergyDevComputer::addIncreases(increases, &oneByOne);
+    ForceEnergyDevComputer::addIncreases(increases, 1.0, &oneByOne);
     auto sums = increases;
     ForceEnergyDevComputer::sumIncreases(&sums);
     // Only successive increases of the same target are summed
@@ -3342,7 +3451,7 @@ TEST(ForceEnergyDevComputerSums, SumIncreases)
     EXPECT_EQ(eRMS::Force2, sums[2].rms);
     EXPECT_EQ(3.0, sums[0].weight);
     EXPECT_EQ(0.5, sums[2].loss);
-    ForceEnergyDevComputer::addIncreases(sums, &summed);
+    ForceEnergyDevComputer::addIncreases(sums, 1.0, &summed);
     for (const auto rms : { eRMS::EPOT, eRMS::Force2 })
     {
         const auto &a = oneByOne.find(rms)->second;
@@ -4313,62 +4422,72 @@ TEST_F(PropertyDevComputerTest, CompactDeviationsAsCalcDeviationGpu)
     const std::vector<eRMS> all = { eRMS::EPOT, eRMS::Interaction, eRMS::Electrostatics,
                                     eRMS::Dispersion, eRMS::Exchange, eRMS::Induction,
                                     eRMS::DeltaHF, eRMS::ExchInd, eRMS::AllElec, eRMS::Vdw };
-    for(auto lf : { LossFunction::MSE, LossFunction::MAE, LossFunction::Huber, LossFunction::Asinh })
+    // Without and with weights for the molecules, see ACTMol::weight, which
+    // the processor and the GPU have to use in the same way
+    for(const bool weighted : { false, true })
     {
-        for(double T : { 0.0, 300.0 })
+        if (weighted)
         {
-            SCOPED_TRACE(gmx::formatString("loss function %d temperature %g", static_cast<int>(lf), T));
-            ForceEnergyDevComputer computer(sameTemperature({ eRMS::EPOT, eRMS::Interaction }, T));
-            computer.setSeparateInductionCorrection(false);
-            std::map<eRMS, FittingTarget> targets;
-            for(auto erms : all)
+            setDifferentWeights(&mols);
+        }
+        for(auto lf : { LossFunction::MSE, LossFunction::MAE, LossFunction::Huber, LossFunction::Asinh })
+        {
+            for(double T : { 0.0, 300.0 })
             {
-                targets.insert({ erms, FittingTarget(erms, iMolSelect::Train) });
-                targets.find(erms)->second.setWeight(1);
-            }
-            auto compact = targets;
-            auto onGpu   = targets;
-            // The GPU computes the deviations with the energies
-            ASSERT_TRUE(computer.setupGpuDeviations(&forceComputer, pointers(&mols), targets, lf));
-            MsgHandler mh;
-            computer.calcDeviation(&mh, &forceComputer, pointers(&mols), &targets, &pd, lf);
-            EXPECT_TRUE(mh.ok());
-            ASSERT_TRUE(computer.calcDeviationCompact(&forceComputer, pointers(&mols), &compact, lf));
-            ASSERT_TRUE(computer.calcDeviationGpu(&forceComputer, &onGpu));
-            for(auto erms : all)
-            {
-                const auto &a = targets.find(erms)->second;
-                const auto &b = compact.find(erms)->second;
-                const auto &g = onGpu.find(erms)->second;
-                EXPECT_EQ(a.chiSquared(), b.chiSquared()) << rmsName(erms);
-                EXPECT_EQ(a.totalWeight(), b.totalWeight()) << rmsName(erms);
-                EXPECT_EQ(a.totalWeight(), g.totalWeight()) << rmsName(erms) << " on the GPU";
-                if (lf == LossFunction::MSE || lf == LossFunction::MAE)
+                SCOPED_TRACE(gmx::formatString("loss function %d temperature %g%s", static_cast<int>(lf), T,
+                                               weighted ? " with weights" : ""));
+                ForceEnergyDevComputer computer(sameTemperature({ eRMS::EPOT, eRMS::Interaction }, T));
+                computer.setSeparateInductionCorrection(false);
+                std::map<eRMS, FittingTarget> targets;
+                for(auto erms : all)
                 {
-                    EXPECT_EQ(a.chiSquared(), g.chiSquared()) << rmsName(erms) << " on the GPU";
+                    targets.insert({ erms, FittingTarget(erms, iMolSelect::Train) });
+                    targets.find(erms)->second.setWeight(1);
                 }
-                else
+                auto compact = targets;
+                auto onGpu   = targets;
+                // The GPU computes the deviations with the energies
+                ASSERT_TRUE(computer.setupGpuDeviations(&forceComputer, pointers(&mols), targets, lf));
+                MsgHandler mh;
+                computer.calcDeviation(&mh, &forceComputer, pointers(&mols), &targets, &pd, lf);
+                EXPECT_TRUE(mh.ok());
+                ASSERT_TRUE(computer.calcDeviationCompact(&forceComputer, pointers(&mols), &compact, lf));
+                ASSERT_TRUE(computer.calcDeviationGpu(&forceComputer, &onGpu));
+                for(auto erms : all)
                 {
-                    // The square root and logarithm of the GPU may differ in the last bit
-                    EXPECT_NEAR(a.chiSquared(), g.chiSquared(), 1e-12*std::abs(a.chiSquared()))
-                        << rmsName(erms) << " on the GPU";
+                    const auto &a = targets.find(erms)->second;
+                    const auto &b = compact.find(erms)->second;
+                    const auto &g = onGpu.find(erms)->second;
+                    EXPECT_EQ(a.chiSquared(), b.chiSquared()) << rmsName(erms);
+                    EXPECT_EQ(a.totalWeight(), b.totalWeight()) << rmsName(erms);
+                    EXPECT_EQ(a.totalWeight(), g.totalWeight()) << rmsName(erms) << " on the GPU";
+                    if (lf == LossFunction::MSE || lf == LossFunction::MAE)
+                    {
+                        EXPECT_EQ(a.chiSquared(), g.chiSquared()) << rmsName(erms) << " on the GPU";
+                    }
+                    else
+                    {
+                        // The square root and logarithm of the GPU may differ in the last bit
+                        EXPECT_NEAR(a.chiSquared(), g.chiSquared(), 1e-12*std::abs(a.chiSquared()))
+                            << rmsName(erms) << " on the GPU";
+                    }
                 }
-            }
-            EXPECT_LT(0, targets.find(eRMS::AllElec)->second.totalWeight());
-            // Only the deviations, with the energies on the GPU
-            auto only = compact;
-            for(auto &t : only)
-            {
-                t.second.reset();
-            }
-            ASSERT_TRUE(forceComputer.computeGpuDeviations(&mh, &pd, pointers(&mols)));
-            ASSERT_TRUE(computer.calcDeviationGpu(&forceComputer, &only));
-            for(auto erms : all)
-            {
-                EXPECT_EQ(onGpu.find(erms)->second.chiSquared(), only.find(erms)->second.chiSquared())
-                    << rmsName(erms) << " deviations only";
-                EXPECT_EQ(onGpu.find(erms)->second.totalWeight(), only.find(erms)->second.totalWeight())
-                    << rmsName(erms) << " deviations only";
+                EXPECT_LT(0, targets.find(eRMS::AllElec)->second.totalWeight());
+                // Only the deviations, with the energies on the GPU
+                auto only = compact;
+                for(auto &t : only)
+                {
+                    t.second.reset();
+                }
+                ASSERT_TRUE(forceComputer.computeGpuDeviations(&mh, &pd, pointers(&mols)));
+                ASSERT_TRUE(computer.calcDeviationGpu(&forceComputer, &only));
+                for(auto erms : all)
+                {
+                    EXPECT_EQ(onGpu.find(erms)->second.chiSquared(), only.find(erms)->second.chiSquared())
+                        << rmsName(erms) << " deviations only";
+                    EXPECT_EQ(onGpu.find(erms)->second.totalWeight(), only.find(erms)->second.totalWeight())
+                        << rmsName(erms) << " deviations only";
+                }
             }
         }
     }
@@ -4690,6 +4809,95 @@ TEST_F(PropertyDevComputerTest, ForceEnergyAccumulates)
         const auto o = once[t.first];
         EXPECT_NEAR(2*o.first, t.second.totalWeight(), 1e-12*o.first) << rmsName(t.first);
         EXPECT_NEAR(2*o.second, t.second.chiSquared(), 1e-10*std::abs(o.second)) << rmsName(t.first);
+    }
+}
+
+// Test: A molecule with a weight in the selection counts as that many
+// copies of it in the interaction energy targets of dimers, and the same
+// weight for all molecules changes nothing (issue 1569)
+TEST_F(PropertyDevComputerTest, MoleculeWeightsInteractionEnergies)
+{
+    const ForceComputer forceComputer;
+    MsgHandler    msghandler;
+    auto          pd   = getForceField("ACS-pol");
+    auto          mols = prepareMolecules(&msghandler, pd, &forceComputer, {},
+                                          fileManager().getInputFilePath("molprop/mpdimer.xml"));
+    // On the processor, and on the GPU if there is one. The GPU computes
+    // the energies of a molecule in single precision with those of the
+    // other molecules of the call, such that a molecule by itself and in a
+    // set differ in the last digits: by 4e-7 of the sum of the losses on
+    // an NVIDIA GPU.
+    for (bool onGpu : { false, true })
+    {
+        if (onGpu && (!gpu::useGpu() || GMX_DOUBLE))
+        {
+            continue;
+        }
+        SCOPED_TRACE(onGpu ? "GPU" : "processor");
+        const auto   cpu       = onGpu ? nullptr : std::make_unique<ProcessorOnly>();
+        const double tolerance = onGpu ? 1e-5 : 1e-10;
+        for (double T : { 0.0, 300.0 })
+        {
+            SCOPED_TRACE(gmx::formatString("temperature %g", T));
+            ForceEnergyDevComputer computer(sameTemperature({ eRMS::Interaction }, T));
+            checkMoleculeWeights(&computer, dimerTargets, &forceComputer, pd, &mols, LossFunction::MSE, tolerance);
+        }
+        ForceEnergyDevComputer computer(std::map<eRMS, double>{});
+        checkMoleculeWeights(&computer, dimerTargets, &forceComputer, pd, &mols, LossFunction::Huber, tolerance);
+    }
+}
+
+// Test: The same for the potential energies and forces of monomers
+TEST_F(PropertyDevComputerTest, MoleculeWeightsEpotAndForces)
+{
+    const ForceComputer forceComputer;
+    MsgHandler    msghandler;
+    auto          pd   = getForceField("ACS-g2");
+    auto          mols = prepareMolecules(&msghandler, pd, &forceComputer);
+    for (double T : { 0.0, 500.0 })
+    {
+        SCOPED_TRACE(gmx::formatString("temperature %g", T));
+        ForceEnergyDevComputer computer(sameTemperature(monomerTargets, T));
+        checkMoleculeWeights(&computer, monomerTargets, &forceComputer, pd, &mols);
+    }
+}
+
+// Test: The same for the bounds of the charges, the electrostatic
+// potential, the multipoles and the polarizability
+TEST_F(PropertyDevComputerTest, MoleculeWeightsProperties)
+{
+    const ForceComputer forceComputer;
+    MsgHandler    msghandler;
+    {
+        SCOPED_TRACE("bounds");
+        auto       mols = prepareMolecules(&msghandler, getForceField("ACS-g2"), &forceComputer);
+        // Narrow bounds in a copy, the original is shared between tests
+        ForceField pd(*getForceField("ACS-g2"));
+        setAcmChargeBounds(&pd, -0.01, 0.01);
+        BoundsDevComputer computer(nullptr);
+        checkMoleculeWeights(&computer, { eRMS::BOUNDS }, &forceComputer, &pd, &mols);
+    }
+    {
+        SCOPED_TRACE("electrostatic potential");
+        auto           pd   = getForceField("ACS-g2");
+        auto           mols = prepareMolecules(&msghandler, pd, &forceComputer);
+        EspDevComputer computer;
+        checkMoleculeWeights(&computer, { eRMS::ESP }, &forceComputer, pd, &mols);
+    }
+    for (auto mpo : { MolPropObservable::DIPOLE, MolPropObservable::QUADRUPOLE })
+    {
+        SCOPED_TRACE(mpo_name(mpo));
+        auto                 pd   = getForceField("ACS-pg1");
+        auto                 mols = prepareMolecules(&msghandler, pd, &forceComputer);
+        MultiPoleDevComputer computer(mpo);
+        checkMoleculeWeights(&computer, { computer.target() }, &forceComputer, pd, &mols);
+    }
+    {
+        SCOPED_TRACE("polarizability");
+        auto             pd   = getForceField("ACS-pg1");
+        auto             mols = prepareMolecules(&msghandler, pd, &forceComputer);
+        PolarDevComputer computer;
+        checkMoleculeWeights(&computer, { eRMS::Polar }, &forceComputer, pd, &mols);
     }
 }
 

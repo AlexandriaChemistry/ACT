@@ -126,6 +126,27 @@ Table :ref:`tab-fitness` lists the supported observables and the corresponding c
    | -fc_bound    | Penalty for going outside bounds (see below).              |
    +--------------+------------------------------------------------------------+
 
+.. _sec-compound-weights:
+
+--------------------
+Weights of compounds
+--------------------
+
+.. index::
+   single: selection file; weight
+   single: compound; weight
+
+A compound can be given a weight in the selection file (Sec. :ref:`sec-files`), in an optional third field of its line. A compound with weight :math:`w` counts as if it were in its data set :math:`w` times: for each observable :math:`i` the fitness function has the weighted mean of the losses
+
+.. math:: \chi^2_i = \Omega_i\, \frac{\sum_m w_m \sum_{j=1}^{N_{i,m}}\mathcal{L}\left(x_{i,m,j}^{calc}(\Theta)-x_{i,m,j}^{ref}\right)}{\sum_m w_m N_{i,m}}
+
+where :math:`m` runs over the compounds of the data set and :math:`N_{i,m}` is the number of data points of compound :math:`m` for observable :math:`i`, or the sum of their Boltzmann weights if those are used. This holds for all observables of the compound, including the penalty for charges out of bounds (Sec. :ref:`sec-boundspenalty`), for the training set and for the test set, on the processor and on the GPU.
+
+* Without the field the weight is one. The same weight for all compounds changes nothing.
+* Since a weight multiplies the data points of a compound, a compound with many data points, for instance many conformations, counts for more than one with few data points at the same weight.
+* A compound with weight zero is not used, as one with *Ignore*, and a message says so. A compound with a weight that is not a number or is negative is not used either: the program gives a warning, also in the log file, and goes on without the compound.
+* The log file gives the weight of each compound and the number of compounds with a weight that is not one. The total weight (*TW*) of each component of :math:`\chi^2` in the log file is :math:`\sum_m w_m N_{i,m}`, which is the number of data points only if no weights are used. The statistics of the deviations, such as the RMSD, the lists of outliers and the correlation plots are not weighted.
+
 --------------------
 Parameter mutability
 --------------------

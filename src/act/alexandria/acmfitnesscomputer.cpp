@@ -1144,11 +1144,11 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
         {
             if (!dt->active[m])
             {
-                ForceEnergyDevComputer::addIncreases(cached(m).increases[d], targets);
+                ForceEnergyDevComputer::addIncreases(cached(m).increases[d], selected[m]->weight(), targets);
                 continue;
             }
             fresh[m][d].push_back(increase(selected[m]));
-            ForceEnergyDevComputer::addIncreases(fresh[m][d], targets);
+            ForceEnergyDevComputer::addIncreases(fresh[m][d], selected[m]->weight(), targets);
             compare(m, d);
         }
     };
@@ -1162,12 +1162,12 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
             {
                 if (!dt->active[m])
                 {
-                    ForceEnergyDevComputer::addIncreases(cached(m).increases[d], targets);
+                    ForceEnergyDevComputer::addIncreases(cached(m).increases[d], selected[m]->weight(), targets);
                     continue;
                 }
                 fe->moleculeIncreases(msghandler, selected[m], *targets, lossFunction_, &fresh[m][d]);
                 ForceEnergyDevComputer::sumIncreases(&fresh[m][d]);
-                ForceEnergyDevComputer::addIncreases(fresh[m][d], targets);
+                ForceEnergyDevComputer::addIncreases(fresh[m][d], selected[m]->weight(), targets);
                 compare(m, d);
             }
         }
@@ -1206,7 +1206,7 @@ void ACMFitnessComputer::finishHostDeviation(MsgHandler *msghandler, DeviationTa
                 {
                     bounds[m] = cached(m).bound;
                 }
-                target->second.increase(1, bounds[m]);
+                addMoleculeIncrease(&target->second, selected[m]->weight(), 1, bounds[m]);
             }
         }
     }
@@ -2063,9 +2063,11 @@ void ACMFitnessComputer::checkMultipoles(MsgHandler *msghandler, const Deviation
         int t = 0;
         for (auto mpo : { MolPropObservable::DIPOLE, MolPropObservable::QUADRUPOLE })
         {
-            MultiPoleDevComputer mdc(mpo);
-            mdc.calcDeviation(msghandler, forceComp_, { dt->selected[m] }, &mine, sii_->forcefield(), lossFunction_);
-            const auto &ft = mine.find(t == 0 ? eRMS::MU : eRMS::QUAD)->second;
+            const MultiPoleDevComputer mdc(mpo);
+            // Without the weight of the molecule, as the sums of the GPU
+            const auto inc = mdc.moleculeIncrease(msghandler, forceComp_, dt->selected[m], sii_->forcefield(), lossFunction_);
+            auto      &ft  = mine.find(t == 0 ? eRMS::MU : eRMS::QUAD)->second;
+            ft.increase(inc.weight, inc.loss);
             double n = sums[4*m + 2*t], l = sums[4*m + 2*t + 1];
             multipoleChecks_ += 1;
             double tol = 1e-3*std::max(1.0, std::abs(ft.chiSquared()));
@@ -2462,9 +2464,9 @@ double ACMFitnessComputer::finishDeviation(MsgHandler *msghandler, DeviationTask
         if (!molBound.empty() && dynamic_cast<BoundsDevComputer *>(mydev))
         {
             const auto bounds = targets->find(eRMS::BOUNDS);
-            for (auto b : molBound)
+            for (size_t m = 0; m < molBound.size(); m++)
             {
-                bounds->second.increase(1, b);
+                addMoleculeIncrease(&bounds->second, selected[m]->weight(), 1, molBound[m]);
             }
             continue;
         }
@@ -2492,7 +2494,8 @@ double ACMFitnessComputer::finishDeviation(MsgHandler *msghandler, DeviationTask
                 }
                 if (dev && dev->multipole && dev->multipoles.size() == 4)
                 {
-                    targets->find(erms)->second.increase(dev->multipoles[2*t], dev->multipoles[2*t + 1]);
+                    addMoleculeIncrease(&targets->find(erms)->second, selected[m]->weight(),
+                                        dev->multipoles[2*t], dev->multipoles[2*t + 1]);
                 }
             }
             continue;
@@ -2525,7 +2528,12 @@ double ACMFitnessComputer::finishDeviation(MsgHandler *msghandler, DeviationTask
                     msghandler->fatal("The GPU did not compute the deviations of the energies");
                 }
             }
-            fe->addGpuDeviations(devs, targets);
+            std::vector<double> molWeights(nmol, 1.0);
+            for (size_t m = 0; m < nmol; m++)
+            {
+                molWeights[m] = selected[m]->weight();
+            }
+            fe->addGpuDeviations(devs, molWeights, targets);
             // Keep the new ones, and the last other one of each molecule
             for (size_t m = 0; m < nmol && dt->haveKeys && m < cache.size(); m++)
             {

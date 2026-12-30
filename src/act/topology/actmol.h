@@ -220,6 +220,8 @@ private:
     bool                           chargesFromForceField_ = true;
     //! The dataset this compound belongs to
     iMolSelect                     dataset_type_  = iMolSelect::Ignore;
+    //! The weight of this compound in the fitting targets, see weight
+    double                         weight_        = 1.0;
     //! Internal storage for original coords
     mutable std::vector<gmx::RVec> xOriginal_;
 
@@ -294,6 +296,21 @@ public:
     {
         dataset_type_ = dataset_type;
     }
+
+    /*! \brief The weight of this compound in the fitting targets
+     * A compound with weight w counts as if it were in its data set w
+     * times: the weights and the losses of all its deviations from the
+     * reference data are multiplied by w when they are added to the
+     * fitting targets, see addMoleculeIncrease. The weight is that of the
+     * selection file, see MolSelect::read, one unless given.
+     * \return the weight
+     */
+    double weight() const { return weight_; }
+
+    /*! \brief Set the weight of this compound in the fitting targets, see weight
+     * \param[in] weight The weight, must be larger than zero
+     */
+    void setWeight(double weight) { weight_ = weight; }
     
     //! \return the job type corresponding to coordinates
     const JobType &jobType() const { return myJobType_; }

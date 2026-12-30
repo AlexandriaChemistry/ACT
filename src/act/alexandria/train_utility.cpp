@@ -1693,17 +1693,20 @@ void TrainForceFieldPrinter::print(MsgHandler                  *msghandler,
             jtmol.addObject(JsonTree("mass", mol->totalMass()));
             jtmol.addObject(JsonTree("symmetrynumber", static_cast<int>(mol->symmetryNumber())));
             jtmol.addObject(JsonTree("dataset", iMolSelectName(ims)));
+            // The weight of the compound in the fitting targets, see ACTMol::weight
+            jtmol.addObject(JsonTree("weight", mol->weight()));
         }
         auto topology = mol->topology();
         if (tw && mol->support() != eSupport::No)
         {
-            tw->writeStringFormatted("\nMolecule %d: Name: %s, Qtot: %d, Multiplicity: %d, MolWt: %g SymmetryNumber: %d Dataset: %s\n", n+1,
+            tw->writeStringFormatted("\nMolecule %d: Name: %s, Qtot: %d, Multiplicity: %d, MolWt: %g SymmetryNumber: %d Dataset: %s Weight: %g\n", n+1,
                                      mol->getMolname().c_str(),
                                      mol->totalCharge(),
                                      mol->totalMultiplicity(),
                                      mol->totalMass(),
                                      mol->symmetryNumber(),
-                                     iMolSelectName(ims).c_str());
+                                     iMolSelectName(ims).c_str(),
+                                     mol->weight());
 
             const gmx::RVec vzero = { 0, 0, 0 };
             std::vector<gmx::RVec> forces(mol->atomsConst().size(), vzero);

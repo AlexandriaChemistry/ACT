@@ -58,7 +58,8 @@ struct ForceReference;
 
 /*! \brief The deviations of one molecule of one replica, see GpuTrainingSystem::moleculeDeviations
  * The caller adds those of all molecules in their order, as
- * ForceEnergyDevComputer::calcDeviationGpu.
+ * ForceEnergyDevComputer::calcDeviationGpu, each times the weight of the
+ * molecule, see ACTMol::weight: the values here are without that weight.
  */
 struct GpuMoleculeDeviations
 {
@@ -324,7 +325,8 @@ public:
      * Of all molecules, which must all have been active, see setActiveMolecules.
      * \param[out] sums For each target of setDeviations, then for the potential
      *                  energy and then for the forces: the sum of the weights
-     *                  and that of the losses
+     *                  and that of the losses, those of each molecule times
+     *                  the weight of the molecule, see ACTMol::weight
      * \return false if there are none
      */
     bool deviationSums(std::vector<std::pair<double, double>> *sums) const;

@@ -7937,12 +7937,14 @@ struct ChainView
         const double        *kept  = cache + entry[m] + (hit[m] > 0 ? sz : 0);
         bool                 fresh = active[m] != 0;
         double              *g     = gather + 2*(pos[t*nmol + m] + c);
+        // Each pair times the weight of the molecule, see ChainMolecule::weight
+        const double         mw    = cm.weight;
         if (term.kind == chainTermDimer)
         {
             const double *v = fresh ? dimerSums + 2*(static_cast<uint64_t>(cm.dimer)*ntarget + term.index)
                                     : kept + cm.ndep + 2*term.index;
-            g[0] = v[0];
-            g[1] = v[1];
+            g[0] = mw*v[0];
+            g[1] = mw*v[1];
         }
         else if (term.kind == chainTermEpot)
         {
@@ -7958,26 +7960,26 @@ struct ChainView
                 sw += v[2*k];
                 sl += v[2*k + 1];
             }
-            g[0] = sw;
-            g[1] = sl;
+            g[0] = mw*sw;
+            g[1] = mw*sl;
         }
         else if (term.kind == chainTermBounds)
         {
-            g[0] = 1;
-            g[1] = fresh ? boundNow[m] : kept[sz - 1];
+            g[0] = mw;
+            g[1] = mw*(fresh ? boundNow[m] : kept[sz - 1]);
         }
         else if (term.kind == chainTermMultipole)
         {
             const double *v = fresh ? multipoles + 4*m
                                     : kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0) + (cm.monomer >= 0 ? 2*cm.nepot : 0);
-            g[0] = v[2*term.index];
-            g[1] = v[2*term.index + 1];
+            g[0] = mw*v[2*term.index];
+            g[1] = mw*v[2*term.index + 1];
         }
         else if (term.kind == chainTermForce)
         {
             const double *v = fresh ? forceSums + 2*static_cast<uint64_t>(cm.force) : kept + forceAt(m);
-            g[0] = v[0];
-            g[1] = v[1];
+            g[0] = mw*v[0];
+            g[1] = mw*v[1];
         }
     }
 
@@ -8279,6 +8281,8 @@ struct ChainView
     {
         const ChainMolecule &cm = mols[m];
         uint64_t             sz = size(m);
+        // Each pair times the weight of the molecule, as gatherPair
+        const double         mw = cm.weight;
         for (uint32_t t = 0; t < nterm; t++)
         {
             const ChainTerm &term = terms[t];
@@ -8286,8 +8290,8 @@ struct ChainView
             if (term.kind == chainTermDimer && cm.dimer >= 0)
             {
                 const double *v = kept + cm.ndep + 2*term.index;
-                g[0] = v[0];
-                g[1] = v[1];
+                g[0] = mw*v[0];
+                g[1] = mw*v[1];
             }
             else if (term.kind == chainTermEpot && cm.monomer >= 0)
             {
@@ -8299,25 +8303,25 @@ struct ChainView
                     sw += v[2*k];
                     sl += v[2*k + 1];
                 }
-                g[0] = sw;
-                g[1] = sl;
+                g[0] = mw*sw;
+                g[1] = mw*sl;
             }
             else if (term.kind == chainTermBounds)
             {
-                g[0] = 1;
-                g[1] = kept[sz - 1];
+                g[0] = mw;
+                g[1] = mw*kept[sz - 1];
             }
             else if (term.kind == chainTermMultipole && cm.multipole)
             {
                 const double *v = kept + cm.ndep + (cm.dimer >= 0 ? 2*ntarget : 0) + (cm.monomer >= 0 ? 2*cm.nepot : 0);
-                g[0] = v[2*term.index];
-                g[1] = v[2*term.index + 1];
+                g[0] = mw*v[2*term.index];
+                g[1] = mw*v[2*term.index + 1];
             }
             else if (term.kind == chainTermForce && cm.force >= 0)
             {
                 const double *v = kept + forceAt(m);
-                g[0] = v[0];
-                g[1] = v[1];
+                g[0] = mw*v[0];
+                g[1] = mw*v[1];
             }
         }
     }

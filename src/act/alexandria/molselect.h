@@ -46,7 +46,7 @@ namespace alexandria
 {
 
 /*! \brief One entry in a molecule selection: a compound name,
- * the data set it belongs to and its index in the selection
+ * the data set it belongs to, its index in the selection and its weight
  */
 class IMolSelect 
 {
@@ -57,14 +57,17 @@ class IMolSelect
         iMolSelect  status_;
         //! Sequence number of the molecule in the selection
         int         index_;
+        //! The weight of the molecule in the fitting targets, see MolSelect::read
+        double      weight_;
         
     public:
         //! Constructor
-        IMolSelect(const std::string &iupac, iMolSelect status, int index)
+        IMolSelect(const std::string &iupac, iMolSelect status, int index, double weight = 1.0)
             :
                 iupac_(iupac), 
                 status_(status), 
-                index_(index) 
+                index_(index),
+                weight_(weight)
             {}
 
         //! \return the molecule name
@@ -75,6 +78,9 @@ class IMolSelect
         
         //! \return the sequence number of the molecule in the selection
         int index() const { return index_; }
+
+        //! \return the weight of the molecule in the fitting targets, one unless the selection gives another
+        double weight() const { return weight_; }
 
         //! \return true if this is in fact a dimer
         bool isDimer() const { return iupac_.find("#") != std::string::npos; };
@@ -88,6 +94,8 @@ class MolSelect
 private:
     //! Vector of iMolSelect entries
     std::vector<IMolSelect> ims_;
+    //! The compounds that read() ignored since their weight could not be used
+    std::vector<std::string> wrongWeights_;
     //! Look up iupac
     const IMolSelect *findIupac(const std::string &iupac) const;
 public:
@@ -95,17 +103,31 @@ public:
     //! Constructor
     MolSelect() = default;
     /*! \brief Add one entry
-     * \param[in] iupac The molecule name
-     * \param[in] index A number
-     * \param[in] ims   The selection group
+     * \param[in] iupac  The molecule name
+     * \param[in] index  A number
+     * \param[in] ims    The selection group
+     * \param[in] weight The weight of the molecule in the fitting targets
      */
     void addOne(const std::string &iupac,
                 int                index,
-                iMolSelect         ims);
+                iMolSelect         ims,
+                double             weight = 1.0);
     /*! \brief Read selection from a file
-     * \param[in] filename
+     * Each line has the name of a compound and its data set, separated by
+     * a vertical bar, and optionally a third field with the weight of the
+     * compound: the compound then counts as if it were in the data set
+     * that many times, see ACTMol::weight. Without the field the weight is
+     * one. A compound with weight zero is ignored, with a message, and so
+     * is a compound with a weight that is not a number or is negative,
+     * with a warning, see wrongWeights.
+     * \param[in] filename The name of the file
      */
     void read(const char *filename);
+
+    /*! \return the compounds that read() ignored since their weight is
+     * not a number or is negative, on the process that read the file
+     */
+    const std::vector<std::string> &wrongWeights() const { return wrongWeights_; }
     
     //! \return the number of molecules in the selection
     size_t nMol() const { return ims_.size(); }
@@ -125,6 +147,13 @@ public:
      * \return true if found, false otherwise
      */    
     bool index(const std::string &iupac, int *index) const;
+
+    /*! \brief Get weight for iupac
+     * \param[in]  iupac  The molecule name
+     * \param[out] weight The weight
+     * \return true if found, false otherwise
+     */
+    bool weight(const std::string &iupac, double *weight) const;
     
     /*! \brief Count the molecules in a data set
      * \param[in] ims The data set
@@ -135,6 +164,17 @@ public:
         return std::count_if(ims_.begin(), ims_.end(),
                              [ims](IMolSelect const &i)
                                  { return i.status() == ims; });
+    }
+
+    /*! \brief Count the molecules in a data set whose weight is not one
+     * \param[in] ims The data set
+     * \return the number of those molecules
+     */
+    int countWeighted(iMolSelect ims) const
+    {
+        return std::count_if(ims_.begin(), ims_.end(),
+                             [ims](IMolSelect const &i)
+                                 { return i.status() == ims && i.weight() != 1.0; });
     }
 
     //! \return number of dimers in the data selection

@@ -1492,6 +1492,182 @@ TEST_F(TrainFFTest, SelectionOrder)
     }
 }
 
+/*! \brief The components of chi squared of the initial parameters of a data set
+ * \param[in] log     The lines of the log file
+ * \param[in] dataset The name of the data set, Train or Test
+ * \return for each component but the total its chi squared and its total weight
+ */
+static std::map<std::string, std::pair<double, double>> componentValues(const std::vector<std::string> &log,
+                                                                        const std::string              &dataset)
+{
+    std::map<std::string, std::pair<double, double>> values;
+    for (const auto &line : initialComponents(log))
+    {
+        std::istringstream iss(line);
+        std::string        name, tw, fc, weighted, ims;
+        double             chi2, total, force, product;
+        if ((iss >> name >> chi2 >> tw >> total >> fc >> force >> weighted >> product >> ims) &&
+            ims == dataset && name != "TOT")
+        {
+            values[name] = { chi2, total };
+        }
+    }
+    return values;
+}
+
+// Test: The weight of a compound in the selection file, the optional third
+// field of its line (issue 1569). The compound counts as if it were in its
+// data set that many times: the chi squared and the total weight of each
+// component are the sums over the compounds of their weight times their
+// part, such that those of one training compound with weight three and
+// those of the other one with weight three add up to four times the ones
+// without weights. The same weight for all compounds changes no weighted
+// chi squared. The weights are printed for each compound and are in the
+// json output, a compound with weight zero is ignored, and a weight that is
+// not a number or is negative is an error.
+TEST_F(TrainFFTest, SelectionWeights)
+{
+    const std::vector<std::string> compounds = { "methanol#water", "methanol#methanol", "water#water" };
+    const auto selection = [this, &compounds](const std::string &label, const std::vector<std::string> &weights)
+    {
+        auto          selFile = fileManager().getTemporaryFilePath(label + ".dat");
+        std::ofstream sel(selFile);
+        for (size_t i = 0; i < compounds.size(); i++)
+        {
+            sel << compounds[i] << (i < 2 ? "|Train" : "|Test") << (weights[i].empty() ? "" : "|" + weights[i]) << "\n";
+        }
+        return selFile;
+    };
+    // No Boltzmann weighting, such that the total weights are numbers of structures
+    const auto options = setOption(combine(mcmcOptions(1), interOptions()), "-ener_boltz_temp", "0");
+    const auto train   = [this, &selection, &options](const std::string &label, const std::vector<std::string> &weights)
+    {
+        return trainfftest::runTrainFF(&fileManager(), label, "lj-pc.xml", "booze-inter", options,
+                                       "", selection(label, weights));
+    };
+    const auto plain  = train("weights-none", { "", "", "" });
+    const auto same   = train("weights-same", { "2", "2", "2" });
+    const auto first  = train("weights-first", { "3", "", "" });
+    const auto second = train("weights-second", { "1.0", " 3e0 ", "0.25" });
+    for (const auto *output : { &plain, &same, &first, &second })
+    {
+        ASSERT_EQ(0, output->status);
+        ASSERT_GT(output->initialChi2, 0);
+    }
+    const std::string note("have a weight that is not one");
+    EXPECT_FALSE(logContains(plain.log, note));
+    EXPECT_TRUE(logContains(same.log, "2 Train and 1 Test compounds " + note));
+    EXPECT_TRUE(logContains(first.log, "1 Train and 0 Test compounds " + note));
+    EXPECT_TRUE(logContains(second.log, "1 Train and 1 Test compounds " + note));
+    // The same weight for all: the log has six digits of the weighted chi
+    // squared and three decimals of the components
+    EXPECT_NEAR(plain.initialChi2, same.initialChi2, 1e-5*plain.initialChi2);
+    // A weight for one of them changes chi squared
+    EXPECT_GT(std::abs(plain.initialChi2 - first.initialChi2), 1e-3*plain.initialChi2);
+    EXPECT_GT(std::abs(plain.initialChi2 - second.initialChi2), 1e-3*plain.initialChi2);
+    for (const std::string dataset : { "Train", "Test" })
+    {
+        SCOPED_TRACE(dataset);
+        const auto p = componentValues(plain.log, dataset);
+        const auto t = componentValues(same.log, dataset);
+        const auto a = componentValues(first.log, dataset);
+        const auto b = componentValues(second.log, dataset);
+        ASSERT_FALSE(p.empty());
+        ASSERT_EQ(p.size(), t.size());
+        ASSERT_EQ(p.size(), a.size());
+        ASSERT_EQ(p.size(), b.size());
+        for (const auto &c : p)
+        {
+            SCOPED_TRACE(c.first);
+            const auto &pc = c.second;
+            const auto &tc = t.at(c.first);
+            const auto &ac = a.at(c.first);
+            const auto &bc = b.at(c.first);
+            EXPECT_GT(pc.second, 0);
+            EXPECT_DOUBLE_EQ(2*pc.second, tc.second);
+            EXPECT_NEAR(2*pc.first, tc.first, 0.002 + 1e-9*pc.first);
+            if (dataset == "Train")
+            {
+                // Weight three for each of the two compounds in turn
+                EXPECT_DOUBLE_EQ(4*pc.second, ac.second + bc.second);
+                EXPECT_NEAR(4*pc.first, ac.first + bc.first, 0.004 + 1e-9*pc.first);
+                EXPECT_NE(pc.second, ac.second);
+                EXPECT_NE(pc.second, bc.second);
+            }
+            else
+            {
+                // The only compound of the test set
+                EXPECT_DOUBLE_EQ(pc.second, ac.second);
+                EXPECT_DOUBLE_EQ(0.25*pc.second, bc.second);
+                EXPECT_NEAR(0.25*pc.first, bc.first, 0.001 + 1e-9*pc.first);
+            }
+        }
+    }
+    // The weights that are printed for each compound and in the json output
+    const std::vector<std::vector<double>> expected = { { 1, 1, 1 }, { 2, 2, 2 }, { 3, 1, 1 }, { 1, 3, 0.25 } };
+    const std::vector<const TrainOutput *> outputs  = { &plain, &same, &first, &second };
+    for (size_t o = 0; o < outputs.size(); o++)
+    {
+        SCOPED_TRACE(gmx::formatString("run %zu", o));
+        std::map<std::string, double> printed, json;
+        for (const auto &line : outputs[o]->log)
+        {
+            const auto name   = line.find("Name: ");
+            const auto weight = line.find(" Weight: ");
+            if (line.rfind("Molecule ", 0) == 0 && name != std::string::npos && weight != std::string::npos)
+            {
+                const auto comma = line.find(',', name);
+                printed[line.substr(name + 6, comma - name - 6)] = std::stod(line.substr(weight + 9));
+            }
+        }
+        ASSERT_TRUE(outputs[o]->json.contains("train_ff"));
+        const auto &tff = outputs[o]->json.at("train_ff");
+        ASSERT_TRUE(tff.contains("molecules"));
+        for (const auto &mol : tff.at("molecules"))
+        {
+            ASSERT_TRUE(mol.contains("name") && mol.contains("weight"));
+            json[mol.at("name").get<std::string>()] = trainfftest::jsonNumber(mol.at("weight"));
+        }
+        for (size_t i = 0; i < compounds.size(); i++)
+        {
+            ASSERT_EQ(1U, printed.count(compounds[i])) << compounds[i];
+            ASSERT_EQ(1U, json.count(compounds[i])) << compounds[i];
+            EXPECT_EQ(expected[o][i], printed[compounds[i]]) << compounds[i];
+            EXPECT_EQ(expected[o][i], json[compounds[i]]) << compounds[i];
+        }
+    }
+    // A compound with weight zero is ignored, as one that is not in the selection
+    const auto zero    = train("weights-zero", { "0", "", "" });
+    const auto selFile = fileManager().getTemporaryFilePath("weights-without.dat");
+    {
+        std::ofstream sel(selFile);
+        sel << compounds[1] << "|Train\n" << compounds[2] << "|Test\n";
+    }
+    const auto without = trainfftest::runTrainFF(&fileManager(), "weights-without", "lj-pc.xml", "booze-inter",
+                                                 options, "", selFile);
+    ASSERT_EQ(0, zero.status);
+    ASSERT_EQ(0, without.status);
+    EXPECT_TRUE(logContains(zero.log, "Found 1 Train and 1 Test compounds"));
+    EXPECT_FALSE(logContains(zero.log, note));
+    EXPECT_FALSE(logContains(zero.log, "Name: " + compounds[0] + ","));
+    EXPECT_GT(zero.initialChi2, 0);
+    EXPECT_EQ(without.initialChi2, zero.initialChi2);
+    EXPECT_EQ(componentValues(without.log, "Train"), componentValues(zero.log, "Train"));
+    // A compound with a weight that cannot be used is ignored as well, with a warning
+    for (const std::string bad : { "-1", "two", "2x", "nan", "inf", " " })
+    {
+        SCOPED_TRACE("'" + bad + "'");
+        const auto wrong = train("weights-bad", { bad, "", "" });
+        ASSERT_EQ(0, wrong.status);
+        EXPECT_TRUE(logContains(wrong.log, "Found 1 Train and 1 Test compounds"));
+        EXPECT_TRUE(logContains(wrong.log, "Warning: 1 compounds are ignored since their weight is not a number that is zero or larger: " + compounds[0]));
+        EXPECT_FALSE(logContains(wrong.log, "Name: " + compounds[0] + ","));
+        EXPECT_EQ(without.initialChi2, wrong.initialChi2);
+        EXPECT_EQ(componentValues(without.log, "Train"), componentValues(wrong.log, "Train"));
+    }
+    EXPECT_FALSE(logContains(zero.log, "ignored since their weight"));
+}
+
 //! \return the number of points and the legends of the sets in an xvg file
 static std::pair<int, std::vector<std::string>> xvgSets(const std::string &fileName)
 {

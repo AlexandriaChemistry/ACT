@@ -7134,6 +7134,20 @@ bool GpuTrainingSystem::multipolesReady() const
     return impl_->multipolesReady;
 }
 
+/*! \brief A sum of a molecule times the weight of the molecule, as addMoleculeIncrease in devcomputer.h
+ * The product is stored, such that no compiler fuses it with the sum it is
+ * added to: the sums are then those of the processor and of the chain on
+ * the GPU, see gpu::ChainView::gatherPair.
+ * \param[in] molWeight The weight of the molecule
+ * \param[in] value     The sum
+ * \return the product
+ */
+static double timesMolWeight(double molWeight, double value)
+{
+    volatile double product = molWeight*value;
+    return product;
+}
+
 bool GpuTrainingSystem::deviationSums(std::vector<std::pair<double, double>> *sums) const
 {
     const auto &im = *impl_;
@@ -7142,7 +7156,8 @@ bool GpuTrainingSystem::deviationSums(std::vector<std::pair<double, double>> *su
     {
         return false;
     }
-    // In the order of the molecules, as ForceEnergyDevComputer::calcDeviationGpu adds them
+    // In the order of the molecules, as ForceEnergyDevComputer::calcDeviationGpu adds them,
+    // the sums of each molecule times its weight, see ACTMol::weight
     std::vector<GpuMoleculeDeviations> devs(im.mols.size());
     for (size_t k = 0; k < im.mols.size(); k++)
     {
@@ -7151,12 +7166,14 @@ bool GpuTrainingSystem::deviationSums(std::vector<std::pair<double, double>> *su
     for (size_t j = 0; j <= im.devTargets; j++)
     {
         double sw = 0, sl = 0;
-        for (const auto &dev : devs)
+        for (size_t k = 0; k < devs.size(); k++)
         {
+            const auto  &dev = devs[k];
+            const double w   = im.mols[k]->weight();
             if (j < im.devTargets && dev.dimer)
             {
-                sw += dev.targets[2*j];
-                sl += dev.targets[2*j + 1];
+                sw += timesMolWeight(w, dev.targets[2*j]);
+                sl += timesMolWeight(w, dev.targets[2*j + 1]);
             }
             else if (j == im.devTargets && dev.epot)
             {
@@ -7168,20 +7185,22 @@ bool GpuTrainingSystem::deviationSums(std::vector<std::pair<double, double>> *su
                     mw += dev.epotTerms[c];
                     ml += dev.epotTerms[c + 1];
                 }
-                sw += mw;
-                sl += ml;
+                sw += timesMolWeight(w, mw);
+                sl += timesMolWeight(w, ml);
             }
         }
         sums->emplace_back(sw, sl);
     }
     // The forces, each molecule after the other
     double fw = 0, fl = 0;
-    for (const auto &dev : devs)
+    for (size_t k = 0; k < devs.size(); k++)
     {
+        const auto &dev = devs[k];
         if (dev.force)
         {
-            fw += dev.forceWeight;
-            fl += dev.forceLoss;
+            const double w = im.mols[k]->weight();
+            fw += timesMolWeight(w, dev.forceWeight);
+            fl += timesMolWeight(w, dev.forceLoss);
         }
     }
     sums->emplace_back(fw, fl);
@@ -7633,6 +7652,7 @@ bool GpuTrainingSystem::setChain(const GpuChainSetup &setup)
             cm.skippable   = setup.skippable[k] ? 1 : 0;
             cm.multipole   = (im.multipolesReady && im.find(k, 3, r) >= 0) ? 1 : 0;
             cm.force       = im.devForceOf.empty() ? -1 : im.devForceOf[rk];
+            cm.weight      = im.mols[k]->weight();
             for (int w = 0; w < 3; w++)
             {
                 cm.shellBlocks[w] = im.find(k, w, r);
