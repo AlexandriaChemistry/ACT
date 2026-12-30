@@ -91,6 +91,8 @@ private:
     QtypeProps         qPact_;
     //! Resp calculation structure
     QgenResp           QgenResp_;
+    //! The data file, the method and the basis set of the calculation that the properties are of
+    std::string        datafile_, method_, basisset_;
 public:
     /*! \brief Constructor initializing both QtypeProps
      * \param[in] atoms The atoms
@@ -115,7 +117,30 @@ public:
      * \return the QgenResp_ data structure
      */
     QgenResp *qgenResp() { return &QgenResp_; }
-    
+
+    /*! \brief Note the calculation that the reference properties are of
+     * \param[in] datafile The data file of the calculation
+     * \param[in] method   The method
+     * \param[in] basisset The basis set
+     */
+    void setCalculation(const std::string &datafile,
+                        const std::string &method,
+                        const std::string &basisset)
+    {
+        datafile_ = datafile;
+        method_   = method;
+        basisset_ = basisset;
+    }
+
+    //! \return the data file of the calculation that the reference properties are of, empty if not known
+    const std::string &datafile() const { return datafile_; }
+
+    //! \return the method of the calculation that the reference properties are of, empty if not known
+    const std::string &method() const { return method_; }
+
+    //! \return the basis set of the calculation that the reference properties are of, empty if not known
+    const std::string &basisset() const { return basisset_; }
+
     //! Copy the charges from Resp to the QtypeProps
     void copyRespQ();
 };

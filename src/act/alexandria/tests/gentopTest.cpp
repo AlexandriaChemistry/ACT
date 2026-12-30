@@ -64,6 +64,8 @@
 #include "act/molprop/molprop_xml.h"
 #include "act/testutils/output_checks.h"
 #include "act/topology/actmol.h"
+#include "act/utility/units.h"
+#include "gromacs/math/units.h"
 #include "gromacs/math/vectypes.h"
 #include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/stringutil.h"
@@ -1776,6 +1778,232 @@ TEST_F(GentopTest, Cubes)
     const auto corr = std::filesystem::path(diffFiles["-diffhist"]).replace_extension().string() + "-corr.xvg";
     EXPECT_GT(std::filesystem::file_size(corr), 0u);
     std::filesystem::remove(corr);
+}
+
+//! \brief Read the file that gentop -esp wrote
+//! \param[in] fileName The file
+//! \return the array of molecules, null if the file is not what it should be
+static nlohmann::json readPotentials(const std::string &fileName)
+{
+    std::ifstream in(fileName);
+    const auto    doc = nlohmann::json::parse(in, nullptr, false);
+    if (!doc.is_object() || !doc.contains("esp") || !doc["esp"].contains("molecules") ||
+        !doc["esp"]["molecules"].is_array())
+    {
+        return nlohmann::json();
+    }
+    return doc["esp"]["molecules"];
+}
+
+// Test: The potential of the force field and of the quantum chemistry at
+// the points of the quantum chemistry, in json format: the points and the
+// reference are those of the molprop file, the potential of the force
+// field is that of its charges, and the numbers are those of -pc.
+TEST_F(GentopTest, EspJson)
+{
+    std::vector<std::pair<std::string, std::string>> water = {
+        { "-charges", fileManager().getInputFilePath("molprop/molprop.xml") },
+        { "-db", "water" }
+    };
+    // The comparison of -pc is written together with another file of the potential
+    std::map<std::string, std::string> files = {
+        { "-c", "water.pdb" }, { "-esp", "esp.json" }, { "-pc", "pc.xvg" }, { "-pdbdiff", "diff.pdb" }
+    };
+    run("forcefields/ACS-g1.xml", water, &files);
+    auto pdbdiff = std::filesystem::path(files["-pdbdiff"]);
+    pdbdiff.replace_filename("0_" + pdbdiff.filename().string());
+    std::filesystem::remove(pdbdiff);
+
+    const auto mols = readPotentials(files["-esp"]);
+    ASSERT_TRUE(mols.is_array()) << files["-esp"];
+    ASSERT_EQ(1U, mols.size());
+    EXPECT_EQ("water", mols[0]["molecule"].value("name", ""));
+    const auto &particles = mols[0]["molecule"]["particles"];
+    ASSERT_EQ(3U, particles.size());
+    const auto &calcs = mols[0]["calculations"];
+    ASSERT_TRUE(calcs.is_array());
+    ASSERT_EQ(1U, calcs.size());
+    const auto &calc = calcs[0];
+    EXPECT_EQ("B3LYP", calc.value("method", ""));
+    EXPECT_EQ("aug-cc-pVTZ", calc.value("basisset", ""));
+    EXPECT_NE(std::string::npos, calc.value("datafile", "").find("water-B3LYP-aug-cc-pVTZ.log"));
+
+    // The atoms where the calculation has them, the first is a hydrogen
+    EXPECT_EQ("nm", calc["coordinates"].value("unit", ""));
+    const auto &x = calc["coordinates"]["positions"];
+    ASSERT_EQ(particles.size(), x.size());
+    const std::array<double, 3> hydrogen = { 0, 0.0763521, -0.0467968 };
+    for (int m = 0; m < 3; m++)
+    {
+        EXPECT_NEAR(hydrogen[m], x[0][m].get<double>(), 1e-6);
+    }
+
+    // The points of the file without the three at the atoms
+    const auto &points = calc["points"];
+    EXPECT_EQ("nm", points.value("unit", ""));
+    const auto &px = points["positions"];
+    ASSERT_EQ(1874U, px.size());
+    EXPECT_EQ(1874, points.value("count", 0));
+    const std::array<double, 3> first = { 0.052951, 0.182692, 0.0719971 };
+    for (int m = 0; m < 3; m++)
+    {
+        EXPECT_NEAR(first[m], px[0][m].get<double>(), 1e-6);
+    }
+    const auto &potential = calc["potential"];
+    EXPECT_EQ("kJ/mol e", potential.value("unit", ""));
+    const auto &qm  = potential["qm"];
+    const auto &act = potential["act"];
+    ASSERT_EQ(px.size(), qm.size());
+    ASSERT_EQ(px.size(), act.size());
+    const double hartree = convertToGromacs(1.0, "Hartree/e");
+    EXPECT_NEAR(-0.000827*hartree, qm[0].get<double>(), 1e-5*hartree);
+
+    // Away from the atoms the potential of the force field is that of
+    // point charges, and the numbers of the comparison are those of the points
+    double sum = 0, sum2 = 0;
+    size_t nfar = 0;
+    for (size_t i = 0; i < px.size(); i++)
+    {
+        double V = 0, scale = 0, nearest = 1e9;
+        for (size_t j = 0; j < particles.size(); j++)
+        {
+            const double r = std::hypot(px[i][0].get<double>() - x[j][0].get<double>(),
+                                        px[i][1].get<double>() - x[j][1].get<double>(),
+                                        px[i][2].get<double>() - x[j][2].get<double>());
+            const double q = particles[j]["charge"].get<double>();
+            V       += ONE_4PI_EPS0*q/r;
+            scale   += ONE_4PI_EPS0*std::abs(q)/r;
+            nearest  = std::min(nearest, r);
+        }
+        EXPECT_GT(nearest, 0.1) << "point " << i;
+        if (nearest > 0.2)
+        {
+            EXPECT_NEAR(V, act[i].get<double>(), 0.01*scale) << "point " << i;
+            nfar++;
+        }
+        const double diff = act[i].get<double>() - qm[i].get<double>();
+        sum  += diff;
+        sum2 += diff*diff;
+    }
+    EXPECT_GT(nfar, 500U);
+    EXPECT_EQ("kJ/mol e", calc["rmsd"].value("unit", ""));
+    EXPECT_NEAR(std::sqrt(sum2/px.size()), calc["rmsd"]["value"].get<double>(), 1e-4);
+    EXPECT_NEAR(sum/px.size(), calc["mse"]["value"].get<double>(), 1e-4);
+    EXPECT_GT(calc["rmsd"]["value"].get<double>(), 0);
+
+    // The same numbers as in the comparison in Hartree/e, with six digits
+    std::ifstream pc(files["-pc"]);
+    ASSERT_TRUE(pc.good()) << files["-pc"];
+    std::string line;
+    size_t      npair = 0;
+    while (std::getline(pc, line))
+    {
+        if (line.empty() || line[0] == '#' || line[0] == '@' || line[0] == '&')
+        {
+            continue;
+        }
+        std::istringstream in(line);
+        double             reference, forcefield;
+        ASSERT_TRUE(static_cast<bool>(in >> reference >> forcefield)) << line;
+        ASSERT_LT(npair, px.size());
+        EXPECT_NEAR(reference*hartree, qm[npair].get<double>(), 2e-5*std::abs(reference*hartree) + 1e-4) << "point " << npair;
+        EXPECT_NEAR(forcefield*hartree, act[npair].get<double>(), 2e-5*std::abs(forcefield*hartree) + 1e-4) << "point " << npair;
+        npair++;
+    }
+    EXPECT_EQ(px.size(), npair);
+}
+
+// Test: With a polarizable force field the potential is that of the
+// charges with the shells relaxed, which the file has the positions of
+TEST_F(GentopTest, EspJsonShells)
+{
+    std::vector<std::pair<std::string, std::string>> acetone = {
+        { "-charges", fileManager().getInputFilePath("molprop/molprop.xml") },
+        { "-db", "acetone" }
+    };
+    std::map<std::string, std::string> files = { { "-c", "acetone.pdb" }, { "-esp", "esp.json" } };
+    run("forcefields/ACS-pg1.xml", acetone, &files);
+    const auto mols = readPotentials(files["-esp"]);
+    ASSERT_TRUE(mols.is_array()) << files["-esp"];
+    ASSERT_EQ(1U, mols.size());
+    const auto &particles = mols[0]["molecule"]["particles"];
+    // Ten atoms, each with a shell
+    ASSERT_EQ(20U, particles.size());
+    ASSERT_EQ(1U, mols[0]["calculations"].size());
+    const auto &calc = mols[0]["calculations"][0];
+    const auto &x    = calc["coordinates"]["positions"];
+    ASSERT_EQ(particles.size(), x.size());
+    size_t nshell = 0;
+    for (size_t i = 0; i < particles.size(); i++)
+    {
+        if (particles[i].value("particletype", "") != "Shell")
+        {
+            continue;
+        }
+        nshell++;
+        const int parent = particles[i]["parents"][0].get<int>();
+        const double d   = std::hypot(x[i][0].get<double>() - x[parent][0].get<double>(),
+                                      x[i][1].get<double>() - x[parent][1].get<double>(),
+                                      x[i][2].get<double>() - x[parent][2].get<double>());
+        // Moved from its atom by the field of the other charges, a little
+        EXPECT_GT(d, 1e-5) << "shell " << i;
+        EXPECT_LT(d, 0.02) << "shell " << i;
+    }
+    EXPECT_EQ(10U, nshell);
+    const auto npoint = calc["points"]["positions"].size();
+    EXPECT_EQ(3701U, npoint);
+    ASSERT_EQ(npoint, calc["potential"]["act"].size());
+    for (const auto &v : calc["potential"]["act"])
+    {
+        ASSERT_TRUE(v.is_number());
+        EXPECT_TRUE(std::isfinite(v.get<double>()));
+    }
+    // The oxygen of acetone is the first atom: the points closest to it
+    // have a negative potential in the quantum chemistry and in the force field
+    size_t closest = 0;
+    double best    = 1e9;
+    const auto &px = calc["points"]["positions"];
+    for (size_t i = 0; i < px.size(); i++)
+    {
+        const double d = std::hypot(px[i][0].get<double>() - x[0][0].get<double>(),
+                                    px[i][1].get<double>() - x[0][1].get<double>(),
+                                    px[i][2].get<double>() - x[0][2].get<double>());
+        if (d < best)
+        {
+            best    = d;
+            closest = i;
+        }
+    }
+    EXPECT_EQ("O", particles[0].value("element", ""));
+    EXPECT_LT(calc["potential"]["qm"][closest].get<double>(), -50);
+    EXPECT_LT(calc["potential"]["act"][closest].get<double>(), -50);
+}
+
+// Test: A compound without potential from quantum chemistry, such as one
+// from a structure file, is in the file without calculations
+TEST_F(GentopTest, EspJsonWithoutPotential)
+{
+    std::map<std::string, std::string> files = { { "-c", "acetone.pdb" }, { "-esp", "esp.json" } };
+    run("forcefields/ACS-g1.xml", "acetone.sdf", &files);
+    const auto mols = readPotentials(files["-esp"]);
+    ASSERT_TRUE(mols.is_array()) << files["-esp"];
+    ASSERT_EQ(1U, mols.size());
+    EXPECT_EQ(10U, mols[0]["molecule"]["particles"].size());
+    ASSERT_TRUE(mols[0]["calculations"].is_array());
+    EXPECT_TRUE(mols[0]["calculations"].empty());
+}
+
+// Test: Without the option no file with the potential is written
+TEST_F(GentopTest, NoEspByDefault)
+{
+    std::remove("esp.json");
+    std::vector<std::pair<std::string, std::string>> water = {
+        { "-charges", fileManager().getInputFilePath("molprop/molprop.xml") },
+        { "-db", "water" }
+    };
+    std::map<std::string, std::string> files = { { "-c", "water.pdb" } };
+    run("forcefields/ACS-g1.xml", water, &files);
+    EXPECT_FALSE(std::ifstream("esp.json").good());
 }
 
 //! Runs gentop with a force field from which parameters are removed

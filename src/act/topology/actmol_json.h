@@ -46,6 +46,9 @@ namespace alexandria
 {
 
 class ACTMol;
+class ForceComputer;
+class ForceField;
+class MsgHandler;
 
 /*! \brief Describe a molecule with its particles and bonds
  *
@@ -73,6 +76,46 @@ JsonTree moleculeToJson(const ACTMol *mol, const std::string &key = "molecule");
  */
 JsonTree coordinatesToJson(const std::string            &key,
                            const std::vector<gmx::RVec> &coords);
+
+/*! \brief Compare the electrostatic potential of the force field with that
+ * of the quantum chemistry, at the points of the quantum chemistry
+ *
+ * For each calculation of the compound that has an electrostatic potential,
+ * the shells are relaxed and the virtual sites are placed in the structure
+ * of that calculation, after which the potential of the charges of the
+ * force field is computed at the points of the calculation. The charges
+ * of the molecule must have been made.
+ *
+ * The array has an object for each such calculation, with
+ * - "datafile", "method" and "basisset" of the calculation,
+ * - "coordinates" with the "unit" (nm) and the "positions" of all
+ *   particles, in the order of moleculeToJson,
+ * - "points" with the "count", the "unit" (nm) and the "positions" of the
+ *   points,
+ * - "potential" with the "unit" (kJ/mol e), "qm" with the potential of the
+ *   quantum chemistry and "act" with that of the force field, for each
+ *   point,
+ * - "rmsd", the root mean square difference between the two, and "mse",
+ *   the mean of the potential of the force field minus that of the quantum
+ *   chemistry, both with their unit.
+ *
+ * The points and the potentials are written in single precision.
+ * The array is empty for a compound without potential, for instance one
+ * that was read from a structure file.
+ *
+ * \param[in] msghandler For messages
+ * \param[in] pd         The force field
+ * \param[in] forceComp  The force computer, to relax the shells
+ * \param[in] mol        The molecule, of which the potentials of the force
+ *                       field at the points are updated
+ * \param[in] key        The key of the array
+ * \return the array
+ */
+JsonTree potentialToJson(MsgHandler          *msghandler,
+                         const ForceField    *pd,
+                         const ForceComputer *forceComp,
+                         ACTMol              *mol,
+                         const std::string   &key = "calculations");
 
 } // namespace alexandria
 
