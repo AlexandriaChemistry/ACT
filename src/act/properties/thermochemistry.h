@@ -57,7 +57,7 @@ class MsgHandler;
 
 //! Components of thermochemistry propertis
 enum class TCComponent {
-    Translation, Rotation, Vibration, Total
+    Translation, Rotation, Vibration, Conformation, Total
 };
 
 /*! \brief Get name corresponding to TCComponent
@@ -83,6 +83,8 @@ private:
     double dhForm_          = 0;
     //! Rotational symmetry number used for the rotational entropy
     int    symmetryNumber_  = 1;
+    //! Number of rotatable bonds, see numberOfRotatableBonds()
+    int    rotatableBonds_  = 0;
     //! Heat capacity at constant volume per component (J/mol K)
     std::map<TCComponent, double> cv_;
     //! Standard entropy per component (J/mol K)
@@ -160,6 +162,12 @@ public:
      * potential energy relative to the separated atoms, and a
      * temperature for which the enthalpies of the elements are in
      * the table of atomization energies.
+     *
+     * The normal mode analysis knows one conformation only. The
+     * component Conformation of the standard entropy is an empirical
+     * correction for the other conformations of a flexible compound,
+     * the gas constant for each rotatable bond, see
+     * conformationalEntropy(). It is part of the total.
      * \param[in] msghandler   MsgHandler for output and debugging, may be nullptr
      * \param[in] actmol       Molecule info
      * \param[in] coords       The coordinates
@@ -169,6 +177,7 @@ public:
      * \param[in] temperature  Temperature (K)
      * \param[in] pressure     Pressure (bar) at which to compute
      * \param[in] scale_factor Factor to scale frequencies by before computing properties
+     * \param[in] conformations Whether to add the entropy of the conformations
      */
     ThermoChemistry(MsgHandler                   *msghandler,
                     const alexandria::ACTMol     *actmol,
@@ -178,7 +187,8 @@ public:
                     double                        epot,
                     double                        temperature,
                     double                        pressure,
-                    double                        scale_factor);
+                    double                        scale_factor,
+                    bool                          conformations = true);
 
     //! return the zero point energy
     double ZPE() const { return zpe_; }
@@ -197,6 +207,9 @@ public:
 
     //! return the rotational symmetry number used for the rotational entropy
     int symmetryNumber() const { return symmetryNumber_; }
+
+    //! return the number of rotatable bonds, also if their entropy is not added
+    int rotatableBonds() const { return rotatableBonds_; }
 };
 
 }

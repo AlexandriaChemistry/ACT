@@ -47,6 +47,7 @@
 #include "act/basics/msg_handler.h"
 #include "act/molprop/molpropobservable.h"
 #include "act/properties/princ.h"
+#include "act/properties/rotatablebonds.h"
 #include "act/properties/symmetrynumber.h"
 #include "act/topology/actmol.h"
 #include "act/topology/actmol_low.h"
@@ -71,6 +72,7 @@ std::map<TCComponent, std::string> tccMap = {
     { TCComponent::Translation, "Translation" },
     { TCComponent::Rotation,    "Rotation"    },
     { TCComponent::Vibration,   "Vibration"   },
+    { TCComponent::Conformation, "Conformation" },
     { TCComponent::Total,       "Total"       }
 };
 
@@ -308,7 +310,8 @@ ThermoChemistry::ThermoChemistry(MsgHandler                   *msghandler,
                                  double                        epot,
                                  double                        temperature,
                                  double                        pressure,
-                                 double                        scale_factor)
+                                 double                        scale_factor,
+                                 bool                          conformations)
 {
     // Shells and virtual sites are not atoms
     int natom = 0;
@@ -353,6 +356,13 @@ ThermoChemistry::ThermoChemistry(MsgHandler                   *msghandler,
                                                        theta, sigma_r);
     // Compute componenents of thermochemistry
     calcVibrationalProperties(msghandler, frequencies, temperature, scale_factor);
+    // What the other conformations of a flexible compound add to the
+    // entropy, which is not there at zero temperature
+    rotatableBonds_ = numberOfRotatableBonds(actmol->topology());
+    if (conformations && temperature > 0)
+    {
+        S0_[TCComponent::Conformation] = conformationalEntropy(rotatableBonds_);
+    }
     // and sum them
     for(const auto &tc: tccmap())
     {

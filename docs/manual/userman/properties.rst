@@ -343,6 +343,30 @@ and similarly,
 
 Thermochemical properties are computed automatically by the *alexandria nma* command. For more details, please see Van der Spoel *et al.*  :cite:p:`Spoel2018a`.
 
+.. _sec-conformational-entropy:
+
+The normal mode analysis knows one conformation of the compound, the minimum that it starts from. A flexible compound has more of them, and its entropy is underestimated, by more for each bond that can rotate. An empirical correction for this :cite:p:`Ghahremanpour2016a` assumes three conformations for each rotatable bond, of which not all are within reach at room temperature, such that :math:`\ln 3` per bond is approximated by one:
+
+.. math:: S_{conf} = R N_{rot}
+   :label: Sconf
+
+where :math:`N_{rot}` is the number of rotatable bonds, and
+
+.. math:: S^o = S_{tr} + S_{rot} + S_{vib} + S_{conf}
+
+The program counts the rotatable bonds from the bonds of the compound. A bond is counted if
+
+* it is a single bond, not an aromatic one,
+* it is not part of a ring,
+* both atoms have another atom that is not a hydrogen: the bonds to methyl, hydroxyl and amine groups and to halogens do not count,
+* neither atom is linear, as the carbons of a nitrile or an alkyne are,
+* it is not the bond between the carbon and the nitrogen of an amide (or thioamide),
+* neither atom carries a group that turns into itself: three or more of the same end group, as in trifluoromethyl, *tert*-butyl or sulfonate, or two of them on a planar atom, as in a nitro group or a carboxylate.
+
+Without the last two points this is the rotor of the Open Babel program, which was used for the counts in the Alexandria library :cite:p:`Ghahremanpour2016a`. Butane has one rotatable bond, 1-butanol two, hexane three, ethyl acetate two, and acetone, toluene and 2,2-dimethylbutane have none.
+
+The output of *alexandria nma* lists the number of rotatable bonds and has :math:`S_{conf}` as the component *Conformation* of the standard entropy, which is part of the total. With the flag *-nosconf* the component is zero. There is no such term in the energy or the heat capacity, and none at zero temperature.
+
 The *alexandria nma* used above to generate the infrared spectrum in :numref:`fig-ethanol`  computes the thermochemical variables as well (:numref:`tab-thermo`).
 
 The values are given at 0 K and at 298.15 K. The internal energy of the vibrations includes the zero point energy

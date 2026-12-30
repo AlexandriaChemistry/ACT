@@ -576,6 +576,12 @@ void SimulationConfigHandler::add_bead_options(std::vector<t_pargs> *pargs)
     }
 }
 
+void SimulationConfigHandler::add_thermo_options(std::vector<t_pargs> *pargs)
+{
+    pargs->push_back({ "-sconf", FALSE, etBOOL, {&sconf_},
+                       "Add an empirical entropy of the conformations to the standard entropy, and with it to the Gibbs energy. The thermochemistry is that of one conformation, also when it comes from simulations, which makes the entropy of a flexible compound too low. The correction is the gas constant for each rotatable bond: a single bond outside a ring between two atoms that both have another heavy atom, that is not the C-N bond of an amide and not next to a linear atom, and around which no symmetric group such as trifluoromethyl, tert-butyl or nitro turns." });
+}
+
 void SimulationConfigHandler::check_pargs(MsgHandler *msghandler)
 {
     // A schedule of setAnnealing stays without these options

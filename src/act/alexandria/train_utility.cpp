@@ -787,7 +787,8 @@ static void addThermo(MsgHandler                *msghandler,
                       std::vector<gmx::RVec>    *coords,
                       double                     epot,
                       const AtomizationEnergy   &atomenergy,
-                      const std::vector<double> &freq)
+                      const std::vector<double> &freq,
+                      bool                       conformations)
 {
     real scale_factor = 1;
     real roomTemp     = 298.15;
@@ -796,9 +797,12 @@ static void addThermo(MsgHandler                *msghandler,
     jtree->addValueUnit("Epot", epot, eunit);
     JsonTree jtc0("T=0");
     JsonTree jtcRT(gmx::formatString("T=%g", roomTemp));
-    const ThermoChemistry tc0(msghandler, mol, *coords, atomenergy, freq, epot, 0.0, 1, scale_factor);
-    const ThermoChemistry tcRT(msghandler, mol, *coords, atomenergy, freq, epot, roomTemp, 1, scale_factor);
+    const ThermoChemistry tc0(msghandler, mol, *coords, atomenergy, freq, epot, 0.0, 1, scale_factor,
+                              conformations);
+    const ThermoChemistry tcRT(msghandler, mol, *coords, atomenergy, freq, epot, roomTemp, 1, scale_factor,
+                               conformations);
     jtree->addObject("Symmetry number", static_cast<int>(tcRT.symmetryNumber()));
+    jtree->addObject("Rotatable bonds", static_cast<int>(tcRT.rotatableBonds()));
     {
         jtc0.addValueUnit("Zero point energy", tc0.ZPE(), eunit);
         jtcRT.addValueUnit("Zero point energy", tcRT.ZPE(), eunit);
@@ -857,7 +861,8 @@ void doFrequencyAnalysis(MsgHandler               *msghandler,
                          double                    lineWidth,
                          gmx_output_env_t         *oenv,
                          bool                      debugNMA,
-                         bool                      writeModes)
+                         bool                      writeModes,
+                         bool                      conformations)
 {
     std::vector<double> alex_freq, intensities;
     std::vector<std::string> output;
@@ -962,12 +967,12 @@ void doFrequencyAnalysis(MsgHandler               *msghandler,
     JsonTree tctree("Thermochemistry");
     JsonTree ajtc("Alexandria");
     auto     epot = energies[InteractionType::EPOT];
-    addThermo(msghandler, &ajtc, mol, coords, epot, atomenergy, alex_freq);
+    addThermo(msghandler, &ajtc, mol, coords, epot, atomenergy, alex_freq, conformations);
     tctree.addObject(ajtc);
     if (!ref_freq.empty())
     {
         JsonTree rjtc("Reference");
-        addThermo(msghandler, &rjtc, mol, coords, epot, atomenergy, ref_freq);
+        addThermo(msghandler, &rjtc, mol, coords, epot, atomenergy, ref_freq, conformations);
         tctree.addObject(rjtc);
     }
     jtree->addObject(tctree);

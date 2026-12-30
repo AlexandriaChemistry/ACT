@@ -236,7 +236,8 @@ HarmonicReference harmonicReference(MsgHandler                   *msghandler,
                                     const ACTMol                 *actmol,
                                     const ForceComputer          *forceComp,
                                     const std::vector<gmx::RVec> &xmin,
-                                    double                        temperature)
+                                    double                        temperature,
+                                    bool                          conformations)
 {
     HarmonicReference ref;
     ref.natom  = actmol->NAtom();
@@ -277,8 +278,10 @@ HarmonicReference harmonicReference(MsgHandler                   *msghandler,
     AtomizationEnergy atomenergy;
     atomenergy.read(msghandler);
     const ThermoChemistry tc(msghandler, actmol, coords, atomenergy, frequencies, ref.epot,
-                             temperature, 1.0, 1.0);
+                             temperature, 1.0, 1.0, conformations);
     ref.symmetryNumber     = tc.symmetryNumber();
+    ref.rotatableBonds     = tc.rotatableBonds();
+    ref.conformations      = conformations;
     ref.zeroPointEnergy    = tc.ZPE();
     std::vector<std::string> elements;
     for(const auto &a : actmol->atomsConst())
@@ -302,6 +305,10 @@ HarmonicReference harmonicReference(MsgHandler                   *msghandler,
         ref.heatCapacity   += tc.cv(TCComponent::Rotation);
         ref.entropy        += tc.S0(TCComponent::Rotation);
     }
+    // The other conformations of a flexible compound, which neither the
+    // normal modes nor the simulations around this minimum know
+    ref.entropyConformation = tc.S0(TCComponent::Conformation);
+    ref.entropy            += ref.entropyConformation;
     return ref;
 }
 
@@ -422,11 +429,13 @@ PathIntegralThermo computeThermochemistry(const HarmonicReference   &harmonic,
     const double sclassical = harmonic.classicalEntropy(T);
     thermo.haveEntropy      = true;
     thermo.entropy.n        = main.etot.n;
-    thermo.entropy.average  = sclassical + KILO*(thermo.internalEnergy.average - eclassical - anharmonic - dquantum)/T;
+    thermo.entropy.average  = (sclassical + harmonic.entropyConformation +
+                               KILO*(thermo.internalEnergy.average - eclassical - anharmonic - dquantum)/T);
     thermo.entropy.error    = KILO*std::sqrt(main.etot.error*main.etot.error + anharmonicVar + quantumVar)/T;
     // In the Gibbs energy the internal energy of the simulation cancels
     thermo.gibbsEnergy.n       = main.etot.n;
-    thermo.gibbsEnergy.average = kT + eclassical - T*sclassical/KILO + anharmonic + dquantum;
+    thermo.gibbsEnergy.average = (kT + eclassical - T*(sclassical + harmonic.entropyConformation)/KILO +
+                                  anharmonic + dquantum);
     thermo.gibbsEnergy.error   = std::sqrt(anharmonicVar + quantumVar);
     return thermo;
 }
@@ -536,7 +545,8 @@ bool takeLowerMinimum(MsgHandler             *msghandler,
     }
     try
     {
-        const auto reference = harmonicReference(msghandler, pd, actmol, forceComp, lower.x, temperature);
+        const auto reference = harmonicReference(msghandler, pd, actmol, forceComp, lower.x, temperature,
+                                                 harmonic->conformations);
         msghandler->write(gmx::formatString("A lower minimum of the energy: %.4f kJ/mol, was %.4f kJ/mol. The thermochemistry starts from there.",
                                             reference.epot, harmonic->epot));
         *harmonic = reference;
@@ -736,6 +746,23 @@ void reportThermochemistry(MsgHandler               *msghandler,
     tree.addValueUnit("Pressure", 1.0, "bar");
     tree.addObject("Beads", thermo.nbeads);
     tree.addObject("Symmetry number", h.symmetryNumber);
+    tree.addObject("Rotatable bonds", h.rotatableBonds);
+    tree.addValueUnit("Conformational entropy", h.entropyConformation, "J/mol K");
+    if (h.rotatableBonds > 0)
+    {
+        if (h.conformations)
+        {
+            msghandler->write(gmx::formatString("There %s %d rotatable bond%s. The standard entropy and the Gibbs energy, both of the normal mode analysis and of the simulation, include %.3f J/mol K for the other conformations, the gas constant for each rotatable bond.",
+                                                h.rotatableBonds == 1 ? "is" : "are", h.rotatableBonds,
+                                                h.rotatableBonds == 1 ? "" : "s", h.entropyConformation));
+        }
+        else
+        {
+            msghandler->write(gmx::formatString("There %s %d rotatable bond%s, the entropy of the other conformations is not added (-nosconf).",
+                                                h.rotatableBonds == 1 ? "is" : "are", h.rotatableBonds,
+                                                h.rotatableBonds == 1 ? "" : "s"));
+        }
+    }
     tree.addValueUnit("Minimum energy", h.epot, "kJ/mol");
     if (thermo.nlower > 0)
     {

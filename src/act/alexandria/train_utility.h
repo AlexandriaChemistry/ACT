@@ -262,6 +262,9 @@ void print_header(gmx::TextWriter             *tw,
  *                            the output structure, as an array "modes" with for each mode
  *                            the frequency, the intensity, the reduced mass and the
  *                            displacement of each particle
+ * \param[in]    conformations Whether to add the empirical entropy of the conformations of
+ *                            a flexible compound to the standard entropy, see
+ *                            conformationalEntropy()
  */
 void doFrequencyAnalysis(MsgHandler               *msghandler,
                          const ForceField         *pd,
@@ -276,7 +279,8 @@ void doFrequencyAnalysis(MsgHandler               *msghandler,
                          double                    lineWidth,
                          gmx_output_env_t         *oenv,
                          bool                      debugNMA,
-                         bool                      writeModes = false);
+                         bool                      writeModes = false,
+                         bool                      conformations = true);
                             
 } // namespace alexandria
 

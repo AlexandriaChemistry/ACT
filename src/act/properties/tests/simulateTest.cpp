@@ -2339,6 +2339,68 @@ TEST_F(SimulateBeadsTest, ThermochemistryClassicalAndWithoutEntropy)
     }
 }
 
+TEST_F(SimulateBeadsTest, ThermochemistryWithConformationalEntropy)
+{
+    // The simulations stay with one conformation of a flexible compound.
+    // The standard entropy, of the normal mode analysis and of the
+    // simulation, has the gas constant for each rotatable bond for the
+    // others, unless it is turned off. 1-butanol has two such bonds.
+    const double cR = 8.314462618;
+    const double T  = 300.0;
+    std::map<bool, nlohmann::json> thermo;
+    for(bool sconf : { true, false })
+    {
+        const std::string label = sconf ? "thermo-sconf" : "thermo-nosconf";
+        SimulateFiles     files;
+        auto cmd = baseCommand("1-butanol.pdb", label, &files);
+        cmd.addOption("-nbeads", 1);
+        cmd.addOption("-temp", T);
+        cmd.addOption("-deltat", 0.0005);
+        cmd.addOption("-nsteps", 2000);
+        cmd.addOption("-nstener", 0);
+        cmd.addOption("-nstxout", 0);
+        cmd.addOption("-seed", 1993);
+        cmd.addOption("-thermo");
+        cmd.addOption("-nquad", 1);
+        if (!sconf)
+        {
+            cmd.append("-nosconf");
+        }
+        const auto res = runBeads(&cmd, label);
+        ASSERT_TRUE(res.contains("Thermochemistry")) << res.dump();
+        thermo[sconf] = res["Thermochemistry"];
+        const auto &tc = thermo[sconf];
+        // The number of bonds is there in both cases
+        EXPECT_EQ(2, tc["Rotatable bonds"].get<int>());
+        EXPECT_NEAR(sconf ? 2*cR : 0.0, tc["Conformational entropy"]["value"].get<double>(), 1e-3);
+        // Programs that list the quantities take the objects with this key
+        EXPECT_FALSE(tc["Conformational entropy"].contains("Harmonic"));
+        EXPECT_TRUE(fileContains(files.log, "There are 2 rotatable bonds"));
+        EXPECT_EQ(sconf, fileContains(files.log, "for the other conformations, the gas constant for each rotatable bond"));
+        EXPECT_EQ(!sconf, fileContains(files.log, "the entropy of the other conformations is not added"));
+    }
+    // The simulations are the same, the six digits of the output differ in the last
+    const auto &with    = thermo[true];
+    const auto &without = thermo[false];
+    for(const auto *column : { "Harmonic", "Average" })
+    {
+        if (with["Standard entropy"].contains(column) && without["Standard entropy"].contains(column))
+        {
+            EXPECT_NEAR(2*cR, with["Standard entropy"][column].get<double>() -
+                        without["Standard entropy"][column].get<double>(), 3e-3) << column;
+            EXPECT_NEAR(-T*2*cR/1000, with["Gibbs energy"][column].get<double>() -
+                        without["Gibbs energy"][column].get<double>(), 3e-3) << column;
+        }
+    }
+    EXPECT_TRUE(with["Standard entropy"].contains("Harmonic"));
+    // Nothing else has this term
+    for(const auto *name : { "Internal energy", "Enthalpy", "Heat capacity cV" })
+    {
+        EXPECT_EQ(with[name]["Harmonic"].get<double>(), without[name]["Harmonic"].get<double>()) << name;
+        EXPECT_EQ(with[name]["Average"].get<double>(), without[name]["Average"].get<double>()) << name;
+    }
+}
+
 TEST_F(SimulateBeadsTest, ThermochemistryFromTheLowestMinimum)
 {
     // The entropy is integrated from the harmonic oscillators of a
@@ -2385,6 +2447,8 @@ TEST_F(SimulateBeadsTest, ThermochemistryFromTheLowestMinimum)
         EXPECT_FALSE(cs.contains("Harmonic"));
         EXPECT_TRUE(fileContains(files.log, "Search for the lowest minimum of the energy"));
         EXPECT_TRUE(fileContains(files.log, "A lower minimum of the energy"));
+        // The two bonds between the carbons that are not methyl groups
+        EXPECT_EQ(2, tc["Rotatable bonds"].get<int>());
         EXPECT_TRUE(fileContains(files.log, "The simulations found a lower minimum"));
         EXPECT_TRUE(fileContains(files.log, "Potential energy of the classical simulations for the anharmonicity"));
     }

@@ -1162,17 +1162,21 @@ struct NormalModes
  * \param[in] algorithm For the minimization, see minimizeMolecule
  * \param[in] maxIter   For the minimization
  * \param[in] tolerance For the minimization
+ * \param[in] conformationalEntropy Whether the standard entropy gets the gas
+ *                      constant for each rotatable bond, for the conformations
  * \return The vibrations
  * \throws gmx::ToleranceError if the minimization does not converge,
  * gmx::InvalidInputError if the analysis fails
  */
 NormalModes normalModes(Molecule *molecule, bool minimize, const std::optional<std::string> &algorithm,
-                        std::optional<int> maxIter, std::optional<double> tolerance)
+                        std::optional<int> maxIter, std::optional<double> tolerance,
+                        bool conformationalEntropy)
 {
     // The settings of alexandria nma, with its checks
     NmaOptions options;
     setMinimization(algorithm, maxIter, tolerance, &options.simulation);
     options.simulation.setMinimize(minimize);
+    options.simulation.setConformationalEntropy(conformationalEntropy);
     options.checkSettings();
 
     NormalModes result;
@@ -1197,7 +1201,8 @@ NormalModes normalModes(Molecule *molecule, bool minimize, const std::optional<s
     const MolHandler molhandler;
     // Without a file for the spectrum, and with the motion of the particles
     doFrequencyAnalysis(messages.handler(), molecule->pd, &molecule->mol(), molhandler, molecule->forceComp.get(),
-                        &coords, atomenergy, nullptr, &jtree, nullptr, options.lineWidth, nullptr, false, true);
+                        &coords, atomenergy, nullptr, &jtree, nullptr, options.lineWidth, nullptr, false, true,
+                        options.simulation.conformationalEntropy());
     messages.check("The normal modes could not be computed");
     const py::dict told = toPython(jtree);
     if (!told.contains("modes"))
@@ -1732,9 +1737,13 @@ void defineMolecule(py::module_ &module)
              "converge is told there, not raised.")
         .def("normal_modes", &normalModes, py::kw_only(), py::arg("minimize") = true,
              py::arg("algorithm") = py::none(), py::arg("max_iter") = py::none(),
-             py::arg("tolerance") = py::none(),
+             py::arg("tolerance") = py::none(), py::arg("conformational_entropy") = true,
              "The vibrations of the molecule, as alexandria nma computes them: frequencies,\n"
              "infrared intensities, the motion of the particles and the thermochemistry.\n\n"
+             "The standard entropy has a component Conformation, the gas constant for each\n"
+             "rotatable bond (the number is in the thermochemistry as Rotatable bonds), for\n"
+             "the conformations of a flexible molecule that the vibrations of one minimum\n"
+             "do not know (-sconf); with conformational_entropy=False it is zero.\n\n"
              "The energy is minimized first, with algorithm, max_iter and tolerance as in\n"
              "minimize and the settings of alexandria nma, and the molecule keeps that\n"
              "structure; give minimize=False for a\n"

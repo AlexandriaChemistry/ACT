@@ -440,11 +440,14 @@ eturn The exit status of the tool
         for(const auto *prop : { &S, &cv, &E })
         {
             double sum = 0;
-            for(const auto *comp : { "Translation", "Rotation", "Vibration" })
+            for(const auto *comp : { "Translation", "Rotation", "Vibration", "Conformation" })
             {
                 sum += jsonValue(prop->at(comp));
             }
-            // Each of the four numbers is rounded in the JSON
+            // The conformations have an entropy only
+            EXPECT_EQ(0, jsonValue(cv.at("Conformation")));
+            EXPECT_EQ(0, jsonValue(E.at("Conformation")));
+            // Each of the numbers is rounded in the JSON
             EXPECT_NEAR(sum, jsonValue(prop->at("Total")), relTol(sum, 1e-5) + 1.8e-3);
         }
         // At T = 0 the internal energy is the zero point energy and there
@@ -453,7 +456,7 @@ eturn The exit status of the tool
         EXPECT_EQ(0, jsonValue(t0.at("Internal energy").at("Rotation")));
         EXPECT_NEAR(zpe, jsonValue(t0.at("Internal energy").at("Vibration")), relTol(zpe, 1e-5));
         EXPECT_NEAR(zpe, jsonValue(t0.at("Internal energy").at("Total")), relTol(zpe, 1e-5));
-        for(const auto *comp : { "Translation", "Rotation", "Vibration", "Total" })
+        for(const auto *comp : { "Translation", "Rotation", "Vibration", "Conformation", "Total" })
         {
             EXPECT_EQ(0, jsonValue(t0.at("Standard entropy").at(comp))) << comp;
             EXPECT_EQ(0, jsonValue(t0.at("Heat capacity cV").at(comp))) << comp;
@@ -668,6 +671,57 @@ TEST_F(NmaTest, SymmetryNumber)
         EXPECT_EQ(mol.sigma, thermo.at("Symmetry number").get<int>());
         const auto S = thermo.at(gmx::formatString("T=%g", cRoomT)).at("Standard entropy");
         EXPECT_NEAR(SRot, jsonValue(S.at("Rotation")), 2e-3*SRot + 6e-4);
+    }
+}
+
+// Test: The standard entropy has the gas constant for each rotatable
+// bond, for the conformations that the normal modes do not know.
+TEST_F(NmaTest, ConformationalEntropy)
+{
+    struct Flexible
+    {
+        //! The file of the compound
+        std::string file;
+        //! Its number of rotatable bonds
+        int         nrot;
+    };
+    // The bonds to the methyl and hydroxyl groups do not count
+    for(const auto &mol : { Flexible({ "1-butanol.pdb", 2 }),
+                            Flexible({ "methanethiol.sdf", 0 }),
+                            Flexible({ "acetone.sdf", 0 }) })
+    {
+        SCOPED_TRACE(mol.file);
+        std::map<bool, double> total;
+        for(bool sconf : { true, false })
+        {
+            NmaOutput out;
+            std::vector<std::string> extra;
+            if (!sconf)
+            {
+                extra.emplace_back("-nosconf");
+            }
+            ASSERT_EQ(0, runNma(mol.file, sconf ? "sconf" : "nosconf", extra, &out));
+            const auto thermo = out.json.at("nma").at("Thermochemistry").at("Alexandria");
+            // The number is there with and without the entropy
+            EXPECT_EQ(mol.nrot, thermo.at("Rotatable bonds").get<int>());
+            const auto S = thermo.at(gmx::formatString("T=%g", cRoomT)).at("Standard entropy");
+            EXPECT_NEAR(sconf ? mol.nrot*cR : 0.0, jsonValue(S.at("Conformation")), 1e-3);
+            double sum = 0;
+            for(const auto *comp : { "Translation", "Rotation", "Vibration", "Conformation" })
+            {
+                sum += jsonValue(S.at(comp));
+            }
+            EXPECT_NEAR(sum, jsonValue(S.at("Total")), 3e-3);
+            total[sconf] = jsonValue(S.at("Total"));
+            // There are no conformations at zero temperature
+            EXPECT_EQ(0, jsonValue(thermo.at("T=0").at("Standard entropy").at("Conformation")));
+            // The energy and the heat capacity do not have this term
+            for(const auto *prop : { "Heat capacity cV", "Internal energy" })
+            {
+                EXPECT_EQ(0, jsonValue(thermo.at(gmx::formatString("T=%g", cRoomT)).at(prop).at("Conformation")));
+            }
+        }
+        EXPECT_NEAR(mol.nrot*cR, total[true] - total[false], 2e-3);
     }
 }
 

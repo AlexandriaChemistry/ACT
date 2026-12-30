@@ -159,9 +159,12 @@ void simulateWithBeads(MsgHandler                    *msghandler,
     if (thermo)
     {
         bool haveReference = true;
+        // A reference that is found later on follows this one
+        harmonic.conformations = sch.conformationalEntropy();
         try
         {
-            harmonic = harmonicReference(msghandler, pd, actmol, forceComp, x, sch.temperature());
+            harmonic = harmonicReference(msghandler, pd, actmol, forceComp, x, sch.temperature(),
+                                         sch.conformationalEntropy());
         }
         catch (const gmx::InvalidInputError &)
         {
@@ -647,7 +650,11 @@ int simulate(int argc, char *argv[])
         "one that the simulations visit. A classical simulation looks for it",
         "first, and when a simulation finds a lower minimum the",
         "thermochemistry starts again from there, at most [TT]-nlower[tt]",
-        "times. The structure that [TT]-c[tt] writes is that minimum."
+        "times. The structure that [TT]-c[tt] writes is that minimum.",
+        "The simulations stay close to one conformation, and the standard",
+        "entropy and the Gibbs energy get the gas constant for each rotatable",
+        "bond for the others, as in [TT]alexandria nma[tt], unless",
+        "[TT]-nosconf[tt] is given."
     };
 
     std::vector<t_filenm>     fnm = {
@@ -671,6 +678,7 @@ int simulate(int argc, char *argv[])
     options.simulation.add_options(&pa, &fnm);
     options.simulation.add_MD_options(&pa);
     options.simulation.add_bead_options(&pa);
+    options.simulation.add_thermo_options(&pa);
     options.rerun.emplace(false);
     options.rerun->addOptions(&pa, &fnm, &desc);
     options.compounds.addOptions(&pa, &fnm, &desc);
