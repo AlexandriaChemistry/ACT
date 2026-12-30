@@ -2909,6 +2909,29 @@ TEST_F(TrainFFMpiTest, RelaxPollGpu)
     }
 }
 
+// Test: At a poll of a relaxation, the GPU counts the conformations left
+// and lists them, their shells, and the particles of those that stall, such
+// that the host adds the counts of parts of them only. A training gives the
+// result of copying what each conformation is doing to the host, which
+// counts and lists them (ACT_NO_GPU_POLL_LISTS), with the tolerances of
+// StalledSlotsGpu.
+TEST_F(TrainFFMpiTest, RelaxPollListsGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // Four individuals on each of the three middlemen
+    auto options = polarizableOptions(12, 4, "zeta charge alpha eta chi sigma epsilon gamma");
+    options.emplace_back("-lockstep", "4");
+    options.emplace_back("-noshell_keep", "");
+    auto floor = options;
+    floor.emplace_back("-shellTolerance", "1e-14");
+    floor.emplace_back("-shell_max_iter", "8");
+    compareGpuTrainings(&fileManager(), "relax-poll-lists", options, options, "ACT_NO_GPU_POLL_LISTS");
+    compareGpuTrainings(&fileManager(), "relax-poll-lists-floor", floor, floor, "ACT_NO_GPU_POLL_LISTS");
+}
+
 // Test: Before the relaxation in the chain on the GPU, the lists with shells
 // whose energies before it the deviations do not use (ACT_NO_GPU_ELEC_BEFORE),
 // and the lists without shells whose parameters, charges and coordinates did

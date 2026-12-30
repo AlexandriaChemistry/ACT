@@ -205,6 +205,37 @@ struct ActiveSlot
     uint64_t shellWork, moveWork;
 };
 
+/*! \brief What a poll of a relaxation counts of the slots, see pollCount
+ * The GPU counts them for each part of pollPartSlots slots, the host adds
+ * the parts, and the GPU then lists the slots of each part from where
+ * those of the part start, see pollList. So the host does not look at
+ * the slots.
+ */
+enum PollSum : int
+{
+    //! The slots that are not done
+    pollActive = 0,
+    //! Their work items of the squared forces and step products, see ActiveSlot
+    pollShellWork,
+    //! Their work items of the moves, see ActiveSlot
+    pollMoveWork,
+    //! Their shell rows, see SplitUnit
+    pollShellUnits,
+    //! The interactions of their shell rows
+    pollShellEntries,
+    //! The slots that wait for the forces on their atoms
+    pollWant,
+    //! The particles of those slots
+    pollAtomUnits,
+    //! The interactions of those particles
+    pollAtomEntries,
+    //! The number of sums
+    pollSumCount
+};
+
+//! The slots that one work item of a poll counts and lists, see PollSum
+constexpr uint64_t pollPartSlots = 512;
+
 //! No slot, see DeviationConf
 constexpr uint32_t noSlot = 0xffffffff;
 
@@ -800,12 +831,19 @@ public:
         }
     }
 
-    //! The slots left after a poll in relaxBlocks, see ActiveSlot
+    //! The slots left after a poll in relaxBlocks, see ActiveSlot, and what counts and lists them, see PollSum
     void needActiveSlots()
     {
         if (relaxActive_ && !activeSlots_)
         {
             activeSlots_ = allocate<ActiveSlot>(nslotAll_);
+        }
+        if (pollLists_ && !pollSums_)
+        {
+            npollPart_   = static_cast<uint32_t>((nslotAll_ + pollPartSlots - 1)/pollPartSlots);
+            pollSums_    = allocate<uint64_t>(static_cast<size_t>(pollSumCount)*npollPart_);
+            pollStarts_  = allocate<uint64_t>(static_cast<size_t>(pollSumCount)*npollPart_);
+            relaxCounts_ = allocate<uint64_t>(3);
         }
     }
 
@@ -1429,6 +1467,20 @@ public:
     bool                            relaxActive_     = true;
     ActiveSlot                     *activeSlots_     = nullptr;
     HostArray<ActiveSlot>           activeSlotsHost_;
+    /*! \brief Whether the GPU counts and lists the slots left at a poll of a relaxation, see PollSum
+     * For developers, ACT_NO_GPU_POLL_LISTS copies what each slot is doing
+     * to the host, which counts and lists them, see relaxBlocks.
+     */
+    bool                            pollLists_       = true;
+    //! The parts of pollPartSlots slots
+    uint32_t                        npollPart_       = 0;
+    //! The sums of each part, and where the slots of each part start in the lists
+    uint64_t                       *pollSums_        = nullptr, *pollStarts_ = nullptr;
+    HostArray<uint64_t>             pollSumsHost_;
+    //! Of a slot of each block the interactions of its shell rows and those of all its particles, see SplitUnit
+    uint64_t                       *splitSlotWork_   = nullptr;
+    //! Of a relaxation with polls: the slots computed, those that failed and whether a move was not finite
+    uint64_t                       *relaxCounts_     = nullptr;
     std::vector<uint32_t>           shellRowsHost_;
     std::vector<uint64_t>           shellStartHost_, atomStartHost_;
     //! The units of the shells and of the atoms, see makeSplitUnits
@@ -2336,6 +2388,7 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->split_     = std::getenv("ACT_NO_GPU_SPLIT") == nullptr;
     sys->earlyPoll_    = std::getenv("ACT_NO_GPU_EARLY_POLL") == nullptr;
     sys->relaxActive_  = std::getenv("ACT_NO_GPU_RELAX_ACTIVE") == nullptr;
+    sys->pollLists_    = std::getenv("ACT_NO_GPU_POLL_LISTS") == nullptr;
     if (std::getenv("ACT_NO_GPU_LIST_REUSE") == nullptr && sys->nlist_ > 0)
     {
         sys->listDirty_ = sys->allocate<char>(sys->nlist_);
@@ -2350,6 +2403,25 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
         sys->splitUnits_[1]  = sys->allocate<SplitUnit>(splitMaxUnits);
         sys->splitForce_     = sys->allocate<float>(3*splitMaxWork);
         sys->splitShells_    = sys->allocate<char>(splitMaxWork);
+        // What a slot of each block adds to the units, see pollCount
+        std::vector<uint64_t> slotWork(2*std::max<size_t>(nblock, 1), 0);
+        for (size_t b = 0; b < nblock; b++)
+        {
+            const auto &db = sys->blocksHost_[b];
+            for (uint32_t k = 0; k < db.nshellRow; k++)
+            {
+                uint32_t a = shellRows[db.firstShellRow + k];
+                slotWork[2*b] += shellStart[db.entryAtomOffset + a + 1] - shellStart[db.entryAtomOffset + a];
+            }
+            if (db.natom > 0)
+            {
+                slotWork[2*b + 1] = atomStart[db.entryAtomOffset + db.natom] - atomStart[db.entryAtomOffset];
+            }
+        }
+        sys->splitSlotWork_ = sys->allocate<uint64_t>(slotWork.size());
+        sys->upload(sys->splitSlotWork_, slotWork.data(), slotWork.size());
+        // Before the host memory is gone
+        queue->wait_and_throw();
     }
     queue->wait_and_throw();
     sys->hintListWork_   = makeRangeHints(sys, sys->listsHost_, sys->nwork_, &DeviceList::workOffset);
@@ -5155,6 +5227,147 @@ static uint32_t makeActiveSlots(System *sys, const char *done, uint64_t *shellWo
     return n;
 }
 
+/*! \brief Count on the GPU what is left of each part of the slots in a relaxation, see PollSum
+ * \param[in] sys The system, of which pollSums_ has the sums of each part afterwards
+ */
+static void pollCount(System *sys)
+{
+    auto           dB    = sys->blocks_;
+    auto           dDone = sys->done_;
+    auto           dWant = sys->wantAtomForces_;
+    auto           dHS   = sys->hintSlot_;
+    auto           dSW   = sys->splitSlotWork_;
+    auto           dSums = sys->pollSums_;
+    const uint32_t nb    = sys->nblock_;
+    const uint64_t n     = sys->nslotAll_;
+    sys->queue_->parallel_for(sycl::range<1>(sys->npollPart_), [=](sycl::id<1> id)
+    {
+        uint64_t p   = id[0];
+        uint64_t end = sycl::min((p + 1)*pollPartSlots, n);
+        uint64_t sum[pollSumCount];
+        for (int k = 0; k < pollSumCount; k++)
+        {
+            sum[k] = 0;
+        }
+        for (uint64_t s = p*pollPartSlots; s < end; s++)
+        {
+            const bool active = dDone[s] == 0;
+            const bool want   = dWant[s] != 0;
+            if (!active && !want)
+            {
+                continue;
+            }
+            uint32_t                 bi = findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS);
+            const DeviceSystemBlock &b  = dB[bi];
+            if (active)
+            {
+                sum[pollActive]    += 1;
+                sum[pollShellWork] += b.nforceShell + b.nmovingShell;
+                sum[pollMoveWork]  += b.nmovingShell;
+                if (dSW)
+                {
+                    sum[pollShellUnits]   += b.nshellRow;
+                    sum[pollShellEntries] += dSW[2*bi];
+                }
+            }
+            if (want)
+            {
+                sum[pollWant] += 1;
+                if (dSW)
+                {
+                    sum[pollAtomUnits]   += b.natom;
+                    sum[pollAtomEntries] += dSW[2*bi + 1];
+                }
+            }
+        }
+        for (int k = 0; k < pollSumCount; k++)
+        {
+            dSums[pollSumCount*p + k] = sum[k];
+        }
+    });
+}
+
+/*! \brief List on the GPU what is left of the slots in a relaxation, as makeActiveSlots and makeSplitUnits
+ * Each work item lists the slots of its part, see pollCount, from where
+ * those of the part start in each list: in the order of the slots, such
+ * that the lists are those that the host would make.
+ * \param[in] sys        The system, of which pollStarts_ has the sums of the parts before each
+ * \param[in] active     List the slots that are not done, see ActiveSlot
+ * \param[in] shellUnits List the shell rows of the slots that are not done, see SplitUnit
+ * \param[in] atomUnits  List the particles of the slots that wait for the forces on their atoms
+ */
+static void pollList(System *sys, bool active, bool shellUnits, bool atomUnits)
+{
+    auto           dB     = sys->blocks_;
+    auto           dDone  = sys->done_;
+    auto           dWant  = sys->wantAtomForces_;
+    auto           dHS    = sys->hintSlot_;
+    auto           dStart = sys->pollStarts_;
+    auto           dAct   = sys->activeSlots_;
+    auto           dUS    = sys->splitUnits_[0];
+    auto           dUA    = sys->splitUnits_[1];
+    auto           dSR    = sys->shellRows_;
+    auto           dSS    = sys->shellStart_;
+    auto           dAS    = sys->atomStart_;
+    const uint32_t nb     = sys->nblock_;
+    const uint64_t n      = sys->nslotAll_;
+    sys->queue_->parallel_for(sycl::range<1>(sys->npollPart_), [=](sycl::id<1> id)
+    {
+        uint64_t p   = id[0];
+        uint64_t end = sycl::min((p + 1)*pollPartSlots, n);
+        uint64_t pos[pollSumCount];
+        for (int k = 0; k < pollSumCount; k++)
+        {
+            pos[k] = dStart[pollSumCount*p + k];
+        }
+        for (uint64_t s = p*pollPartSlots; s < end; s++)
+        {
+            const bool notDone = dDone[s] == 0;
+            const bool want    = dWant[s] != 0;
+            if (!notDone && !want)
+            {
+                continue;
+            }
+            uint32_t                 bi = findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS);
+            const DeviceSystemBlock &b  = dB[bi];
+            uint32_t                 c  = static_cast<uint32_t>(s - b.slotOffset);
+            if (notDone)
+            {
+                if (active)
+                {
+                    dAct[pos[pollActive]] = { bi, c, pos[pollShellWork], pos[pollMoveWork] };
+                }
+                pos[pollActive]    += 1;
+                pos[pollShellWork] += b.nforceShell + b.nmovingShell;
+                pos[pollMoveWork]  += b.nmovingShell;
+                if (shellUnits)
+                {
+                    for (uint32_t k = 0; k < b.nshellRow; k++)
+                    {
+                        uint32_t a  = dSR[b.firstShellRow + k];
+                        uint64_t e0 = dSS[b.entryAtomOffset + a];
+                        uint64_t ne = dSS[b.entryAtomOffset + a + 1] - e0;
+                        dUS[pos[pollShellUnits]] = { e0, pos[pollShellEntries], bi, c, a, static_cast<uint32_t>(ne) };
+                        pos[pollShellUnits]   += 1;
+                        pos[pollShellEntries] += ne;
+                    }
+                }
+            }
+            if (want && atomUnits)
+            {
+                for (uint32_t a = 0; a < b.natom; a++)
+                {
+                    uint64_t e0 = dAS[b.entryAtomOffset + a];
+                    uint64_t ne = dAS[b.entryAtomOffset + a + 1] - e0;
+                    dUA[pos[pollAtomUnits]] = { e0, pos[pollAtomEntries], bi, c, a, static_cast<uint32_t>(ne) };
+                    pos[pollAtomUnits]   += 1;
+                    pos[pollAtomEntries] += ne;
+                }
+            }
+        }
+    });
+}
+
 void relaxBlocks(System *sys, const char *use, const char *relax,
                  const RelaxSettings &settings, size_t *nComputed, bool *notFinite,
                  size_t *nFailed)
@@ -5457,10 +5670,13 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     {
         shellForces();
     }
-    char *hWant = shellStart ? sys->wantHost_.reserve(*queue, nslotAll) : nullptr;
     // After a poll, the slots left, over which the kernels of an iteration
     // run until the next, see ActiveSlot
     sys->needActiveSlots();
+    // With the slots counted and listed on the GPU, see PollSum, the host
+    // has the sums of their parts only
+    const bool pollLists = settings.poll && sys->pollLists_;
+    char *hWant = (shellStart && !pollLists) ? sys->wantHost_.reserve(*queue, nslotAll) : nullptr;
     auto     dAct            = sys->relaxActive_ ? sys->activeSlots_ : nullptr;
     uint32_t nactive         = 0;
     uint64_t activeShellWork = 0, activeMoveWork = 0;
@@ -5470,7 +5686,7 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
     // Whether slots waited, which then have iterations left after the last
     bool anyWaited  = false;
     // Without polling, all iterations, those after all slots are done do nothing
-    char *hDone = settings.poll ? sys->doneHost_.reserve(*queue, maxIter*nslotAll) : nullptr;
+    char *hDone = (settings.poll && !pollLists) ? sys->doneHost_.reserve(*queue, maxIter*nslotAll) : nullptr;
     while (iter < settings.maxIter + (anyWaited ? checkEvery : 0) && !allDone)
     {
         // The squared forces of the shells and the step products, see relaxation.cpp
@@ -5716,8 +5932,58 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
         // done do nothing.
         const bool pollNow = settings.poll && (nsubmitted % checkEvery == 0 || iter + 1 >= settings.maxIter);
         uint64_t   nwant   = 0;
+        // The particles of the slots that wait for the forces on their
+        // atoms, and their interactions, if listed at the poll
+        uint32_t   nwantUnits = 0;
+        uint64_t   wantWork   = 0;
         const auto poll    = [&]()
         {
+            if (pollLists)
+            {
+                const size_t nsum  = static_cast<size_t>(pollSumCount)*sys->npollPart_;
+                uint64_t    *hSums = sys->pollSumsHost_.reserve(*queue, nsum);
+                pollCount(sys);
+                queue->memcpy(hSums, sys->pollSums_, nsum*sizeof(uint64_t));
+                queue->wait_and_throw();
+                // Where the slots of each part start, and all
+                uint64_t total[pollSumCount];
+                std::fill(total, total + pollSumCount, 0);
+                for (size_t i = 0; i < nsum; i += pollSumCount)
+                {
+                    for (int k = 0; k < pollSumCount; k++)
+                    {
+                        uint64_t part = hSums[i + k];
+                        hSums[i + k]  = total[k];
+                        total[k]     += part;
+                    }
+                }
+                allDone = total[pollActive] == 0;
+                nwant   = shellStart ? total[pollWant] : 0;
+                if (!allDone)
+                {
+                    // As makeSplitUnits and makeActiveSlots below
+                    const bool shellUnits = (sys->split_ && total[pollShellUnits] <= splitMaxUnits &&
+                                             total[pollShellEntries] <= splitMaxWork);
+                    const bool atomUnits  = (sys->split_ && nwant > 0 && total[pollAtomUnits] <= splitMaxUnits &&
+                                             total[pollAtomEntries] <= splitMaxWork);
+                    nsplitShell    = shellUnits ? static_cast<uint32_t>(total[pollShellUnits]) : 0;
+                    splitShellWork = shellUnits ? total[pollShellEntries] : 0;
+                    nwantUnits     = atomUnits ? static_cast<uint32_t>(total[pollAtomUnits]) : 0;
+                    wantWork       = atomUnits ? total[pollAtomEntries] : 0;
+                    if (dAct)
+                    {
+                        nactive         = static_cast<uint32_t>(total[pollActive]);
+                        activeShellWork = total[pollShellWork];
+                        activeMoveWork  = total[pollMoveWork];
+                    }
+                    if (dAct || nsplitShell > 0 || nwantUnits > 0)
+                    {
+                        queue->memcpy(sys->pollStarts_, hSums, nsum*sizeof(uint64_t));
+                        pollList(sys, dAct != nullptr, nsplitShell > 0, nwantUnits > 0);
+                    }
+                }
+                return;
+            }
             queue->memcpy(hDone, dDone, nslotAll);
             if (shellStart)
             {
@@ -5903,9 +6169,13 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 sys->relaxAtomForceSlots_    += nwant;
                 sys->relaxAtomForceSlotsAll_ += nwant;
                 exchangeStartShells();
-                uint32_t nsplitAtom    = 0;
-                uint64_t splitAtomWork = makeSplitUnits(sys, [hWant](uint64_t s) { return hWant[s] != 0; },
-                                                        false, &nsplitAtom);
+                uint32_t nsplitAtom    = nwantUnits;
+                uint64_t splitAtomWork = wantWork;
+                if (!pollLists)
+                {
+                    splitAtomWork = makeSplitUnits(sys, [hWant](uint64_t s) { return hWant[s] != 0; },
+                                                   false, &nsplitAtom);
+                }
                 if (nsplitAtom > 0)
                 {
                     splitForces(sys, nsplitAtom, splitAtomWork, false);
@@ -5994,11 +6264,16 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             dBF[b] += n;
         }
     });
-    if (!settings.poll)
+    if (!settings.poll || pollLists)
     {
-        // The statistics stay on the GPU, see relaxStatistics
-        auto dRS = sys->relaxStats_;
+        // The statistics stay on the GPU, see relaxStatistics, or with
+        // polls only those of this relaxation go to the host
+        auto dRS = settings.poll ? sys->relaxCounts_ : sys->relaxStats_;
         int  nit = nsubmitted;
+        if (settings.poll)
+        {
+            queue->memset(dRS, 0, 3*sizeof(uint64_t));
+        }
         queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
         {
             uint64_t s = id[0];
@@ -6022,6 +6297,15 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 }
             }
         });
+        if (settings.poll)
+        {
+            uint64_t counts[3] = { 0, 0, 0 };
+            queue->memcpy(counts, dRS, sizeof(counts));
+            queue->wait_and_throw();
+            *nComputed = counts[0];
+            *nFailed   = counts[1];
+            *notFinite = counts[2] != 0;
+        }
         return;
     }
     // The slots computed in each iteration, those that did not converge

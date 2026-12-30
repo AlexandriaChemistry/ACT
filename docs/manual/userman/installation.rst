@@ -639,6 +639,11 @@ With *ACT_NO_GPU_DEVIATIONS* set, the GPU still computes the energies of the mol
    |                         | for each parameter of all molecules, of which those not in use |
    |                         | stop, instead of a fixed number that go over those in use.     |
    +-------------------------+----------------------------------------------------------------+
+   | ACT_NO_GPU_POLL_LISTS   | At a poll of a relaxation on the GPU, what each conformation   |
+   |                         | is doing is copied to the host, which counts and lists those   |
+   |                         | left, instead of the GPU, with the host adding the counts of   |
+   |                         | parts of the conformations only.                               |
+   +-------------------------+----------------------------------------------------------------+
    | ACT_NO_GPU_RECORDS      | The forces on the GPU take the partner, the potential and the  |
    |                         | parameters of each interaction of a particle from the lists    |
    |                         | of the interactions, instead of from a record of each.         |
