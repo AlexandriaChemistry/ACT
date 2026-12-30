@@ -1290,6 +1290,39 @@ void TrainForceFieldPrinter::printEnergyForces(MsgHandler                       
             }
         }
         jtree->addObject(jt_iener);
+        if (targets.find(eRMS::EPOT) != targets.end())
+        {
+            // The potential energy of each calculation, which are the points
+            // in the file of -epotcorr, such that a point can be traced to
+            // the structure it is of
+            JsonTree jt_epot("potential_energies");
+            for(const auto &ff : energyMap)
+            {
+                if (!(ff.haveQM() && ff.haveACT()))
+                {
+                    continue;
+                }
+                JsonTree jexper("calculation-" + ff.datafile());
+                JsonTree jterm(interactionTypeToString(InteractionType::EPOT));
+                jterm.addObject("QM", ff.eqm());
+                jterm.addObject("ACT", ff.eact());
+                jexper.addObject(jterm);
+                const auto exper = std::find_if(expers.begin(), expers.end(),
+                                                [&ff](const Experiment& x)
+                                                { return x.id() == ff.id(); });
+                if (expers.end() != exper)
+                {
+                    jexper.addObject("program", exper->getProgram());
+                    jexper.addObject("method", exper->getMethod());
+                    jexper.addObject("basisset", exper->getBasisset());
+                }
+                jt_epot.addObject(jexper);
+            }
+            if (jt_epot.branched())
+            {
+                jtree->addObject(jt_epot);
+            }
+        }
         std::sort(forceMap.begin(), forceMap.end());
         for(auto ff = forceMap.begin(); ff < forceMap.end(); ++ff)
         {
@@ -1713,6 +1746,9 @@ void TrainForceFieldPrinter::print(MsgHandler                  *msghandler,
 
             // Now compute all the ESP RMSDs and multipoles and print it.
             tw->writeStringFormatted("Electrostatic properties.\n");
+            // Where the points of each calculation are in the file of
+            // -espcorr, such that a point can be traced to its compound
+            JsonTree jtesp = JsonTree::array("esp");
             for (auto &i : qPropertyTypes())
             {
                 for(auto qp = mol->qProps()->begin(); qp < mol->qProps()->end(); ++qp)
@@ -1743,14 +1779,28 @@ void TrainForceFieldPrinter::print(MsgHandler                  *msghandler,
                                 rms, rrms, cosesp, qPropertyTypeName(qi).c_str(), warning.c_str());   
                         if (mol->datasetType() == ims)
                         {
-                            auto ep = qresp->espPoints();
+                            const auto &ep    = qresp->espPoints();
+                            const auto  first = lsq_esp[ims][qi].get_npoints();
                             for (size_t j = 0; j < ep.size(); j++)
                             {
                                 lsq_esp[ims][qi].add_point(ep[j].v(), ep[j].vCalc(), 0, 0);
                             }
+                            JsonTree jcalc("calculation");
+                            jcalc.addObject("datafile", qp->datafile());
+                            jcalc.addObject("method", qp->method());
+                            jcalc.addObject("basisset", qp->basisset());
+                            jcalc.addObject("qtype", qPropertyTypeName(qi));
+                            jcalc.addObject("points", static_cast<int>(ep.size()));
+                            jcalc.addObject("first", static_cast<int>(first));
+                            jcalc.addValueUnit("rmsd", rms, "kJ/mol e");
+                            jtesp.addObject(jcalc);
                         }
                     }
                 }
+            }
+            if (jtesp.branched())
+            {
+                jtmol.addObject(jtesp);
             }
             // Charges
             auto atoms = topology->atoms();
