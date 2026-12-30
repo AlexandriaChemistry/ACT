@@ -34,11 +34,16 @@
 #include "actpre.h"
 
 #include <cmath>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "act/basics/act_particle.h"
 #include "act/basics/interactiontype.h"
+#include "act/basics/msg_handler.h"
+#include "act/forcefield/forcefield.h"
+#include "act/forces/forcecomputer.h"
+#include "act/qgen/qgen_resp.h"
 #include "act/topology/actatom.h"
 #include "act/topology/actmol.h"
 #include "act/topology/topology.h"
@@ -110,6 +115,85 @@ JsonTree coordinatesToJson(const std::string            &key,
         jx.addArray("", std::vector<real>({ x[XX], x[YY], x[ZZ] }));
     }
     return jx;
+}
+
+JsonTree potentialToJson(MsgHandler          *msghandler,
+                         const ForceField    *pd,
+                         const ForceComputer *forceComp,
+                         ACTMol              *mol,
+                         const std::string   &key)
+{
+    // The units of the program
+    const std::string lengthUnit("nm");
+    const std::string potentialUnit("kJ/mol e");
+    JsonTree          jcalcs = JsonTree::array(key);
+    const auto       &atoms  = mol->atomsConst();
+    for (auto &qc : *mol->qProps())
+    {
+        auto qresp = qc.qgenResp();
+        if (qresp->nEsp() == 0)
+        {
+            continue;
+        }
+        // The structure of this calculation, with the shells relaxed and
+        // the virtual sites where they belong
+        auto                              x = qresp->coords();
+        std::vector<gmx::RVec>            forces(atoms.size());
+        std::map<InteractionType, double> energies;
+        forceComp->compute(msghandler, pd, mol->topology(), &x, &forces, &energies);
+        qresp->updateAtomCoords(x);
+        qresp->updateAtomCharges(msghandler, atoms);
+        qresp->updateZeta(atoms, pd);
+        qresp->calcPot(msghandler, pd->epsilonr());
+
+        JsonTree jcalc("calculation");
+        jcalc.addObject("datafile", qc.datafile());
+        jcalc.addObject("method", qc.method());
+        jcalc.addObject("basisset", qc.basisset());
+
+        JsonTree jcoords("coordinates");
+        jcoords.addObject("unit", lengthUnit);
+        jcoords.addObject(coordinatesToJson("positions", x));
+        jcalc.addObject(jcoords);
+
+        // Single precision is ample for a potential that is known in a
+        // handful of digits, and makes the file half as large
+        const auto         &points = qresp->espPoints();
+        JsonTree            jpositions = JsonTree::array("positions");
+        std::vector<float>  qm, act;
+        qm.reserve(points.size());
+        act.reserve(points.size());
+        double              sum = 0, sum2 = 0;
+        for (const auto &point : points)
+        {
+            const auto &px = point.esp();
+            jpositions.addArray("", std::vector<float>({ static_cast<float>(px[XX]),
+                                                         static_cast<float>(px[YY]),
+                                                         static_cast<float>(px[ZZ]) }));
+            qm.push_back(static_cast<float>(point.v()));
+            act.push_back(static_cast<float>(point.vCalc()));
+            const double diff = point.vCalc() - point.v();
+            sum  += diff;
+            sum2 += diff*diff;
+        }
+        JsonTree jpoints("points");
+        jpoints.addObject("count", static_cast<int>(points.size()));
+        jpoints.addObject("unit", lengthUnit);
+        jpoints.addObject(jpositions);
+        jcalc.addObject(jpoints);
+
+        JsonTree jpot("potential");
+        jpot.addObject("unit", potentialUnit);
+        jpot.addArray("qm", qm);
+        jpot.addArray("act", act);
+        jcalc.addObject(jpot);
+
+        const auto npoint = static_cast<double>(points.size());
+        jcalc.addValueUnit("rmsd", std::sqrt(sum2/npoint), potentialUnit);
+        jcalc.addValueUnit("mse", sum/npoint, potentialUnit);
+        jcalcs.addObject(jcalc);
+    }
+    return jcalcs;
 }
 
 } // namespace alexandria

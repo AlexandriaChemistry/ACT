@@ -67,6 +67,11 @@ struct GentopOptions
     std::string                          structureFile;
     //! The compounds with their particles in JSON (-json), none if empty
     std::string                          jsonFile;
+    /*! \brief The electrostatic potential of the force field and of the
+     * quantum chemistry at the points of the quantum chemistry, in JSON
+     * (-esp), none if empty. See potentialToJson.
+     */
+    std::string                          espFile;
     //! The box of the structure file in nm (-box); a cube of 5 nm if not given
     std::optional<std::array<double, 3>> box;
     //! Whether the structure file has the shells (-ws)

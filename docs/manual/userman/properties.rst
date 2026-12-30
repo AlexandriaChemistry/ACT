@@ -35,6 +35,15 @@ Databases of such calculations for small molecules are available to facilitate r
 
 The MEP can be used as a target in model development in the ACT, however we recommend against that for both fundamental and practical reasons :cite:p:`Hosseini2026a`.
 
+.. index::
+   single: gentop; electrostatic potential
+
+To see how well the charges of a force field reproduce the MEP of a compound, *alexandria gentop* compares the two at the points for which the molprop file has the potential from quantum chemistry::
+
+    alexandria gentop -ff actff.xml -charges molprop.xml -db ethanol -esp esp.json
+
+The compound is read from the molprop file, with *-db* or with a selection file (*-sel*), since a structure file has no potential. The file *esp.json* has for each compound its particles and, for each calculation that has a potential, the coordinates of all particles with the shells relaxed, the points, and the potential of the quantum chemistry (*qm*) and of the force field (*act*) at each point in kJ/mol e, with the root mean square difference and the mean signed error. The :ref:`molprop workspace of ACT-GUI <sec-gui-potential>` draws these potentials on a surface around the compound.
+
 =====================
 Electrostatic Moments
 =====================

@@ -171,6 +171,8 @@ int runGentop(MsgHandler *msghandler, const GentopOptions &options, gmx_output_e
     int mp_index   = 1;
     // The compounds in json format, in the file of -json if it is given
     JsonTree    jmolecules = JsonTree::array("molecules");
+    // The potential at the points of the quantum chemistry, in the file of -esp
+    JsonTree    jpotentials = JsonTree::array("molecules");
     for(auto actmol = actmols.begin(); actmol < actmols.end(); ++actmol)
     {
         std::vector<gmx::RVec> forces(actmol->atomsConst().size());
@@ -198,6 +200,20 @@ int runGentop(MsgHandler *msghandler, const GentopOptions &options, gmx_output_e
                              fileOrNull(options.potentialDifference),
                              fileOrNull(options.differenceHistogram),
                              output.get());
+        if (!options.espFile.empty())
+        {
+            JsonTree jmol("compound");
+            jmol.addObject(moleculeToJson(&(*actmol)));
+            const JsonTree jcalcs = potentialToJson(msghandler, &pd, forceComp, &(*actmol));
+            if (!jcalcs.branched())
+            {
+                msghandler->msg(ACTStatus::Warning,
+                                gmx::formatString("No electrostatic potential from quantum chemistry for %s, there is nothing to compare the potential of the force field to. Read the compound from a molprop file that has one, with -charges and -db.",
+                                                  actmol->getMolname().c_str()));
+            }
+            jmol.addObject(jcalcs);
+            jpotentials.addObject(jmol);
+        }
 
         std::string index;
         if (actmols.size() > 1)
@@ -241,6 +257,12 @@ int runGentop(MsgHandler *msghandler, const GentopOptions &options, gmx_output_e
         jtree.addObject(jmolecules);
         jtree.write(options.jsonFile, true);
     }
+    if (!options.espFile.empty())
+    {
+        JsonTree jtree("esp");
+        jtree.addObject(jpotentials);
+        jtree.write(options.espFile, true);
+    }
     return msghandler->ok() ? 0 : 1;
 }
 
@@ -277,7 +299,17 @@ int gentop(int argc, char *argv[])
         "With [TT]-json[tt], the compounds are written in json format to the",
         "given file, gentop.json by default: for each compound the particles",
         "(atoms, shells and virtual sites) with their types, masses and",
-        "charges, the bonds and the coordinates of all particles."
+        "charges, the bonds and the coordinates of all particles.[PAR]",
+        "With [TT]-esp[tt], the electrostatic potential of the force field is",
+        "compared to that of quantum chemistry, for compounds that are read",
+        "from a molprop file with such a potential ([TT]-charges[tt] with",
+        "[TT]-db[tt] or [TT]-sel[tt]). The file, in json format, has for each",
+        "compound its particles and, for each calculation with a potential,",
+        "the coordinates of the particles with the shells relaxed, the points",
+        "of the quantum chemistry and the potential of the quantum chemistry",
+        "and of the force field at each point, in kJ/mol e, with the root",
+        "mean square difference. It is meant for programs that draw the",
+        "potential, such as ACT-GUI."
     };
     gmx_output_env_t *oenv;
 
@@ -295,7 +327,8 @@ int gentop(int argc, char *argv[])
         { efXVG, "-his",        "pot-histo", ffOPTWR },
         { efXVG, "-pc",         "pot-comp",  ffOPTWR },
         { efPDB, "-pdbdiff",    "pdbdiff",   ffOPTWR },
-        { efJSON, "-json",      "gentop",    ffOPTWR }
+        { efJSON, "-json",      "gentop",    ffOPTWR },
+        { efJSON, "-esp",       "esp",       ffOPTWR }
     };
 
     GentopOptions                    options;
@@ -369,6 +402,7 @@ int gentop(int argc, char *argv[])
             return std::string(name ? name : "");
         };
         options.jsonFile            = optional("-json");
+        options.espFile             = optional("-esp");
         options.referencePotential  = optional("-ref");
         options.potentialComparison = optional("-pc");
         options.pdbDifference       = optional("-pdbdiff");

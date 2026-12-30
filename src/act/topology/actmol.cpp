@@ -1606,6 +1606,7 @@ void ACTMol::getExpProps(MsgHandler                                 *msghandler,
         }
         const auto xatom = experCoords(xcoords);
         ACTQprop actq(myatoms, xatom);
+        actq.setCalculation(myexp.getDatafile(), myexp.getMethod(), myexp.getBasisset());
         auto     qelec = actq.qPqm();
         auto     qcalc = actq.qPact();
         auto    &props = myexp.propertiesConst();
