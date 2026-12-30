@@ -42,7 +42,7 @@ To see how well the charges of a force field reproduce the MEP of a compound, *a
 
     alexandria gentop -ff actff.xml -charges molprop.xml -db ethanol -esp esp.json
 
-The compound is read from the molprop file, with *-db* or with a selection file (*-sel*), since a structure file has no potential. The file *esp.json* has for each compound its particles and, for each calculation that has a potential, the coordinates of all particles with the shells relaxed, the points, and the potential of the quantum chemistry (*qm*) and of the force field (*act*) at each point in kJ/mol e, with the root mean square difference and the mean signed error. The molprop workspace of ACT-GUI draws these potentials on a surface around the compound (:ref:`sec-gui-potential`).
+The compound is read from the molprop file, with *-db* or with a selection file (*-sel*), since a structure file has no potential. The file *esp.json* has for each compound its particles and, for each calculation that has a potential, the coordinates of all particles with the shells relaxed, the points, and the potential of the quantum chemistry (*qm*) and of the force field (*act*) at each point in kJ/mol e, with the root mean square difference and the mean signed error. The :ref:`molprop workspace of ACT-GUI <sec-gui-potential>` draws these potentials on a surface around the compound.
 
 =====================
 Electrostatic Moments
