@@ -164,6 +164,13 @@ AlexandriaMols::AlexandriaMols(const std::string &fileName)
     }
 }
 
+const AlexandriaMols &alexandriaMols()
+{
+    // Made at the first call, by one thread only
+    static const AlexandriaMols amols;
+    return amols;
+}
+
 void AlexandriaMols::dump(FILE *fp)
 {
     if (fp)

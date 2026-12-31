@@ -65,7 +65,7 @@ ChargeMap fetchChargeMap(MsgHandler                  *msghandler,
                          ChargeGenerationAlgorithm    algorithm,
                          const char                  *qread)
 {
-    const AlexandriaMols amols;
+    const AlexandriaMols &amols = alexandriaMols();
     ChargeMap            qmap;
     // Clear old data if present
     mols->clear();

@@ -121,6 +121,17 @@ namespace alexandria
         void dump(FILE *fp);
     };
 
+    /*! \brief The compounds of alexandria.json of the library
+     * The file is read at the first call and kept until the program
+     * ends: it holds more than 9000 compounds in 5 MB, and reading it
+     * takes about 0.1 s, more than the rest of what gentop does for a
+     * small compound. Code that needs the compounds of the library uses
+     * this, such that a program reads them once, and not again for each
+     * file it imports or for the names in an OpenMM force field file.
+     * \return the compounds
+     */
+    const AlexandriaMols &alexandriaMols();
+
 } // namespace
 
 #endif

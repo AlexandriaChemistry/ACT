@@ -2267,7 +2267,7 @@ std::map<std::string, std::string> openMMResidueNames(MsgHandler                
             }
         }
     }
-    AlexandriaMols                     amols;
+    const AlexandriaMols              &amols = alexandriaMols();
     std::map<std::string, std::string> names;
     std::set<std::string>              used;
     const auto addName = [&](const std::string &compound, const std::string &name)
