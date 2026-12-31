@@ -1202,6 +1202,10 @@ public:
     HostArray<char>                 wantHost_;
     //! The slots for which the forces on the atoms were computed in relaxBlocks, see relaxAtomForceSlots, and all of them
     uint64_t                        relaxAtomForceSlots_ = 0, relaxAtomForceSlotsAll_ = 0;
+    //! The times that these were computed, the relaxations that started from the forces on the shells, and all
+    uint64_t                        relaxAtomForceRounds_ = 0, relaxShellStarts_ = 0, relaxations_ = 0;
+    //! The times that these took a pass over all slots, see relaxAtomForcePasses, and all of them
+    uint64_t                        relaxAtomForcePasses_ = 0, relaxAtomForcePassesAll_ = 0;
     //! The state of the relaxation of each fragment in each slot, two per slot
     void                           *state_ = nullptr;
     char                           *done_  = nullptr;
@@ -1472,6 +1476,13 @@ public:
      * to the host, which counts and lists them, see relaxBlocks.
      */
     bool                            pollLists_       = true;
+    /*! \brief Whether a relaxation that starts from the forces on the shells computes those on the atoms once
+     * When slots wait for the forces on their atoms at a poll, these are
+     * computed for all slots that are not done, such that none waits
+     * later, see relaxBlocks. For developers, ACT_NO_GPU_FORCES_ONCE
+     * computes them for the slots that wait only, at each poll with any.
+     */
+    bool                            atomForcesOnce_  = true;
     //! The parts of pollPartSlots slots
     uint32_t                        npollPart_       = 0;
     //! The sums of each part, and where the slots of each part start in the lists
@@ -2389,6 +2400,7 @@ System *createSystem(const SystemBlock *blocks, size_t nblock)
     sys->earlyPoll_    = std::getenv("ACT_NO_GPU_EARLY_POLL") == nullptr;
     sys->relaxActive_  = std::getenv("ACT_NO_GPU_RELAX_ACTIVE") == nullptr;
     sys->pollLists_    = std::getenv("ACT_NO_GPU_POLL_LISTS") == nullptr;
+    sys->atomForcesOnce_ = std::getenv("ACT_NO_GPU_FORCES_ONCE") == nullptr;
     if (std::getenv("ACT_NO_GPU_LIST_REUSE") == nullptr && sys->nlist_ > 0)
     {
         sys->listDirty_ = sys->allocate<char>(sys->nlist_);
@@ -2586,11 +2598,13 @@ void reserveEvaluation(System *sys, const EvaluationBuffers &buffers)
 
 void destroySystem(System *system)
 {
-    if (system && system->relaxAtomForceSlotsAll_ > 0 && std::getenv("ACT_GPU_SYSTEM_INFO"))
+    if (system && system->relaxShellStarts_ > 0 && std::getenv("ACT_GPU_SYSTEM_INFO"))
     {
         // For developers, see RelaxSettings::shellStart
-        fprintf(stderr, "GPU system: forces on the atoms of %lu slots whose relaxation stalled\n",
-                system->relaxAtomForceSlotsAll_);
+        fprintf(stderr, "GPU system: forces on the atoms of %lu slots, %lu times of which %lu with a pass over all slots, "
+                "in %lu relaxations that started from the forces on the shells, of %lu relaxations\n",
+                system->relaxAtomForceSlotsAll_, system->relaxAtomForceRounds_, system->relaxAtomForcePassesAll_,
+                system->relaxShellStarts_, system->relaxations_);
     }
     if (system && system->compactStats_)
     {
@@ -5666,10 +5680,39 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             });
         }
     };
+    sys->relaxations_++;
     if (shellStart)
     {
+        sys->relaxShellStarts_++;
         shellForces();
     }
+    // When slots wait for the forces on their atoms at a poll, the other
+    // slots that are not done get theirs as well: more of them stall later,
+    // each time for a few slots, and each time costs passes over all slots.
+    // The forces are those with the shells where they started, whenever
+    // they are computed, and a slot that has them does not wait, as with
+    // the forces on all particles computed first: the result is the same.
+    const bool atomForcesOnce = shellStart && sys->atomForcesOnce_;
+    const auto wantAllLeft    = [&]()
+    {
+        queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
+        {
+            uint64_t s = id[0];
+            if (dDone[s] || dWant[s])
+            {
+                return;
+            }
+            uint32_t                 bi = findRangeFrom(dB, nb, s, &DeviceSystemBlock::slotOffset, dHS);
+            const DeviceSystemBlock &b  = dB[bi];
+            for (uint32_t fi = 0; fi < b.nfragment && fi < 2; fi++)
+            {
+                if (dSt[2*s + fi].fmaxRest < 0)
+                {
+                    dWant[s] = 1;
+                }
+            }
+        });
+    };
     // After a poll, the slots left, over which the kernels of an iteration
     // run until the next, see ActiveSlot
     sys->needActiveSlots();
@@ -5942,23 +5985,33 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             {
                 const size_t nsum  = static_cast<size_t>(pollSumCount)*sys->npollPart_;
                 uint64_t    *hSums = sys->pollSumsHost_.reserve(*queue, nsum);
-                pollCount(sys);
-                queue->memcpy(hSums, sys->pollSums_, nsum*sizeof(uint64_t));
-                queue->wait_and_throw();
-                // Where the slots of each part start, and all
-                uint64_t total[pollSumCount];
-                std::fill(total, total + pollSumCount, 0);
-                for (size_t i = 0; i < nsum; i += pollSumCount)
+                uint64_t     total[pollSumCount];
+                const auto   count = [&]()
                 {
-                    for (int k = 0; k < pollSumCount; k++)
+                    pollCount(sys);
+                    queue->memcpy(hSums, sys->pollSums_, nsum*sizeof(uint64_t));
+                    queue->wait_and_throw();
+                    // Where the slots of each part start, and all
+                    std::fill(total, total + pollSumCount, 0);
+                    for (size_t i = 0; i < nsum; i += pollSumCount)
                     {
-                        uint64_t part = hSums[i + k];
-                        hSums[i + k]  = total[k];
-                        total[k]     += part;
+                        for (int k = 0; k < pollSumCount; k++)
+                        {
+                            uint64_t part = hSums[i + k];
+                            hSums[i + k]  = total[k];
+                            total[k]     += part;
+                        }
                     }
-                }
+                };
+                count();
                 allDone = total[pollActive] == 0;
                 nwant   = shellStart ? total[pollWant] : 0;
+                if (atomForcesOnce && nwant > 0 && !allDone)
+                {
+                    wantAllLeft();
+                    count();
+                    nwant = total[pollWant];
+                }
                 if (!allDone)
                 {
                     // As makeSplitUnits and makeActiveSlots below
@@ -5992,6 +6045,13 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
             queue->wait_and_throw();
             allDone = std::count(hDone, hDone + nslotAll, 0) == 0;
             nwant   = shellStart ? nslotAll - std::count(hWant, hWant + nslotAll, 0) : 0;
+            if (atomForcesOnce && nwant > 0 && !allDone)
+            {
+                wantAllLeft();
+                queue->memcpy(hWant, dWant, nslotAll);
+                queue->wait_and_throw();
+                nwant = nslotAll - std::count(hWant, hWant + nslotAll, 0);
+            }
             if (!allDone)
             {
                 // Slots that are done stay done, such that the slots left now
@@ -6166,6 +6226,7 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 // fragments. Then the forces on their shells where they
                 // are, as before.
                 anyWaited                     = true;
+                sys->relaxAtomForceRounds_++;
                 sys->relaxAtomForceSlots_    += nwant;
                 sys->relaxAtomForceSlotsAll_ += nwant;
                 exchangeStartShells();
@@ -6182,6 +6243,12 @@ void relaxBlocks(System *sys, const char *use, const char *relax,
                 }
                 else
                 {
+                    // Too many for a list of their particles: the kernels
+                    // pass over all slots, as for the forces on all
+                    // particles before the relaxation, which would have
+                    // cost less, see relaxAtomForcePasses
+                    sys->relaxAtomForcePasses_++;
+                    sys->relaxAtomForcePassesAll_++;
                     computeBlocksLow(sys, use, false, nullptr, true, nullptr, false, dWant);
                 }
                 queue->parallel_for(sycl::range<1>(nslotAll), [=](sycl::id<1> id)
@@ -8880,6 +8947,13 @@ uint64_t relaxAtomForceSlots(System *sys)
 {
     uint64_t n                = sys->relaxAtomForceSlots_;
     sys->relaxAtomForceSlots_ = 0;
+    return n;
+}
+
+uint64_t relaxAtomForcePasses(System *sys)
+{
+    uint64_t n                 = sys->relaxAtomForcePasses_;
+    sys->relaxAtomForcePasses_ = 0;
     return n;
 }
 

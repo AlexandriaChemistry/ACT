@@ -45,6 +45,7 @@
 #include "act/forcefield/potential.h"
 #include "act/forces/conformationdata.h"
 #include "act/forces/gpusystem.h"
+#include "act/forces/shellstartchoice.h"
 #include "act/forces/vsitehandler.h"
 #include "act/topology/actmol.h"
 #include "act/topology/coords_energy.h"
@@ -254,6 +255,8 @@ private:
     mutable size_t nShellConvergeFailed_ = 0;
     //! For tests, whether the next relaxation fails, see failNextRelaxation
     mutable bool   failNextRelaxation_ = false;
+    //! How the relaxations in the steps of the chain on the GPU start, see chainEvaluateGpu
+    mutable ShellStartChoice shellStartChoice_;
 
     /*! \brief Fail the relaxation if failNextRelaxation asked for it
      * \param[in] what What is relaxed, for the message
@@ -783,7 +786,9 @@ private:
 
     /*! \brief Evaluate a step of the chain on the GPU, see GpuTrainingSystem::chainPropose
      * Nothing waits for the GPU, the statistics of the relaxation are added
-     * by chainStatisticsGpu.
+     * by chainStatisticsGpu. With shells, the relaxation starts from the
+     * forces on the shells, or from those on all particles after steps in
+     * which many conformations stalled, see ShellStartChoice.
      * \param[in] pd      The force field
      * \param[in] allmols The molecules of the GPU system
      */

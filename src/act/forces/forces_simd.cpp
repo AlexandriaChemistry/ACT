@@ -4771,6 +4771,7 @@ void GpuTrainingSystem::computeForces(int) {}
 bool GpuTrainingSystem::haveKeptShells() const { return false; }
 size_t GpuTrainingSystem::relax(int, const bool[2], const gpu::RelaxSettings &, size_t *nFailed) { *nFailed = 0; return 0; }
 bool GpuTrainingSystem::shellStart() const { return false; }
+size_t GpuTrainingSystem::relaxAtomForcePasses() { return 0; }
 size_t GpuTrainingSystem::relaxStatistics(size_t *nFailed) { *nFailed = 0; return 0; }
 size_t GpuTrainingSystem::shellFailures(size_t, size_t, int) { return 0; }
 void GpuTrainingSystem::setMultipoleBlocks(bool) {}
@@ -7454,6 +7455,11 @@ size_t GpuTrainingSystem::relax(int what, const bool relaxMonomer[2], const gpu:
 bool GpuTrainingSystem::shellStart() const
 {
     return gpu::shellForcesComplete(impl_->system);
+}
+
+size_t GpuTrainingSystem::relaxAtomForcePasses()
+{
+    return gpu::relaxAtomForcePasses(impl_->system);
 }
 
 void GpuTrainingSystem::setMultipoleBlocks(bool multipoles)
