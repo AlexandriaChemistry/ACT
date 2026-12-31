@@ -522,7 +522,7 @@ static void addMolProp(MsgHandler                           *msg_handler,
     lookUpSpecial(msg_handler, pd, abdb, mol2, &exper, mp.bonds(), oneH);
     if (msg_handler->ok())
     {
-        const AlexandriaMols amols;
+        const AlexandriaMols &amols = alexandriaMols();
         mp.AddExperiment(std::move(exper));
         mp.generateFragments(msg_handler, pd);
         addInchiToFragments(msg_handler, amols, mol2, mp.fragmentPtr());

@@ -148,6 +148,33 @@ TEST_F(AllmolsTest, Yoghurt)
     runUnknown("yoghurt");
 }
 
+TEST(AllmolsSharedTest, SharedInstance)
+{
+    // The compounds of the library are read once in a program: each call
+    // gives the same object, with the compounds that reading the file gives
+    const AlexandriaMols &first  = alexandriaMols();
+    const AlexandriaMols &second = alexandriaMols();
+    EXPECT_EQ(&first, &second);
+
+    const AlexandriaMols own;
+    for (const char *inchi : { "InChI=1S/H2O/h1H2", "InChI=1S/H3N/h1H3/p+1" })
+    {
+        const auto *shared = first.findInChi(inchi);
+        const auto *read   = own.findInChi(inchi);
+        ASSERT_FALSE(nullptr == shared);
+        ASSERT_FALSE(nullptr == read);
+        EXPECT_EQ(read->iupac, shared->iupac);
+        EXPECT_EQ(read->formula, shared->formula);
+        EXPECT_EQ(read->synonyms, shared->synonyms);
+        // The same compound at each call, such that a pointer to it stays valid
+        EXPECT_EQ(shared, second.findInChi(inchi));
+    }
+    const auto *byName = first.findMol("water");
+    ASSERT_FALSE(nullptr == byName);
+    EXPECT_EQ(first.findInChi("InChI=1S/H2O/h1H2"), byName);
+    EXPECT_TRUE(nullptr == first.findMol("yoghurt"));
+}
+
 TEST_F(AllmolsTest, Marsipulami) 
 {
     runUnknown("Marsipulami");

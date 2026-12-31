@@ -458,7 +458,7 @@ static void gen_ehist(MsgHandler                 *msghandler,
 static void updateMolInfo(MsgHandler           *msghandler,
                           std::vector<MolProp> *mpt)
 {
-    const AlexandriaMols amols;
+    const AlexandriaMols &amols = alexandriaMols();
     auto tw = msghandler->tw();
     for(auto mp = mpt->begin(); mp < mpt->end(); ++mp)
     {
