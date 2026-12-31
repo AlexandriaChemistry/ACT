@@ -136,5 +136,7 @@ jobs:
         run: |
           source ${{ github.workspace }}/../tools/bin/ACTRC
           cd ${{ github.workspace }}/ACT-utilities/src/tests
-          # All tests of the interface that ACT-utilities has
-          ACT_REQUIRE_OPENMM=1 ACT_TESTDATA=${{ github.workspace }}/src/act/testdata ACT_ALEXANDRIA=${{ github.workspace }}/build/bin/alexandria_d python -m unittest discover -v -p "test_*openmm*.py"
+          # All tests of the interface that ACT-utilities has, in as many
+          # processes as the runner has cores: most of their time is that of
+          # runs of alexandria and of OpenMM on one core
+          ACT_REQUIRE_OPENMM=1 ACT_TESTDATA=${{ github.workspace }}/src/act/testdata ACT_ALEXANDRIA=${{ github.workspace }}/build/bin/alexandria_d python run_parallel.py -v --durations 10 -p "test_*openmm*.py"
