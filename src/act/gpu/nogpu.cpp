@@ -370,6 +370,11 @@ uint64_t relaxAtomForceSlots(System *)
     return 0;
 }
 
+uint64_t relaxAtomForcePasses(System *)
+{
+    return 0;
+}
+
 void chainBlockCounts(System *, std::vector<uint64_t> *counts)
 {
     counts->clear();

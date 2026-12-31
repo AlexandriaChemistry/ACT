@@ -119,6 +119,23 @@ Options combine(Options a, const Options &b)
 class TrainFFMpiTest : public gmx::test::CommandLineTestBase
 {
 protected:
+    /*! \brief Start the relaxations in the steps of the chains on the GPU from the forces on the shells
+     * By default the steps that follow one in which many conformations
+     * stalled start from the forces on all particles, see ShellStartChoice.
+     * The tests compute the same way every time, the way that takes the
+     * forces on the atoms for stalled conformations only, which several of
+     * them test. ShellStartChoiceGpu tests the choice.
+     */
+    void SetUp() override
+    {
+        setenv("ACT_GPU_SHELL_START", "1", 1);
+    }
+
+    void TearDown() override
+    {
+        unsetenv("ACT_GPU_SHELL_START");
+    }
+
     /*! \brief Run train_ff and check the output on the master
      * All ranks wait until the master has read the output, since the
      * temporary files are removed by each rank at the end of the test.
@@ -2808,6 +2825,9 @@ TEST_F(TrainFFMpiTest, ShellStartGpu)
     fromCores.emplace_back("-noshell_keep", "");
     compareGpuTrainings(&fileManager(), "shell-start", fromCores, fromCores, "ACT_NO_GPU_SHELL_START");
     compareGpuTrainings(&fileManager(), "shell-start-kept", kept, kept, "ACT_NO_GPU_SHELL_START");
+    // When conformations wait for the forces on their atoms, these are
+    // computed for all that are not done, not each time for those that wait
+    compareGpuTrainings(&fileManager(), "shell-start-once", kept, kept, "ACT_NO_GPU_FORCES_ONCE");
 }
 
 // Test: As ShellStartGpu with a tolerance that the forces on the shells
@@ -2836,6 +2856,39 @@ TEST_F(TrainFFMpiTest, ShellStartAtNoiseFloorGpu)
     auto few = fromCores;
     few.emplace_back("-shell_max_iter", "8");
     compareGpuTrainings(&fileManager(), "shell-start-floor-few", few, few, "ACT_NO_GPU_SHELL_START");
+    // As in ShellStartGpu
+    compareGpuTrainings(&fileManager(), "shell-start-floor-once", fromCores, fromCores, "ACT_NO_GPU_FORCES_ONCE");
+    compareGpuTrainings(&fileManager(), "shell-start-floor-few-once", few, few, "ACT_NO_GPU_FORCES_ONCE");
+}
+
+// Test: By default a step of the Monte Carlo chains on the GPU starts from
+// the forces on all particles after a step in which the forces on the atoms
+// of the stalled conformations took a pass over all conformations, see
+// ShellStartChoice. That needs more stalled conformations than these
+// molecules have, so the particles of stalled conformations are not listed
+// here (ACT_NO_GPU_SPLIT), and with a tolerance that the forces cannot
+// reach, conformations stall in every step. The result is that of either
+// way in every step (ACT_GPU_SHELL_START, ACT_NO_GPU_SHELL_START).
+TEST_F(TrainFFMpiTest, ShellStartChoiceGpu)
+{
+    if (!gmx::test::gpuTestRuns(gpuTraining(), "no GPU or double precision"))
+    {
+        return;
+    }
+    // The choice, see SetUp
+    unsetenv("ACT_GPU_SHELL_START");
+    setenv("ACT_NO_GPU_SPLIT", "1", 1);
+    // Four individuals on each of the three middlemen
+    auto kept = polarizableOptions(12, 6, "zeta charge alpha eta chi sigma epsilon gamma");
+    kept.emplace_back("-lockstep", "4");
+    compareGpuTrainings(&fileManager(), "shell-start-choice", kept, kept, "ACT_GPU_SHELL_START");
+    compareGpuTrainings(&fileManager(), "shell-start-choice-all", kept, kept, "ACT_NO_GPU_SHELL_START");
+    auto floor = kept;
+    floor.emplace_back("-shellTolerance", "1e-14");
+    floor.emplace_back("-noshell_keep", "");
+    compareGpuTrainings(&fileManager(), "shell-start-choice-floor", floor, floor, "ACT_GPU_SHELL_START");
+    compareGpuTrainings(&fileManager(), "shell-start-choice-floor-all", floor, floor, "ACT_NO_GPU_SHELL_START");
+    unsetenv("ACT_NO_GPU_SPLIT");
 }
 
 // Test: In the relaxation on the GPU, the forces on the atoms of the

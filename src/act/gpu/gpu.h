@@ -1976,6 +1976,17 @@ bool shellForcesComplete(const System *system);
  */
 uint64_t relaxAtomForceSlots(System *system);
 
+/*! \brief How often relaxBlocks computed the forces on all particles of waiting slots with a pass over all slots
+ * Since the last call. With RelaxSettings::shellStart the slots whose
+ * relaxation stalls wait for these forces. For few slots their particles
+ * are listed and the forces cost little. For many, the kernels pass over
+ * all slots with the others masked, which costs about as much as the forces
+ * on all particles before the relaxation would have: the relaxation then
+ * took longer than without shellStart.
+ * \param[in] system The system
+ */
+uint64_t relaxAtomForcePasses(System *system);
+
 /*! \brief How often each block was computed in the chain, waits for the GPU
  * The counts start again from zero.
  * \param[in]  system The system

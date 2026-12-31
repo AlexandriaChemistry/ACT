@@ -50,6 +50,7 @@
 #include "act/forces/conformationdata.h"
 #include "act/forces/forces_simd.h"
 #include "act/forces/gpusystem.h"
+#include "act/forces/shellstartchoice.h"
 #include "act/forces/vsitehandler.h"
 #include "act/gpu/gpu.h"
 #include "act/molprop/topologyentry.h"
@@ -2339,11 +2340,33 @@ void ForceComputer::chainEvaluateGpu(const ForceField *pd, const std::vector<ACT
     // the relaxation: it computes those on the shells, and those on the
     // atoms for the conformations that stall only, with their shells where
     // they started, such that the result is the same, see
-    // gpu::RelaxSettings::shellStart. ACT_NO_GPU_SHELL_START computes the
-    // forces on all particles first, for developers and tests.
-    const bool shellStart = (settings.poll && gs.shellStart() &&
-                             std::getenv("ACT_NO_GPU_SHELL_START") == nullptr);
+    // gpu::RelaxSettings::shellStart. That costs less than the forces on
+    // all particles unless many conformations stall: the forces on their
+    // atoms then take a pass over all conformations, and the step would
+    // have taken less time with the forces on all particles first. After
+    // such a step these are computed first for some steps, see
+    // ShellStartChoice. For developers and tests, read each time such that
+    // a test can compare: ACT_NO_GPU_SHELL_START computes the forces on all
+    // particles first in every step, ACT_GPU_SHELL_START those on the
+    // shells.
+    const bool canStart   = settings.poll && gs.shellStart();
+    const bool never      = std::getenv("ACT_NO_GPU_SHELL_START") != nullptr;
+    const bool choose     = canStart && !never && std::getenv("ACT_GPU_SHELL_START") == nullptr;
+    const bool shellStart = canStart && !never && (!choose || shellStartChoice_.shellStart());
     settings.shellStart   = shellStart;
+    if (shellStart)
+    {
+        // Those of a step that failed do not count
+        gs.relaxAtomForcePasses();
+    }
+    const auto relaxDone  = [this, &gs, choose, shellStart]()
+    {
+        const bool pass = shellStart && gs.relaxAtomForcePasses() > 0;
+        if (choose)
+        {
+            shellStartChoice_.stepDone(pass);
+        }
+    };
     gs.compute(-1, !restoreKept && !shellStart, true);
     // Between the energies before and after the relaxation nothing but
     // shells moves, so the energies of the interactions without shells need
@@ -2369,6 +2392,7 @@ void ForceComputer::chainEvaluateGpu(const ForceField *pd, const std::vector<ACT
         }
         nShellIter_ += gs.relax(-1, all, settings, &nf);
         nShellConvergeFailed_ += nf;
+        relaxDone();
         gs.compute(-1, computeForces, false, shellsOnly);
     }
     else
@@ -2386,6 +2410,7 @@ void ForceComputer::chainEvaluateGpu(const ForceField *pd, const std::vector<ACT
         }
         nShellIter_ += gs.relax(2, all, settings, &nf);
         nShellConvergeFailed_ += nf;
+        relaxDone();
         gs.compute(2, computeForces, false, shellsOnly);
     }
     if (computeForces)

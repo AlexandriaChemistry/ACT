@@ -50,6 +50,7 @@ act_add_gpu_unit_test(
     polarizabilityTest.cpp
     potentialFormulaTest.cpp
     quarticTest.cpp
+    shellStartChoiceTest.cpp
     simdMathTest.cpp
     threadsTest.cpp
     vsiteTest.cpp

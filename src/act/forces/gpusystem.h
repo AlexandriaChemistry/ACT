@@ -426,6 +426,12 @@ public:
      */
     bool shellStart() const;
 
+    /*! \brief How often relax passed over all conformations for the forces on the atoms of those that stalled
+     * Since the last call, see gpu::relaxAtomForcePasses: when it did, the
+     * relaxation would have taken less time without gpu::RelaxSettings::shellStart.
+     */
+    size_t relaxAtomForcePasses();
+
     /*! \brief Relax the shells
      * \param[in]  what         -2 for both monomers, 2 for the dimers, -1 for all together
      * \param[in]  relaxMonomer For dimers, whether to relax the shells of each monomer
