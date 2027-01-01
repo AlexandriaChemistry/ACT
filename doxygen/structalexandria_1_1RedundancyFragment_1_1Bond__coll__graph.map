@@ -1,0 +1,5 @@
+<map id="alexandria::RedundancyFragment::Bond" name="alexandria::RedundancyFragment::Bond">
+<area shape="rect" id="Node000001" title="A bond with a bond charge correction (SQE)." alt="" coords="5,106,246,151"/>
+<area shape="rect" id="Node000002" href="$classalexandria_1_1Identifier.xhtml" title="Class to hold an identifier." alt="" coords="47,5,204,33"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="127,47,128,106,123,104,124,51"/>
+</map>

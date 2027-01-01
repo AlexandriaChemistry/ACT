@@ -1,0 +1,40 @@
+<map id="src/act/coulombintegrals/tests/coulombintegralstest.cpp" name="src/act/coulombintegrals/tests/coulombintegralstest.cpp">
+<area shape="rect" id="Node000001" title="Implements test of Coulomb routines." alt="" coords="622,5,849,50"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,106,90,134"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="620,35,385,57,246,75,109,101,97,104,95,99,108,95,245,70,384,51,625,33"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="359,191,421,218"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="619,35,485,46,339,59,217,77,176,88,155,100,144,121,144,130,149,138,167,154,196,167,271,186,346,199,341,199,270,191,194,172,164,158,144,142,139,131,138,120,151,96,174,83,216,72,338,54,485,41,625,34"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="165,106,234,134"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="619,37,444,59,344,77,247,101,240,103,238,98,245,95,343,72,443,54,624,35"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="259,106,319,134"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="619,40,482,63,406,80,332,101,327,102,325,97,331,95,405,75,481,58,625,39"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="343,106,408,134"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="619,48,523,71,420,101,415,103,413,97,419,95,522,66,624,47"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="432,106,535,134"/>
+<area shape="poly" id="edge6_Node000001_Node000007" title=" " alt="" coords="678,50,535,103,534,98,673,51"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="559,106,613,134"/>
+<area shape="poly" id="edge7_Node000001_Node000008" title=" " alt="" coords="702,50,622,101,620,96,697,51"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="638,106,700,134"/>
+<area shape="poly" id="edge8_Node000001_Node000009" title=" " alt="" coords="722,49,689,96,686,92,717,52"/>
+<area shape="rect" id="Node000010" href="$gaussian__integrals_8h.xhtml" title="Provides routines for computing Coulomb integrals analytically. The Slater based code depends on the ..." alt="" coords="724,98,883,143"/>
+<area shape="poly" id="edge9_Node000001_Node000010" title=" " alt="" coords="753,48,781,86,776,85,751,53"/>
+<area shape="rect" id="Node000013" href="$slater__integrals_8h.xhtml" title="Provides routines for computing Coulomb integrals analytically. The Slater based code depends on the ..." alt="" coords="907,98,1065,143"/>
+<area shape="poly" id="edge13_Node000001_Node000013" title=" " alt="" coords="796,48,914,92,909,92,795,53"/>
+<area shape="rect" id="Node000014" href="$slater__stable_8h.xhtml" title="Coulomb integral of two Slater charges in double precision, for widths that are equal,..." alt="" coords="1090,98,1248,143"/>
+<area shape="poly" id="edge14_Node000001_Node000014" title=" " alt="" coords="846,48,1077,97,1072,98,846,53"/>
+<area shape="rect" id="Node000015" title=" " alt="" coords="1273,106,1345,134"/>
+<area shape="poly" id="edge15_Node000001_Node000015" title=" " alt="" coords="849,32,1043,53,1153,71,1260,95,1270,101,1265,100,1259,101,1152,76,1042,58,849,38"/>
+<area shape="rect" id="Node000016" title=" " alt="" coords="1370,106,1563,134"/>
+<area shape="poly" id="edge16_Node000001_Node000016" title=" " alt="" coords="849,36,1084,60,1357,95,1390,103,1385,103,1356,101,1083,65,849,42"/>
+<area shape="rect" id="Node000017" title=" " alt="" coords="1586,106,1754,134"/>
+<area shape="poly" id="edge17_Node000001_Node000017" title=" " alt="" coords="849,31,1177,51,1376,70,1576,95,1605,103,1599,103,1575,101,1376,75,1176,57,849,36"/>
+<area shape="rect" id="Node000018" title=" " alt="" coords="1778,106,1915,134"/>
+<area shape="poly" id="edge18_Node000001_Node000018" title=" " alt="" coords="849,27,1027,31,1256,42,1511,62,1640,77,1767,95,1791,102,1785,102,1766,101,1639,82,1510,68,1255,47,1026,36,849,32"/>
+<area shape="rect" id="Node000019" title=" " alt="" coords="1938,106,2101,134"/>
+<area shape="poly" id="edge19_Node000001_Node000019" title=" " alt="" coords="849,27,1052,30,1321,41,1623,61,1777,76,1928,95,1957,103,1952,103,1927,101,1777,82,1623,67,1320,46,1052,36,849,32"/>
+<area shape="poly" id="edge10_Node000010_Node000003" title=" " alt="" coords="726,140,712,145,437,198,436,192,711,140,721,141"/>
+<area shape="rect" id="Node000011" title=" " alt="" coords="589,191,780,218"/>
+<area shape="poly" id="edge11_Node000010_Node000011" title=" " alt="" coords="775,142,717,184,715,179,770,144"/>
+<area shape="rect" id="Node000012" title=" " alt="" coords="805,191,1039,218"/>
+<area shape="poly" id="edge12_Node000010_Node000012" title=" " alt="" coords="835,141,893,182,888,181,834,146"/>
+</map>

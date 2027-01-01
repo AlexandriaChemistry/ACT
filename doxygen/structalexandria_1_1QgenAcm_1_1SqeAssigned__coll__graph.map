@@ -1,0 +1,5 @@
+<map id="alexandria::QgenAcm::SqeAssigned" name="alexandria::QgenAcm::SqeAssigned">
+<area shape="rect" id="Node000001" title="A part of a fixed charge that an ACM particle holds, see sqeAssigned The part is the fixed charge tim..." alt="" coords="40,106,202,151"/>
+<area shape="rect" id="Node000002" href="$classalexandria_1_1ForceFieldParameter.xhtml" title="Class to hold one force field parameter." alt="" coords="5,5,237,33"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="123,47,124,106,118,105,119,51"/>
+</map>

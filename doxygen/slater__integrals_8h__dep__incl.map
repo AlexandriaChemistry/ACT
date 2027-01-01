@@ -1,0 +1,7 @@
+<map id="src/act/coulombintegrals/slater_integrals.h" name="src/act/coulombintegrals/slater_integrals.h">
+<area shape="rect" id="Node000001" title="Provides routines for computing Coulomb integrals analytically. The Slater based code depends on the ..." alt="" coords="134,5,316,50"/>
+<area shape="rect" id="Node000002" href="$coulombintegralstest_8cpp.xhtml" title="Implements test of Coulomb routines." alt="" coords="5,98,232,143"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="191,59,145,100,142,95,186,61"/>
+<area shape="rect" id="Node000003" href="$forcesSimdTest_8cpp.xhtml" title="Implements test of the potential routines in forces_simd.cpp." alt="" coords="256,98,408,143"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="263,58,309,98,304,97,261,63"/>
+</map>

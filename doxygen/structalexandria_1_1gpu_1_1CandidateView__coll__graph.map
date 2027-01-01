@@ -1,0 +1,5 @@
+<map id="alexandria::gpu::CandidateView" name="alexandria::gpu::CandidateView">
+<area shape="rect" id="Node000001" title="The candidates of a step of the chain on the device, for its kernels, see System::chainCandRow_." alt="" coords="5,106,234,134"/>
+<area shape="rect" id="Node000002" href="$structalexandria_1_1gpu_1_1ChainStep.xhtml" title="A step of the chain, with the random numbers the processor drew, see MCMCMutator::proposeStep." alt="" coords="21,5,218,33"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="122,47,122,106,117,104,117,50"/>
+</map>

@@ -1,0 +1,20 @@
+<map id="src/act/topology/actmol_json.cpp" name="src/act/topology/actmol_json.cpp">
+<area shape="rect" id="Node000001" title="Implements functions that describe a molecule in a JsonTree." alt="" coords="190,5,364,50"/>
+<area shape="rect" id="Node000002" href="$actpre_8h.xhtml" title="Prerequisite header file for ACT build." alt="" coords="5,98,80,126"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="214,53,96,95,93,90,216,48"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="103,98,166,126"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="237,52,172,92,169,88,242,49"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="189,98,240,126"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="263,49,236,87,232,83,259,52"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="249,174,308,201"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="279,49,281,159,276,157,275,52"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="331,174,394,201"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="290,48,351,160,345,159,287,52"/>
+<area shape="rect" id="Node000007" href="$actmol__json_8h.xhtml" title="Declares functions that describe a molecule in a JsonTree, for programs that read the output of the a..." alt="" coords="365,98,477,126"/>
+<area shape="poly" id="edge6_Node000001_Node000007" title=" " alt="" coords="316,48,388,90,382,90,315,53"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="418,174,608,201"/>
+<area shape="poly" id="edge10_Node000001_Node000008" title=" " alt="" coords="365,35,399,44,432,56,464,73,491,96,501,110,508,126,515,160,510,157,503,128,497,113,487,100,461,78,430,61,397,49,365,41"/>
+<area shape="poly" id="edge7_Node000007_Node000005" title=" " alt="" coords="398,126,318,169,316,164,393,127"/>
+<area shape="poly" id="edge8_Node000007_Node000006" title=" " alt="" coords="413,125,384,164,381,159,408,127"/>
+<area shape="poly" id="edge9_Node000007_Node000008" title=" " alt="" coords="438,124,488,165,483,164,437,129"/>
+</map>

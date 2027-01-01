@@ -1,0 +1,7 @@
+<map id="alexandria::MinimizeResult" name="alexandria::MinimizeResult">
+<area shape="rect" id="Node000001" title="What a minimization of a molecule gives, see minimizeStructure." alt="" coords="22,274,222,301"/>
+<area shape="rect" id="Node000002" href="$structalexandria_1_1LowestConformation.xhtml" title="What searchLowestConformation did and found." alt="" coords="5,173,239,201"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="124,215,125,274,119,272,120,218"/>
+<area shape="rect" id="Node000003" href="$structalexandria_1_1ShortContact.xhtml" title="Two atoms without a bond or an angle between them that are closest to each other." alt="" coords="31,5,213,33"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="124,47,125,173,119,172,120,50"/>
+</map>

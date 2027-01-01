@@ -1,0 +1,11 @@
+<map id="alexandria::gpu::DeviationSystem" name="alexandria::gpu::DeviationSystem">
+<area shape="rect" id="Node000001" title="What computeDeviations needs, the energy types and the reference data As ForceEnergyDevComputer::calc..." alt="" coords="355,92,548,136"/>
+<area shape="rect" id="Node000002" href="$structalexandria_1_1gpu_1_1DeviationType.xhtml" title="An energy type of a block, see DeviationSystem." alt="" coords="5,5,229,33"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="222,34,331,61,405,91,399,91,330,66,222,39"/>
+<area shape="rect" id="Node000003" href="$structalexandria_1_1gpu_1_1DeviationDimer.xhtml" title="A dimer of one replica with its reference data, see DeviationSystem." alt="" coords="20,57,214,102"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="229,88,357,103,352,105,230,93"/>
+<area shape="rect" id="Node000004" href="$structalexandria_1_1gpu_1_1DeviationMonomer.xhtml" title="A topology of one replica with the reference potential energies, see DeviationSystem." alt="" coords="20,126,214,171"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="229,138,330,128,357,127,352,129,331,133,230,143"/>
+<area shape="rect" id="Node000005" href="$structalexandria_1_1gpu_1_1DeviationForce.xhtml" title="A molecule of one replica with reference forces on its atoms, see DeviationSystem The forces are thos..." alt="" coords="20,196,214,240"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="228,194,330,166,403,137,408,136,332,171,230,199"/>
+</map>

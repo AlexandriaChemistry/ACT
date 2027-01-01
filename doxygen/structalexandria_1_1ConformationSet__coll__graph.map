@@ -1,0 +1,23 @@
+<map id="alexandria::ConformationSet" name="alexandria::ConformationSet">
+<area shape="rect" id="Node000001" title="Conformations of one topology, with the data for computing them The data of the conformations is kept..." alt="" coords="688,237,896,264"/>
+<area shape="rect" id="Node000002" href="$classalexandria_1_1Topology.xhtml" title="The topology of a molecule: its particles, the interactions between them and the non&#45;bonded exclusion..." alt="" coords="416,209,572,236"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="587,229,690,240,685,241,588,234"/>
+<area shape="rect" id="Node000003" href="$structalexandria_1_1ConformationData.xhtml" title="Coordinates, forces and energies of all conformations of a topology." alt="" coords="385,265,603,292"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="618,270,664,266,700,264,694,266,664,271,619,275"/>
+<area shape="rect" id="Node000004" href="$classalexandria_1_1ConformationArrays.xhtml" title=" " alt="" coords="25,18,213,62"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="227,25,264,28,300,36,333,49,363,71,378,93,383,115,382,138,377,160,372,182,370,203,374,225,387,246,408,264,403,264,383,250,369,227,364,204,366,181,372,159,376,137,378,116,373,95,359,75,331,54,298,41,263,33,229,30"/>
+<area shape="rect" id="Node000005" href="$classalexandria_1_1ConformationArrays.xhtml" title=" " alt="" coords="25,87,213,132"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="227,98,264,101,299,109,333,122,362,143,373,156,377,169,376,196,375,222,378,234,387,246,410,264,405,264,383,250,373,236,369,222,371,196,372,170,368,159,359,147,330,127,298,114,263,106,229,102"/>
+<area shape="rect" id="Node000006" href="$classalexandria_1_1ConformationEnergies.xhtml" title="The ACT energies of all conformations, per interaction type For each interaction type and conformatio..." alt="" coords="25,156,213,201"/>
+<area shape="poly" id="edge5_Node000003_Node000006" title=" " alt="" coords="227,170,297,180,331,191,362,207,372,217,376,227,379,237,386,246,418,264,412,264,383,250,374,240,370,229,367,220,359,211,329,196,296,185,229,175"/>
+<area shape="rect" id="Node000007" href="$classalexandria_1_1StructureVersion.xhtml" title="Number identifying the structure of a parameter map The number changes whenever pointers into the map..." alt="" coords="16,237,222,264"/>
+<area shape="poly" id="edge6_Node000003_Node000007" title=" " alt="" coords="237,257,387,269,382,272,237,262"/>
+<area shape="rect" id="Node000008" href="$structalexandria_1_1DeviationReference.xhtml" title="Reference data of all conformations for computing deviations The quantum chemistry energies and the B..." alt="" coords="5,293,233,320"/>
+<area shape="poly" id="edge7_Node000003_Node000008" title=" " alt="" coords="247,302,360,296,408,292,403,294,361,301,248,307"/>
+<area shape="rect" id="Node000009" href="$structalexandria_1_1ForceReference.xhtml" title="The reference forces on the atoms of all conformations, for computing deviations As DeviationReferenc..." alt="" coords="19,349,219,376"/>
+<area shape="poly" id="edge8_Node000003_Node000009" title=" " alt="" coords="234,353,297,345,360,332,416,312,463,294,467,292,418,317,361,337,298,350,235,358"/>
+<area shape="rect" id="Node000010" href="$structalexandria_1_1FixedEnergies.xhtml" title="Energies and forces of the entries without shells in all conformations While relaxing the shells,..." alt="" coords="25,405,213,432"/>
+<area shape="poly" id="edge9_Node000003_Node000010" title=" " alt="" coords="228,411,294,400,360,380,396,360,429,336,477,294,482,291,432,340,399,365,362,385,296,406,229,417"/>
+<area shape="rect" id="Node000011" href="$structalexandria_1_1ShellRelaxation.xhtml" title="State of the shell relaxation of the conformations, see ForceComputer::updateShells In the layout of ..." alt="" coords="19,461,219,488"/>
+<area shape="poly" id="edge10_Node000003_Node000011" title=" " alt="" coords="235,473,299,462,330,452,359,439,403,405,439,364,466,323,484,294,488,291,470,326,443,367,407,409,362,443,332,457,300,467,235,478"/>
+</map>

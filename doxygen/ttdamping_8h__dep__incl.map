@@ -1,0 +1,7 @@
+<map id="src/act/forces/ttdamping.h" name="src/act/forces/ttdamping.h">
+<area shape="rect" id="Node000001" title="The constants of the Tang&#45;Toennies damping functions." alt="" coords="130,5,321,33"/>
+<area shape="rect" id="Node000002" href="$forceComputerImplementationTest_8cpp.xhtml" title="Implements test of the force routines of each potential, see computePotential in forces_simd." alt="" coords="5,81,232,143"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="201,42,156,83,152,78,196,44"/>
+<area shape="rect" id="Node000003" href="$forcesSimdTest_8cpp.xhtml" title="Implements test of the potential routines in forces_simd.cpp." alt="" coords="256,90,408,134"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="253,41,309,89,304,89,251,46"/>
+</map>
