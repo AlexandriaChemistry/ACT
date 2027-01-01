@@ -80,6 +80,35 @@ struct ChemicalBond
 int numberOfRotatableBonds(const std::vector<int>          &atomicNumbers,
                            const std::vector<ChemicalBond> &bonds);
 
+/*! \brief The bonds to rotate around in a search for conformations
+ *
+ * These are more than the rotatable bonds that are counted for the
+ * entropy, see numberOfRotatableBonds(): the position of the hydrogen of
+ * a hydroxyl group or of those of an amine matters for the energy, for
+ * instance for a hydrogen bond within the compound, and an amide has a
+ * cis and a trans conformation. A bond is in the list if it is a single
+ * bond outside a ring between two atoms that both have another atom,
+ * neither of which is linear or the axis of a symmetric top such as a
+ * methyl group.
+ *
+ * \param[in] atomicNumbers The atomic number of each atom
+ * \param[in] bonds         The bonds between the atoms
+ * \return The bonds to rotate around
+ */
+std::vector<ChemicalBond> conformationBonds(const std::vector<int>          &atomicNumbers,
+                                            const std::vector<ChemicalBond> &bonds);
+
+/*! \brief The atoms of a compound and the bonds between them
+ * Shells and virtual sites are left out.
+ * \param[in]  topology      The topology of the compound, may be nullptr
+ * \param[out] atomicNumbers The atomic number of each atom
+ * \param[out] particles     The index in the topology of each atom, may be nullptr
+ * \return The bonds, with the atoms numbered as in atomicNumbers
+ */
+std::vector<ChemicalBond> chemicalBonds(const Topology   *topology,
+                                        std::vector<int> *atomicNumbers,
+                                        std::vector<int> *particles);
+
 /*! \brief Count the rotatable bonds of a compound
  * Shells and virtual sites are left out.
  * \param[in] topology The topology of the compound

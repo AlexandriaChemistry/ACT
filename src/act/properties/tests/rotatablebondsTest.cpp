@@ -81,6 +81,9 @@ struct Compound
 
     //! \return the number of rotatable bonds
     int rotatable() const { return numberOfRotatableBonds(Z, bonds); }
+
+    //! \return the number of bonds to rotate around in a search for conformations
+    int search() const { return static_cast<int>(conformationBonds(Z, bonds).size()); }
 };
 
 /*! \brief Make an unbranched alkane
@@ -424,6 +427,92 @@ TEST(RotatableBondsTest, DoubleBondsDoNotRotate)
     const int c5 = c.atom(c4, 6, 2, 1.0);
     c.atom(c5, 6, 3, 1.0);
     EXPECT_EQ(2, c.rotatable());
+}
+
+TEST(ConformationBondsTest, HydroxylAmineAndAmideTurnToo)
+{
+    // Alkanes as in the count: a methyl group turns into itself
+    EXPECT_EQ(0, alkane(3).search());
+    EXPECT_EQ(1, alkane(4).search());
+    EXPECT_EQ(33, alkane(36).search());
+    {
+        // Ethanol has no rotatable bond, but the hydrogen of the hydroxyl turns
+        Compound c;
+        const int c1 = c.atom(6, 3);
+        const int c2 = c.atom(c1, 6, 2, 1.0);
+        c.atom(c2, 8, 1, 1.0);
+        EXPECT_EQ(0, c.rotatable());
+        EXPECT_EQ(1, c.search());
+        const auto bonds = conformationBonds(c.Z, c.bonds);
+        ASSERT_EQ(1U, bonds.size());
+        EXPECT_EQ(6, c.Z[bonds[0].ai]);
+        EXPECT_EQ(8, c.Z[bonds[0].aj]);
+    }
+    {
+        // Ethylene glycol: the bond between the carbons and two hydroxyl groups
+        Compound c;
+        const int o1 = c.atom(8, 1);
+        const int c1 = c.atom(o1, 6, 2, 1.0);
+        const int c2 = c.atom(c1, 6, 2, 1.0);
+        c.atom(c2, 8, 1, 1.0);
+        EXPECT_EQ(1, c.rotatable());
+        EXPECT_EQ(3, c.search());
+    }
+    {
+        // Ethylamine: the amine turns, methylammonium has a symmetric top at both sides
+        Compound c;
+        const int c1 = c.atom(6, 3);
+        const int c2 = c.atom(c1, 6, 2, 1.0);
+        c.atom(c2, 7, 2, 1.0);
+        EXPECT_EQ(0, c.rotatable());
+        EXPECT_EQ(1, c.search());
+        Compound ion;
+        const int cm = ion.atom(6, 3);
+        ion.atom(cm, 7, 3, 1.0);
+        EXPECT_EQ(0, ion.search());
+    }
+    {
+        // N-ethylacetamide: the amide has a cis and a trans conformation
+        Compound c;
+        const int c1 = c.atom(6, 3);
+        const int co = c.atom(c1, 6, 0, 1.0);
+        c.atom(co, 8, 0, 2.0);
+        const int n  = c.atom(co, 7, 1, 1.0);
+        const int c2 = c.atom(n, 6, 2, 1.0);
+        c.atom(c2, 6, 3, 1.0);
+        EXPECT_EQ(1, c.rotatable());
+        EXPECT_EQ(2, c.search());
+    }
+    {
+        // Rings, double bonds and linear atoms do not turn in a search either
+        std::vector<int> carbons;
+        EXPECT_EQ(0, sixRing(false, 0, &carbons).search());
+        EXPECT_EQ(0, sixRing(true, 0, &carbons).search());
+        // Cyclohexanol
+        auto ring = sixRing(false, 1, &carbons);
+        ring.atom(carbons[0], 8, 1, 1.0);
+        EXPECT_EQ(0, ring.rotatable());
+        EXPECT_EQ(1, ring.search());
+        // Propionitrile CH3-CH2-C#N
+        Compound nitrile;
+        const int c1 = nitrile.atom(6, 3);
+        const int c2 = nitrile.atom(c1, 6, 2, 1.0);
+        const int c3 = nitrile.atom(c2, 6, 0, 1.0);
+        nitrile.atom(c3, 7, 0, 3.0);
+        EXPECT_EQ(0, nitrile.search());
+        // Water, and hydrogen peroxide of which the two halves turn
+        Compound water;
+        water.atom(8, 2);
+        EXPECT_EQ(0, water.search());
+        Compound peroxide;
+        const int o1 = peroxide.atom(8, 1);
+        peroxide.atom(o1, 8, 1, 1.0);
+        EXPECT_EQ(0, peroxide.rotatable());
+        EXPECT_EQ(1, peroxide.search());
+    }
+    // Nothing
+    EXPECT_TRUE(conformationBonds({}, {}).empty());
+    EXPECT_TRUE(conformationBonds({ 6, 6 }, { { 0, 5, 1.0 }, { 1, 1, 1.0 } }).empty());
 }
 
 TEST(ConformationalEntropyTest, GasConstantForEachBond)

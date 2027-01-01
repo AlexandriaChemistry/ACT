@@ -240,6 +240,18 @@ double lowerMinimumTolerance();
 //! \return the number of configurations of a simulation that are minimized in the search for a lower minimum
 int lowerMinimumSnapshots();
 
+//! \return how many times the number of conformations of a minimum is minimized at most in the search for a lower minimum
+int lowerMinimumRounds();
+
+//! \return the number of minima of which the conformations are minimized without finding a lower one before the search ends
+int lowerMinimumStarts();
+
+//! \return how far in kJ/mol above the lowest minimum a minimum may be for the search to make conformations of it
+double lowerMinimumWindow();
+
+//! \return the temperature in K of the classical simulation that looks for a lower minimum, if that of the settings is not higher
+double lowerMinimumTemperature();
+
 /*! \brief The simulations of the two integrals that give the entropy
  *
  * Both integrals use the same points and weights between zero and one.
@@ -428,14 +440,31 @@ bool takeLowerMinimum(MsgHandler             *msghandler,
                       std::vector<gmx::RVec> *xmin,
                       HarmonicReference      *harmonic);
 
-/*! \brief Look for the lowest minimum of the energy with classical simulations
+/*! \brief Look for the lowest minimum of the energy
  *
- * A classical simulation at the temperature of the settings, with one
- * bead and without files, starts from the minimum. Configurations of it
- * are minimized, see lowerMinimum, and if one of them is lower it becomes
- * the reference and the search starts again from there. This is cheap
- * compared to the simulations with beads, which would otherwise have to
- * be done again.
+ * First conformations of the minimum are made by rotation around its
+ * bonds and inversion of its amines, see ConformationGenerator, as many
+ * as the settings say, and minimized one by one. As soon as one is
+ * lower the search goes on from that minimum. It ends when none of the
+ * conformations of the lowest minimum is lower, nor any of those of the
+ * next minima, lowerMinimumStarts() in total and within
+ * lowerMinimumWindow() of the lowest, and after lowerMinimumRounds()
+ * times that number of conformations at most. The lowest minimum
+ * becomes the reference. A simulation at room temperature seldom crosses
+ * the barriers between conformations, and without this the minimum that
+ * is found depends on the random numbers.
+ *
+ * Then a classical simulation, with one bead and without files, starts
+ * from the reference, for what is no rotation around a bond, such as
+ * the conformations of a ring. Its temperature is
+ * lowerMinimumTemperature(), or that of the settings if that is higher:
+ * at room temperature the barriers in a ring are seldom crossed either.
+ * Configurations of it are minimized, see lowerMinimum, and if one of
+ * them is lower it becomes the reference and the search starts again
+ * from there, with its conformations. At the higher temperature a
+ * minimum has to be the same isomer, see
+ * ConformationGenerator::sameIsomer(). This is cheap compared to the
+ * simulations with beads, which would otherwise have to be done again.
  *
  * The start may be a structure that is not a minimum, one for which
  * harmonicReference() throws, such as a saddle point that the minimizer
@@ -453,7 +482,8 @@ bool takeLowerMinimum(MsgHandler             *msghandler,
  * \param[inout] harmonic   Its normal mode analysis, on return its energy
  *                          is that of the start if that is not a minimum
  *                          and no minimum was taken
- * \return the number of times that a lower minimum became the reference
+ * \return the number of times that a lower minimum became the reference,
+ *         where the conformations of one reference count as once
  * \throws gmx::InvalidInputError if the start is not a minimum and no
  * minimum was found
  */

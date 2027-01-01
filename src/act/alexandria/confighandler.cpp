@@ -568,7 +568,9 @@ void SimulationConfigHandler::add_bead_options(std::vector<t_pargs> *pargs)
         { "-nquad", FALSE, etINT, {&nquad_},
           "Number of simulations for each of the two integrals that give the entropy with [TT]-thermo[tt]: classical simulations at lower temperatures, and simulations with beads in which the constant of Planck is scaled down. With 0 there is no entropy and only one simulation." },
         { "-nlower", FALSE, etINT, {&nlower_},
-          "With [TT]-thermo[tt], the largest number of times that the thermochemistry starts again from a lower minimum of the energy. The entropy is computed from the minimum of the compound, which has to be the lowest one that the simulations visit. Configurations of a classical simulation before the others, and of the simulations themselves, are minimized, and if one of them is lower than the minimum that the simulations started from it replaces that. With 0 there is no search, and no entropy if a simulation finds a lower minimum." }
+          "With [TT]-thermo[tt], the largest number of times that the thermochemistry starts again from a lower minimum of the energy. The entropy is computed from the minimum of the compound, which has to be the lowest one that the simulations visit. Conformations that the program makes, see [TT]-nconf[tt], configurations of a classical simulation at 1000 K before the others, and of the simulations themselves, are minimized, and if one of them is lower than the minimum that the simulations started from it replaces that. With 0 there is no search, and no entropy if a simulation finds a lower minimum." },
+        { "-nconf", FALSE, etINT, {&nconf_},
+          "With [TT]-thermo[tt], the number of conformations that the search for the lowest minimum makes of a minimum. A simulation seldom crosses the barrier of a rotation around a bond, and the program therefore turns one side of the compound around the single bonds outside rings, also those of hydroxyl and amine groups and of amides: each bond alone by steps of 60 degrees, and two to five bonds together by random angles. The nitrogen of an amine is put at the other side of its neighbors as well. Each conformation is minimized, and as soon as one is lower the search goes on from there, until none of the conformations of the lowest minimum or of the two minima above it is lower. With -1 the number is 15 for each such bond and nitrogen, at most 300 and fewer for a compound of more than 35 atoms, of which a minimization takes long. With 0 only the classical simulation looks for a lower minimum." }
     };
     for(auto &i : beads)
     {
@@ -662,6 +664,10 @@ void SimulationConfigHandler::validate() const
     if (nquad_ < 0 || nquad_ > 16)
     {
         GMX_THROW(gmx::InvalidInputError(gmx::formatString("The value %d of -nquad should be between 0 and 16", nquad_)));
+    }
+    if (nconf_ < -1 || nconf_ > 100000)
+    {
+        GMX_THROW(gmx::InvalidInputError(gmx::formatString("The value %d of -nconf should be between -1 and 100000", nconf_)));
     }
     if (nlower_ < 0 || nlower_ > 1000)
     {

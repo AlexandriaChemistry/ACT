@@ -227,10 +227,12 @@ public:
     }
 
     /*! \brief Whether rotation around a bond gives another conformation
-     * \param[in] bond The bond
+     * \param[in] bond   The bond
+     * \param[in] search Whether this is for a search for conformations,
+     *                   see conformationBonds, instead of the count
      * \return true if it does
      */
-    bool rotatable(const ChemicalBond &bond) const
+    bool rotatable(const ChemicalBond &bond, bool search = false) const
     {
         const int natom = static_cast<int>(atomicNumbers_.size());
         if (bond.ai < 0 || bond.ai >= natom || bond.aj < 0 || bond.aj >= natom || bond.ai == bond.aj)
@@ -243,12 +245,14 @@ public:
         }
         for(const auto &ab : { std::make_pair(bond.ai, bond.aj), std::make_pair(bond.aj, bond.ai) })
         {
-            if (heavyDegree(ab.first) < 2 || linear(ab.first) || symmetricTop(ab.first, ab.second))
+            // In a search the hydrogen of a hydroxyl or an amine counts
+            const int degree = search ? static_cast<int>(neighbors_[ab.first].size()) : heavyDegree(ab.first);
+            if (degree < 2 || linear(ab.first) || symmetricTop(ab.first, ab.second))
             {
                 return false;
             }
         }
-        return !amide(bond.ai, bond.aj) && !inRing(bond.ai, bond.aj);
+        return (search || !amide(bond.ai, bond.aj)) && !inRing(bond.ai, bond.aj);
     }
 };
 
@@ -266,25 +270,54 @@ int numberOfRotatableBonds(const std::vector<int>          &atomicNumbers,
     return nrot;
 }
 
-int numberOfRotatableBonds(const Topology *topology)
+std::vector<ChemicalBond> conformationBonds(const std::vector<int>          &atomicNumbers,
+                                            const std::vector<ChemicalBond> &bonds)
 {
-    if (nullptr == topology || !topology->hasEntry(InteractionType::BONDS))
+    const BondGraph           graph(atomicNumbers, bonds);
+    std::vector<ChemicalBond> rotate;
+    for(const auto &b : bonds)
     {
-        return 0;
+        if (graph.rotatable(b, true))
+        {
+            rotate.push_back(b);
+        }
+    }
+    return rotate;
+}
+
+std::vector<ChemicalBond> chemicalBonds(const Topology   *topology,
+                                        std::vector<int> *atomicNumbers,
+                                        std::vector<int> *particles)
+{
+    std::vector<ChemicalBond> bonds;
+    atomicNumbers->clear();
+    if (particles)
+    {
+        particles->clear();
+    }
+    if (nullptr == topology)
+    {
+        return bonds;
     }
     // Only the atoms, numbered without the shells and virtual sites
     const auto        &atoms = topology->atoms();
     std::map<int, int> renumber;
-    std::vector<int>   atomicNumbers;
     for(size_t i = 0; i < atoms.size(); i++)
     {
         if (atoms[i].pType() == ActParticle::Atom)
         {
-            renumber[static_cast<int>(i)] = static_cast<int>(atomicNumbers.size());
-            atomicNumbers.push_back(atoms[i].atomicNumber());
+            renumber[static_cast<int>(i)] = static_cast<int>(atomicNumbers->size());
+            atomicNumbers->push_back(atoms[i].atomicNumber());
+            if (particles)
+            {
+                particles->push_back(static_cast<int>(i));
+            }
         }
     }
-    std::vector<ChemicalBond> bonds;
+    if (!topology->hasEntry(InteractionType::BONDS))
+    {
+        return bonds;
+    }
     for(const auto &b : topology->entry(InteractionType::BONDS))
     {
         const auto ai = renumber.find(b->atomIndex(0));
@@ -296,6 +329,13 @@ int numberOfRotatableBonds(const Topology *topology)
             bonds.push_back({ ai->second, aj->second, order });
         }
     }
+    return bonds;
+}
+
+int numberOfRotatableBonds(const Topology *topology)
+{
+    std::vector<int> atomicNumbers;
+    const auto       bonds = chemicalBonds(topology, &atomicNumbers, nullptr);
     return numberOfRotatableBonds(atomicNumbers, bonds);
 }
 

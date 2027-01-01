@@ -36,6 +36,7 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,7 @@
 #include "act/basics/msg_handler.h"
 #include "act/forcefield/forcefield.h"
 #include "act/forces/forcecomputer.h"
+#include "act/properties/conformationgenerator.h"
 #include "act/properties/pathintegralmd.h"
 #include "act/properties/thermochemistry.h"
 #include "act/topology/actmol.h"
@@ -562,6 +564,155 @@ bool takeLowerMinimum(MsgHandler             *msghandler,
     return true;
 }
 
+int lowerMinimumRounds()
+{
+    return 6;
+}
+
+int lowerMinimumStarts()
+{
+    return 3;
+}
+
+double lowerMinimumWindow()
+{
+    return 25;
+}
+
+double lowerMinimumTemperature()
+{
+    return 1000;
+}
+
+namespace
+{
+
+/*! \brief Look for a lower minimum among conformations made by rotation around bonds
+ *
+ * Conformations of the reference are minimized one by one. As soon as
+ * one is lower the search goes on from that minimum, and it ends when
+ * none of the conformations of the lowest minimum is lower, nor any of
+ * those of the next minima up to lowerMinimumStarts() in total, which
+ * are within lowerMinimumWindow() of the lowest: a minimum from which
+ * no single step leads down need not be the lowest. At most
+ * lowerMinimumRounds() times the number of conformations are minimized.
+ * Then the lowest of the minima that is a minimum, see takeLowerMinimum,
+ * becomes the reference.
+ * \param[in]    msghandler For output and warnings
+ * \param[in]    pd         The force field
+ * \param[in]    actmol     The compound, one fragment
+ * \param[in]    forceComp  The force computer
+ * \param[in]    simConfig  The settings of the minimizer
+ * \param[in]    generator  Makes the conformations
+ * \param[in]    number     The number of conformations of a minimum
+ * \param[in]    rng        The random number generator
+ * \param[inout] xmin       The coordinates of the reference
+ * \param[inout] harmonic   Its normal mode analysis
+ * \return whether a lower minimum became the reference
+ */
+bool searchConformations(MsgHandler                    *msghandler,
+                         const ForceField              *pd,
+                         const ACTMol                  *actmol,
+                         const ForceComputer           *forceComp,
+                         const SimulationConfigHandler &simConfig,
+                         const ConformationGenerator   &generator,
+                         int                            number,
+                         std::mt19937                  *rng,
+                         std::vector<gmx::RVec>        *xmin,
+                         HarmonicReference             *harmonic)
+{
+    //! A minimum to make conformations of
+    struct Start
+    {
+        //! The minimum
+        LowerMinimum minimum;
+        //! Whether conformations were made of it
+        bool         tried = false;
+    };
+    // The lowest minima that differ in energy, the lowest first
+    std::vector<Start> pool(1);
+    pool[0].minimum.found = true;
+    pool[0].minimum.epot  = harmonic->epot;
+    pool[0].minimum.x     = *xmin;
+    const double toler      = lowerMinimumTolerance();
+    const size_t maxPool    = 2*lowerMinimumStarts();
+    const size_t maxTotal   = static_cast<size_t>(lowerMinimumRounds())*number;
+    size_t       nminimized = 0;
+    int          nstart     = 0;
+    // The starts since the lowest minimum was found
+    int          nwithout   = 0;
+    while (nwithout < lowerMinimumStarts() && nminimized < maxTotal)
+    {
+        const auto start = std::find_if(pool.begin(), pool.end(), [](const Start &s) { return !s.tried; });
+        if (pool.end() == start)
+        {
+            break;
+        }
+        const double ebest         = pool[0].minimum.epot;
+        auto         conformations = generator.generate(start->minimum.x, number, rng);
+        start->tried = true;
+        // The order of the bonds should not matter
+        std::shuffle(conformations.begin(), conformations.end(), *rng);
+        nstart += 1;
+        bool lower = false;
+        for(size_t i = 0; !lower && i < conformations.size() && nminimized < maxTotal; i++)
+        {
+            nminimized += 1;
+            auto minima = minimaOfSnapshots(msghandler, pd, actmol, forceComp, simConfig,
+                                            { conformations[i] }, ebest + lowerMinimumWindow());
+            // The minimization of a strained structure could give another isomer
+            if (minima.empty() || !generator.sameIsomer(*xmin, minima[0].x))
+            {
+                continue;
+            }
+            const double epot  = minima[0].epot;
+            const bool   known = std::any_of(pool.begin(), pool.end(), [epot, toler](const Start &s)
+                                             { return std::abs(s.minimum.epot - epot) < toler; });
+            if (known)
+            {
+                continue;
+            }
+            lower = epot < ebest - toler;
+            Start found;
+            found.minimum = std::move(minima[0]);
+            pool.insert(std::upper_bound(pool.begin(), pool.end(), found,
+                                         [](const Start &a, const Start &b)
+                                         { return a.minimum.epot < b.minimum.epot; }),
+                        std::move(found));
+        }
+        nwithout = lower ? 0 : nwithout + 1;
+        // Keep what is close to the lowest minimum
+        const double limit = pool[0].minimum.epot + lowerMinimumWindow();
+        pool.erase(std::remove_if(pool.begin(), pool.end(),
+                                  [limit](const Start &s) { return s.minimum.epot > limit; }),
+                   pool.end());
+        if (pool.size() > maxPool)
+        {
+            pool.resize(maxPool);
+        }
+    }
+    msghandler->write(gmx::formatString("%zu conformations of %d minim%s were minimized.",
+                                        nminimized, nstart, nstart == 1 ? "um" : "a"));
+    // A structure that the minimizer stops at need not be a minimum
+    int ntaken = 0;
+    for(const auto &s : pool)
+    {
+        if (s.minimum.epot >= harmonic->epot - toler || ntaken >= 5)
+        {
+            break;
+        }
+        ntaken += 1;
+        if (takeLowerMinimum(msghandler, pd, actmol, forceComp, simConfig.temperature(), s.minimum,
+                             xmin, harmonic))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 int searchLowestMinimum(MsgHandler                    *msghandler,
                         const ForceField              *pd,
                         const ACTMol                  *actmol,
@@ -591,22 +742,62 @@ int searchLowestMinimum(MsgHandler                    *msghandler,
         forceComp->compute(nullptr, pd, actmol->topology(), &coords, &forces, &energies);
         harmonic->epot = energies[InteractionType::EPOT];
     }
-    const std::vector<size_t> atomStart = { 0, xmin->size() };
-    msghandler->write(gmx::formatString("\nSearch for the lowest minimum of the energy: %d configurations of a classical simulation are minimized.",
-                                        lowerMinimumSnapshots()));
+    const std::vector<size_t>   atomStart = { 0, xmin->size() };
+    // Conformations by rotation around bonds, which a simulation seldom finds
+    const ConformationGenerator generator(actmol->topology());
+    const int                   nconf = (0 == generator.nmoves() ? 0 :
+                                         (simConfig.nconf() < 0 ? generator.defaultNumber() : simConfig.nconf()));
+    std::mt19937                rng(simConfig.seed() == 0 ? std::random_device()() : simConfig.seed() + 2000);
+    // A hot simulation crosses the barriers between the conformations of a ring
+    const double                tsearch = std::max(simConfig.temperature(), lowerMinimumTemperature());
+    if (nconf > 0)
+    {
+        msghandler->write(gmx::formatString("\nSearch for the lowest minimum of the energy: conformations made by rotation around %zu bond%s and inversion of %zu nitrogen%s are minimized, %d of a minimum, and %d configurations of a classical simulation at %g K.",
+                                            generator.rotations().size(), generator.rotations().size() == 1 ? "" : "s",
+                                            generator.inversions().size(), generator.inversions().size() == 1 ? "" : "s",
+                                            nconf, lowerMinimumSnapshots(), tsearch));
+    }
+    else
+    {
+        msghandler->write(gmx::formatString("\nSearch for the lowest minimum of the energy: %d configurations of a classical simulation at %g K are minimized.",
+                                            lowerMinimumSnapshots(), tsearch));
+    }
+    // Whether the conformations of the reference were tried
+    bool conformationsDone = false;
     while (nlower < maxLower)
     {
+        if (haveReference && nconf > 0 && !conformationsDone)
+        {
+            conformationsDone = true;
+            if (searchConformations(msghandler, pd, actmol, forceComp, simConfig, generator, nconf, &rng,
+                                    xmin, harmonic))
+            {
+                nlower++;
+                if (nlower >= maxLower)
+                {
+                    break;
+                }
+            }
+        }
         auto sch = simConfig;
         // Other random numbers than the simulations that follow, unless they are random anyway
         const int seed = simConfig.seed() == 0 ? 0 : simConfig.seed() + 1000 + nlower;
-        sch.setSimulation(simConfig.nsteps(), simConfig.deltat(), simConfig.temperature(), seed, 0, 0);
+        sch.setSimulation(simConfig.nsteps(), simConfig.deltat(), tsearch, seed, 0, 0);
         sch.setBeads(1, simConfig.tau(), simConfig.nequil());
         const auto res    = pathIntegralMD(msghandler, pd, actmol->topology(), atomStart, *xmin,
                                            forceComp, sch, sch.seed(), PathIntegralFiles(), nullptr, 1.0,
                                            lowerMinimumSnapshots());
         // Without a minimum to start from each minimum is tried, the lowest first
-        const auto minima = minimaOfSnapshots(msghandler, pd, actmol, forceComp, simConfig, res.snapshots,
+        auto       minima = minimaOfSnapshots(msghandler, pd, actmol, forceComp, simConfig, res.snapshots,
                                               harmonic->epot - (haveReference ? lowerMinimumTolerance() : 0.0));
+        if (tsearch > simConfig.temperature())
+        {
+            // What the compound does not do at its own temperature is left out
+            minima.erase(std::remove_if(minima.begin(), minima.end(),
+                                        [&generator, xmin](const LowerMinimum &m)
+                                        { return !generator.sameIsomer(*xmin, m.x); }),
+                         minima.end());
+        }
         bool       taken  = false;
         for(size_t i = 0; !taken && i < minima.size() && (0 == i || !haveReference); i++)
         {
@@ -617,7 +808,8 @@ int searchLowestMinimum(MsgHandler                    *msghandler,
         {
             break;
         }
-        haveReference = true;
+        haveReference     = true;
+        conformationsDone = false;
         nlower++;
     }
     if (!haveReference)
