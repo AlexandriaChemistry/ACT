@@ -48,6 +48,7 @@
 #include "act/import/compound_reader.h"
 #include "act/molprop/molprop.h"
 #include "act/molprop/molprop_xml.h"
+#include "act/properties/conformationsearch.h"
 #include "act/properties/secondvirial.h"
 #include "act/topology/actmol.h"
 #include "act/topology/actmol_json.h"
@@ -178,6 +179,20 @@ MinimizeResult minimizeStructure(MsgHandler                    *msghandler,
     if (eMinimizeStatus::OK == eMin || minimizationDidNotConverge(eMin))
     {
         result.usable = true;
+        if (sch.minimizeConformations() != 0)
+        {
+            // The minimum next to the structure that was given need not be the lowest
+            result.searched      = true;
+            result.conformations = searchLowestConformation(msghandler, pd, actmol->topology(), forceComp, sch,
+                                                            freeze, sch.minimizeConformations(), xmin);
+            if (result.conformations.lower)
+            {
+                std::vector<gmx::RVec> forces(actmol->atomsConst().size());
+                energies.clear();
+                forceComp->compute(msghandler, pd, actmol->topology(), xmin, &forces, &energies);
+                result.energiesAfter = energies;
+            }
+        }
         auto rmsd = molhandler.coordinateRmsd(actmol->atomsConst(), coords, xmin);
         result.rmsd = rmsd;
         msghandler->msg(ACTStatus::Info,
@@ -263,6 +278,10 @@ eMinimizeStatus minimizeMolecule(MsgHandler                    *msghandler,
             addEnergies(jtree, "Interaction energies", result.interactionEnergies);
         }
         addEnergies(jtree, "Energies after", result.energiesAfter);
+        if (result.searched)
+        {
+            addLowestConformation(jtree, result.conformations);
+        }
     }
     return result.status;
 }
@@ -435,6 +454,15 @@ int minimize(int argc, char *argv[])
         "and numbering should disregard shells and virtual sites if present",
         "in the model. Bond lengths, or bond lengths and angles, can be",
         "constrained with the -constrain option.[PAR]",
+        "A minimization ends in the minimum next to the structure that it",
+        "was given, which need not be the lowest one of a flexible compound.",
+        "With [TT]-nconf[tt] the program looks for the lowest minimum among",
+        "conformations that it makes by rotation around the bonds and",
+        "inversion of the amines, and the results are those of that minimum.",
+        "It writes how far that is below the first minimum and the shortest",
+        "distance between atoms without a bond or an angle between them,",
+        "which tells whether the force field lets the compound fold onto",
+        "itself. In a complex each compound is turned around its own bonds.[PAR]",
         "To obtain information on the used model, the final structure can be",
         "stored as a molprop file. The same minimization can be done with",
         "alexandria simulate -minimize, which can also run a simulation",
@@ -461,6 +489,7 @@ int minimize(int argc, char *argv[])
           "Tolerance for shell force optimization (mean square force)" }
     };
     options.simulation.add_minimize_options(&pa, true);
+    options.simulation.add_conformation_options(&pa);
     options.compounds.addOptions(&pa, &fnm, &desc);
     MsgHandler msghandler;
     msghandler.addOptions(&pa, &fnm, "minimize");

@@ -51,6 +51,7 @@
 #include "act/import/compound_reader.h"
 #include "act/import/import.h"
 #include "act/molprop/molprop_xml.h"
+#include "act/properties/conformationsearch.h"
 #include "act/properties/secondvirial.h"
 #include "act/topology/actmol.h"
 #include "act/topology/actmol_json.h"
@@ -158,6 +159,19 @@ int runNma(MsgHandler *msghandler, const NmaOptions &options, gmx_output_env_t *
         jtree.addBool("converged", eMinimizeStatus::OK == eMin);
         if (eMinimizeStatus::OK == eMin)
         {
+            if (sch.minimizeConformations() != 0)
+            {
+                // The thermochemistry is that of the lowest minimum
+                const auto search = searchLowestConformation(msghandler, &pd, actmol.topology(), &forceComp, sch,
+                                                             {}, sch.minimizeConformations(), &xmin);
+                addLowestConformation(&jtree, search);
+                if (search.lower)
+                {
+                    std::vector<gmx::RVec> forces(actmol.atomsConst().size());
+                    energies.clear();
+                    forceComp.compute(msghandler, &pd, actmol.topology(), &xmin, &forces, &energies);
+                }
+            }
             auto rmsd = molhandler.coordinateRmsd(actmol.atomsConst(), coords, &xmin);
             msghandler->msg(ACTStatus::Info,
                             gmx::formatString("Final energy: %g. RMSD wrt original structure %g nm.",
@@ -181,6 +195,11 @@ int runNma(MsgHandler *msghandler, const NmaOptions &options, gmx_output_env_t *
     }
     else
     {
+        if (sch.minimizeConformations() != 0)
+        {
+            msghandler->msg(ACTStatus::Warning,
+                            "Without -minimize there is no search for the lowest minimum among conformations, -nconf is not used");
+        }
         fprintf(stderr, "Running NMA without prior minimization, check your output!\n");
     }
     int status = 0;
@@ -237,6 +256,11 @@ int nma(int argc, char *argv[])
         "vibration, an empirical term for the conformations of a flexible",
         "compound that the normal modes of one minimum do not know: the gas",
         "constant for each rotatable bond (see [TT]-sconf[tt]).[PAR]",
+        "The minimization ends in the minimum next to the structure that it",
+        "was given. With [TT]-nconf[tt] the program looks for the lowest",
+        "minimum among conformations that it makes by rotation around the",
+        "bonds and inversion of the amines, and the normal modes and the",
+        "thermochemistry are those of that minimum.[PAR]",
         "The input is given by a coordinate file, a force field file,",
         "a molprop file containing charge information and",
         "command line options.[PAR]",
@@ -267,6 +291,7 @@ int nma(int argc, char *argv[])
     };
     options.simulation.add_options(&pa, &fnm);
     options.simulation.add_thermo_options(&pa);
+    options.simulation.add_conformation_options(&pa);
     MsgHandler msghandler;
     options.compounds.addOptions(&pa, &fnm, &desc);
     msghandler.addOptions(&pa, &fnm, "nma");

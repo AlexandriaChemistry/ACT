@@ -593,6 +593,10 @@ private:
     int                nquad_                = 4;
     //! Largest number of times that the thermochemistry starts again from a lower minimum
     int                nlower_               = 8;
+    //! Number of conformations that the search for the lowest minimum makes of a minimum, -1 for a number that follows from the bonds
+    int                nconf_                = -1;
+    //! Number of conformations of a minimum that a minimization looks for a lower minimum among, zero for no search and -1 for a number that follows from the bonds
+    int                minimizeConformations_ = 0;
     //! Whether to add the entropy of the conformations to the standard entropy
     bool               sconf_                = true;
     //! The times (ps) of the points of the annealing, as on the command line
@@ -633,6 +637,13 @@ public:
      * \param[inout] pargs Pointer to arguments vector
      */
     void add_thermo_options(std::vector<t_pargs> *pargs);
+
+    /*! \brief Add the command-line arguments for the search for the lowest
+     * minimum among conformations, of a program that minimizes without
+     * the options of a simulation
+     * \param[inout] pargs Pointer to arguments vector
+     */
+    void add_conformation_options(std::vector<t_pargs> *pargs);
 
     /*! \brief Add the command-line arguments for energy minimization
      * \param[inout] pargs       Pointer to arguments vector
@@ -781,6 +792,22 @@ public:
      * \param[in] nlower The largest number of times, zero for no search
      */
     void setNlower(int nlower) { nlower_ = nlower; }
+
+    //! \return the number of conformations that the search for the lowest minimum makes of a minimum, -1 if the program chooses
+    int nconf() const { return nconf_; }
+
+    /*! \brief Set the number of conformations that the search for the lowest minimum makes of a minimum
+     * \param[in] nconf The number, zero for none and -1 to let the program choose
+     */
+    void setNconf(int nconf) { nconf_ = nconf; }
+
+    //! \return the number of conformations of a minimum among which a minimization looks for a lower minimum, zero for no search, -1 if the program chooses
+    int minimizeConformations() const { return minimizeConformations_; }
+
+    /*! \brief Set the number of conformations of a minimum among which a minimization looks for a lower minimum
+     * \param[in] number The number, zero for no search and -1 to let the program choose
+     */
+    void setMinimizeConformations(int number) { minimizeConformations_ = number; }
 
     //! \return whether the empirical entropy of the conformations of a flexible
     //! compound, see conformationalEntropy(), is added to the standard entropy

@@ -2494,6 +2494,104 @@ TEST_F(SimulateBeadsTest, ThermochemistryFromTheLowestMinimum)
     }
 }
 
+TEST_F(SimulateBeadsTest, LowestMinimumFromConformations)
+{
+    // A simulation of 1 ps at 300 K stays in the minimized structure of
+    // 1-butanol. The conformations that are made by rotation around its
+    // three bonds, the hydroxyl group included, give the minimum that is
+    // 0.76 kJ/mol lower, whatever the random numbers.
+    const auto butanol = [this](const std::string &label, int seed, SimulateFiles *files,
+                                const std::string &ff = "", int nsteps = 2000)
+    {
+        auto cmd = baseCommand("1-butanol.pdb", label, files, ff);
+        cmd.addOption("-nbeads", 1);
+        cmd.addOption("-temp", 300.0);
+        cmd.addOption("-deltat", 0.0005);
+        cmd.addOption("-nsteps", nsteps);
+        cmd.addOption("-nstener", 0);
+        cmd.addOption("-nstxout", 0);
+        cmd.addOption("-seed", seed);
+        cmd.addOption("-thermo");
+        cmd.addOption("-nquad", 1);
+        return cmd;
+    };
+    std::vector<double> minimum;
+    for(int seed : { 1993, 7, 42 })
+    {
+        const auto label = "thermo-conformations-" + std::to_string(seed);
+        SimulateFiles files;
+        auto cmd = butanol(label, seed, &files);
+        const auto res = runBeads(&cmd, label);
+        ASSERT_TRUE(res.contains("Thermochemistry")) << res.dump();
+        const auto &tc = res["Thermochemistry"];
+        EXPECT_EQ(1, tc["Lower minima"].get<int>());
+        ASSERT_TRUE(tc.contains("First minimum energy")) << tc.dump();
+        minimum.push_back(tc["Minimum energy"]["value"].get<double>());
+        EXPECT_NEAR(-0.763, minimum.back() - tc["First minimum energy"]["value"].get<double>(), 0.01);
+        EXPECT_TRUE(tc["Lowest minimum"].get<bool>());
+        EXPECT_TRUE(tc["Standard entropy"].contains("Average"));
+        EXPECT_TRUE(fileContains(files.log, "rotation around 3 bonds and inversion of 0 nitrogens are minimized, 45 of a minimum, and 10 configurations of a classical simulation at 1000 K"));
+        EXPECT_TRUE(fileContains(files.log, "minima were minimized"));
+        EXPECT_TRUE(fileContains(files.log, "A lower minimum of the energy"));
+    }
+    ASSERT_EQ(3U, minimum.size());
+    EXPECT_NEAR(minimum[0], minimum[1], 0.002);
+    EXPECT_NEAR(minimum[0], minimum[2], 0.002);
+    {
+        // Without the conformations a simulation looks for it, at 1000 K,
+        // and 10 ps of that find the same minimum
+        SimulateFiles files;
+        auto cmd = butanol("thermo-no-conformations", 1993, &files, "", 20000);
+        cmd.addOption("-nconf", 0);
+        const auto res = runBeads(&cmd, "thermo-no-conformations");
+        ASSERT_TRUE(res.contains("Thermochemistry")) << res.dump();
+        const auto &tc = res["Thermochemistry"];
+        EXPECT_GE(tc["Lower minima"].get<int>(), 1);
+        EXPECT_NEAR(minimum[0], tc["Minimum energy"]["value"].get<double>(), 0.002);
+        EXPECT_TRUE(fileContains(files.log, "Search for the lowest minimum of the energy: 10 configurations of a classical simulation at 1000 K are minimized"));
+        EXPECT_FALSE(fileContains(files.log, "minima were minimized"));
+        EXPECT_TRUE(fileContains(files.log, "with 1 bead: classical dynamics"));
+    }
+    {
+        // Few conformations, random turns only, are enough for three bonds
+        SimulateFiles files;
+        auto cmd = butanol("thermo-few-conformations", 1993, &files);
+        cmd.addOption("-nconf", 12);
+        const auto res = runBeads(&cmd, "thermo-few-conformations");
+        ASSERT_TRUE(res.contains("Thermochemistry")) << res.dump();
+        EXPECT_NEAR(minimum[0], res["Thermochemistry"]["Minimum energy"]["value"].get<double>(), 0.002);
+        EXPECT_TRUE(fileContains(files.log, "12 of a minimum"));
+    }
+    {
+        // With shells, which turn with their atoms: the same minimum as
+        // the one that a simulation of this force field finds, 3.6 kJ/mol
+        // below the minimized structure
+        double with = 0;
+        for(int nconf : { -1, 0 })
+        {
+            const auto label = "thermo-conformations-shells" + std::to_string(nconf);
+            SimulateFiles files;
+            auto cmd = butanol(label, 1993, &files, alexandriaFile("forcefields/ACS-pg1.xml"));
+            cmd.addOption("-nconf", nconf);
+            const auto res = runBeads(&cmd, label);
+            ASSERT_TRUE(res.contains("Thermochemistry")) << res.dump();
+            const auto &tc = res["Thermochemistry"];
+            EXPECT_EQ(1, tc["Lower minima"].get<int>());
+            const double emin = tc["Minimum energy"]["value"].get<double>();
+            EXPECT_NEAR(-3.595, emin - tc["First minimum energy"]["value"].get<double>(), 0.02);
+            EXPECT_EQ(nconf != 0, fileContains(files.log, "minima were minimized"));
+            if (nconf != 0)
+            {
+                with = emin;
+            }
+            else
+            {
+                EXPECT_NEAR(with, emin, 0.002);
+            }
+        }
+    }
+}
+
 TEST_F(SimulateBeadsTest, ThermochemistryFromASaddlePoint)
 {
     // Planar ammonia is a saddle point that the minimizer does not leave,
@@ -2634,6 +2732,11 @@ TEST_F(SimulateBeadsTest, WrongOptions)
         cmd6.addOption("-thermo");
         cmd6.addOption("-nlower", -1);
         expectRefused(&cmd6, "a negative number of lower minima");
+        auto cmd6b = beads("wrong-nconf", &files);
+        cmd6b.addOption("-nbeads", 4);
+        cmd6b.addOption("-thermo");
+        cmd6b.addOption("-nconf", -2);
+        expectRefused(&cmd6b, "a negative number of conformations other than -1");
         auto cmd5 = beads("wrong-nquad-large", &files);
         cmd5.addOption("-nbeads", 4);
         cmd5.addOption("-thermo");
@@ -2697,6 +2800,15 @@ TEST_F(SimulateBeadsTest, WrongOptions)
         sch.setNlower(2);
         EXPECT_EQ("", message(sch));
         EXPECT_EQ(2, sch.nlower());
+        // The conformations of the search for the lowest minimum: the program chooses
+        EXPECT_EQ(-1, sch.nconf());
+        sch.setNconf(-2);
+        EXPECT_NE(std::string::npos, message(sch).find("-nconf")) << message(sch);
+        sch.setNconf(0);
+        EXPECT_EQ("", message(sch));
+        sch.setNconf(50);
+        EXPECT_EQ("", message(sch));
+        EXPECT_EQ(50, sch.nconf());
         sch.setWall(1.0, 1000);
         EXPECT_NE(std::string::npos, message(sch).find("-thermo")) << message(sch);
         sch.setWall(0, 1000);

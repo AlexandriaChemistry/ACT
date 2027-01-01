@@ -42,6 +42,7 @@ gmx_add_unit_test(
     # files with code for tests
     annealingTest.cpp
     b2Test.cpp
+    conformationgeneratorTest.cpp
     dimergeneratorTest.cpp
     minimizeTest.cpp
     pathintegralmdTest.cpp

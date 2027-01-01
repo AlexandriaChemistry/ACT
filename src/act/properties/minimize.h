@@ -42,6 +42,7 @@
 #include "act/alexandria/molhandler.h"
 #include "act/basics/interactiontype.h"
 #include "act/import/compound_reader.h"
+#include "act/properties/conformationsearch.h"
 #include "gromacs/math/vectypes.h"
 
 namespace alexandria
@@ -90,6 +91,10 @@ struct MinimizeResult
     //! For a molecule of two compounds the interaction energy by term in
     //! kJ/mol after the minimization, empty otherwise
     std::map<InteractionType, double> interactionEnergies;
+    //! Whether a lower minimum was looked for among conformations
+    bool                              searched = false;
+    //! What that search gave, see searchLowestConformation
+    LowestConformation                conformations;
 };
 
 /*! \brief Minimize the energy of a molecule in memory
@@ -98,7 +103,11 @@ struct MinimizeResult
  * Molecule of Python do: the energies before, the minimization, and after
  * it the distance to the structure it started from, the energies and for a
  * dimer the interaction energies. The multipoles before and after go to the
- * messages.
+ * messages. If the settings ask for it, see
+ * SimulationConfigHandler::minimizeConformations(), the lowest minimum
+ * among the conformations of the compound is looked for after the
+ * minimization, see searchLowestConformation, and what is after the
+ * minimization is of that minimum then.
  * \param[in]    msghandler For output and errors
  * \param[in]    pd         The force field
  * \param[in]    forceComp  The force computer
