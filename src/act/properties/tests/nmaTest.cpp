@@ -1013,6 +1013,54 @@ TEST_F(NmaTest, NoMinimize)
     EXPECT_EQ(3u, freq.size());
 }
 
+// Test: With -nconf the normal modes and the thermochemistry are those of
+// the lowest minimum among the conformations of the compound
+TEST_F(NmaTest, LowestMinimumAmongConformations)
+{
+    // 1-butanol has a minimum that is 0.76 kJ/mol below the one next to its
+    // structure, see MinimizeTest.LowestMinimumAmongConformations
+    NmaOutput plain;
+    ASSERT_EQ(0, runNma("1-butanol.pdb", "conf-none", {}, &plain));
+    ASSERT_FALSE(plain.json.empty());
+    EXPECT_FALSE(plain.json.at("nma").contains("conformations"));
+    NmaOutput low;
+    ASSERT_EQ(0, runNma("1-butanol.pdb", "conf", { "-nconf", "-1", "-seed", "1993" }, &low));
+    ASSERT_FALSE(low.json.empty());
+    const auto &js = low.json.at("nma");
+    ASSERT_TRUE(js.contains("conformations")) << js.dump();
+    const auto &conf = js.at("conformations");
+    EXPECT_EQ(3, conf.at("bonds").get<int>());
+    EXPECT_EQ(45, conf.at("number").get<int>());
+    EXPECT_TRUE(conf.at("lower").get<bool>());
+    EXPECT_NEAR(0.763, jsonValue(conf.at("Energy gain")), 0.01);
+    const double first  = jsonValue(plain.json.at("nma").at("Energies").at("EPOT"));
+    const double lowest = jsonValue(js.at("Energies").at("EPOT"));
+    EXPECT_NEAR(first, jsonValue(conf.at("Energy first minimum")), 0.002);
+    EXPECT_NEAR(lowest, jsonValue(conf.at("Energy lowest minimum")), 0.002);
+    EXPECT_NEAR(-0.763, lowest - first, 0.01);
+    // A minimum: all vibrations have a frequency, and not those of the other minimum
+    const auto freqFirst  = jsonSeries(plain.json.at("nma").at("Frequencies").at("Alexandria"));
+    const auto freqLowest = jsonSeries(js.at("Frequencies").at("Alexandria"));
+    ASSERT_EQ(39U, freqLowest.size());
+    ASSERT_EQ(freqFirst.size(), freqLowest.size());
+    double largest = 0;
+    for(size_t i = 0; i < freqLowest.size(); i++)
+    {
+        EXPECT_GT(freqLowest[i], 0) << i;
+        largest = std::max(largest, std::abs(freqLowest[i] - freqFirst[i]));
+    }
+    EXPECT_GT(largest, 1.0);
+    // The coordinates are those of the lowest minimum
+    EXPECT_EQ(js.at("molecule").at("particles").size(), js.at("coordinates").at("minimized").size());
+    // Without a minimization there is no search, and a wrong number is refused
+    NmaOutput nomin;
+    EXPECT_EQ(0, runNma("water-3-oep.log.pdb", "conf-nomin", { "-nominimize", "-nconf", "-1" }, &nomin));
+    ASSERT_FALSE(nomin.json.empty());
+    EXPECT_FALSE(nomin.json.at("nma").contains("conformations"));
+    NmaOutput wrong;
+    EXPECT_EQ(1, runNma("water-3-oep.log.pdb", "conf-wrong", { "-nconf", "-2" }, &wrong));
+}
+
 //! The normal modes in the JSON output of nma with what is needed to check them
 struct JsonModes
 {

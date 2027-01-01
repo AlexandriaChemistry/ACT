@@ -39,6 +39,7 @@
 #include <string>
 #include <vector>
 
+#include "act/properties/conformationsearch.h"
 #include "act/properties/pathintegralmd.h"
 #include "gromacs/math/vectypes.h"
 
@@ -194,17 +195,6 @@ HarmonicReference harmonicReference(MsgHandler                   *msghandler,
                                     double                        temperature,
                                     bool                          conformations = true);
 
-//! A minimum of the energy below the one that the thermochemistry started from, see lowerMinimum
-struct LowerMinimum
-{
-    //! Whether there is one
-    bool                   found = false;
-    //! Its potential energy in kJ/mol
-    double                 epot  = 0;
-    //! The minimized coordinates of all particles in nm
-    std::vector<gmx::RVec> x;
-};
-
 /*! \brief Look for a minimum of the energy below the reference
  *
  * The entropy is integrated from the harmonic oscillators of a minimum,
@@ -234,20 +224,8 @@ LowerMinimum lowerMinimum(MsgHandler                                *msghandler,
                           double                                     epot,
                           double                                     toler = -1);
 
-//! \return how much lower in kJ/mol a minimum has to be than the reference to replace it
-double lowerMinimumTolerance();
-
 //! \return the number of configurations of a simulation that are minimized in the search for a lower minimum
 int lowerMinimumSnapshots();
-
-//! \return how many times the number of conformations of a minimum is minimized at most in the search for a lower minimum
-int lowerMinimumRounds();
-
-//! \return the number of minima of which the conformations are minimized without finding a lower one before the search ends
-int lowerMinimumStarts();
-
-//! \return how far in kJ/mol above the lowest minimum a minimum may be for the search to make conformations of it
-double lowerMinimumWindow();
 
 //! \return the temperature in K of the classical simulation that looks for a lower minimum, if that of the settings is not higher
 double lowerMinimumTemperature();

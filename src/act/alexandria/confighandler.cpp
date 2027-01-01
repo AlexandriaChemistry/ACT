@@ -578,6 +578,20 @@ void SimulationConfigHandler::add_bead_options(std::vector<t_pargs> *pargs)
     }
 }
 
+void SimulationConfigHandler::add_conformation_options(std::vector<t_pargs> *pargs)
+{
+    const std::vector<t_pargs> extra = {
+        { "-nconf", FALSE, etINT, {&minimizeConformations_},
+          "Look for the lowest minimum of the energy among conformations of the compound: without this the minimization ends in the minimum next to the structure that was given. The number is that of the conformations made of a minimum. The program turns one side of the compound around the single bonds outside rings, also those of hydroxyl and amine groups and of amides: each bond alone by steps of 60 degrees, and two to five bonds together by random angles. The nitrogen of an amine is put at the other side of its neighbors as well. Each conformation is minimized, and as soon as one is lower the search goes on from there, until none of the conformations of the lowest minimum or of the two minima above it is lower. With -1 the number is 15 for each such bond and nitrogen, at most 300 and fewer for a compound of more than 35 atoms, of which a minimization takes long. With 0 there is no search. Frozen atoms do not move, and the conformations of rings are not searched. The energy below the first minimum and the shortest distance between atoms without a bond or an angle between them are written: a force field without enough repulsion has its lowest minimum in a structure that is folded onto itself." },
+        { "-seed", FALSE, etINT, {&seed_},
+          "Random number seed for the conformations of [TT]-nconf[tt], 0 to make a new one each time." }
+    };
+    for(auto &i : extra)
+    {
+        pargs->push_back(i);
+    }
+}
+
 void SimulationConfigHandler::add_thermo_options(std::vector<t_pargs> *pargs)
 {
     pargs->push_back({ "-sconf", FALSE, etBOOL, {&sconf_},
@@ -668,6 +682,10 @@ void SimulationConfigHandler::validate() const
     if (nconf_ < -1 || nconf_ > 100000)
     {
         GMX_THROW(gmx::InvalidInputError(gmx::formatString("The value %d of -nconf should be between -1 and 100000", nconf_)));
+    }
+    if (minimizeConformations_ < -1 || minimizeConformations_ > 100000)
+    {
+        GMX_THROW(gmx::InvalidInputError(gmx::formatString("The value %d of -nconf should be between -1 and 100000", minimizeConformations_)));
     }
     if (nlower_ < 0 || nlower_ > 1000)
     {

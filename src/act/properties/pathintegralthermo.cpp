@@ -48,6 +48,7 @@
 #include "act/forcefield/forcefield.h"
 #include "act/forces/forcecomputer.h"
 #include "act/properties/conformationgenerator.h"
+#include "act/properties/conformationsearch.h"
 #include "act/properties/pathintegralmd.h"
 #include "act/properties/thermochemistry.h"
 #include "act/topology/actmol.h"
@@ -442,12 +443,6 @@ PathIntegralThermo computeThermochemistry(const HarmonicReference   &harmonic,
     return thermo;
 }
 
-double lowerMinimumTolerance()
-{
-    // Minimizations of configurations of one minimum agree within 0.001 kJ/mol
-    return 0.01;
-}
-
 int lowerMinimumSnapshots()
 {
     return 10;
@@ -475,36 +470,11 @@ std::vector<LowerMinimum> minimaOfSnapshots(MsgHandler                          
                                             double                                     below)
 {
     std::vector<LowerMinimum> minima;
-    const MolHandler          molhandler;
     for(const auto &snapshot : snapshots)
     {
-        auto                              coords = snapshot;
-        std::map<InteractionType, double> energies;
-        const auto status = molhandler.minimizeCoordinates(msghandler, pd, actmol->topology(), forceComp,
-                                                           simConfig, &coords, &energies, {});
-        if (!minimumUsable(status))
+        auto minimum = minimumOfConfiguration(msghandler, pd, actmol->topology(), forceComp, simConfig, snapshot);
+        if (minimum.found && minimum.epot < below)
         {
-            msghandler->msg(ACTStatus::Verbose,
-                            gmx::formatString("Minimization of a configuration: %s", eMinimizeStatusToString(status).c_str()));
-            continue;
-        }
-        // The energy as the normal mode analysis will compute it
-        std::vector<gmx::RVec> forces(coords.size());
-        energies.clear();
-        forceComp->compute(nullptr, pd, actmol->topology(), &coords, &forces, &energies);
-        const auto found = energies.find(InteractionType::EPOT);
-        if (energies.end() == found)
-        {
-            continue;
-        }
-        msghandler->msg(ACTStatus::Verbose,
-                        gmx::formatString("Minimum of a configuration: %.4f kJ/mol", found->second));
-        if (found->second < below)
-        {
-            LowerMinimum minimum;
-            minimum.found = true;
-            minimum.epot  = found->second;
-            minimum.x     = coords;
             minima.push_back(std::move(minimum));
         }
     }
@@ -564,21 +534,6 @@ bool takeLowerMinimum(MsgHandler             *msghandler,
     return true;
 }
 
-int lowerMinimumRounds()
-{
-    return 6;
-}
-
-int lowerMinimumStarts()
-{
-    return 3;
-}
-
-double lowerMinimumWindow()
-{
-    return 25;
-}
-
 double lowerMinimumTemperature()
 {
     return 1000;
@@ -587,16 +542,10 @@ double lowerMinimumTemperature()
 namespace
 {
 
-/*! \brief Look for a lower minimum among conformations made by rotation around bonds
+/*! \brief Take the lowest minimum among the conformations as the reference
  *
- * Conformations of the reference are minimized one by one. As soon as
- * one is lower the search goes on from that minimum, and it ends when
- * none of the conformations of the lowest minimum is lower, nor any of
- * those of the next minima up to lowerMinimumStarts() in total, which
- * are within lowerMinimumWindow() of the lowest: a minimum from which
- * no single step leads down need not be the lowest. At most
- * lowerMinimumRounds() times the number of conformations are minimized.
- * Then the lowest of the minima that is a minimum, see takeLowerMinimum,
+ * See searchConformations. A structure that the minimizer stops at
+ * need not be a minimum: the lowest one that is, see takeLowerMinimum,
  * becomes the reference.
  * \param[in]    msghandler For output and warnings
  * \param[in]    pd         The force field
@@ -610,99 +559,31 @@ namespace
  * \param[inout] harmonic   Its normal mode analysis
  * \return whether a lower minimum became the reference
  */
-bool searchConformations(MsgHandler                    *msghandler,
-                         const ForceField              *pd,
-                         const ACTMol                  *actmol,
-                         const ForceComputer           *forceComp,
-                         const SimulationConfigHandler &simConfig,
-                         const ConformationGenerator   &generator,
-                         int                            number,
-                         std::mt19937                  *rng,
-                         std::vector<gmx::RVec>        *xmin,
-                         HarmonicReference             *harmonic)
+bool takeLowestConformation(MsgHandler                    *msghandler,
+                            const ForceField              *pd,
+                            const ACTMol                  *actmol,
+                            const ForceComputer           *forceComp,
+                            const SimulationConfigHandler &simConfig,
+                            const ConformationGenerator   &generator,
+                            int                            number,
+                            std::mt19937                  *rng,
+                            std::vector<gmx::RVec>        *xmin,
+                            HarmonicReference             *harmonic)
 {
-    //! A minimum to make conformations of
-    struct Start
-    {
-        //! The minimum
-        LowerMinimum minimum;
-        //! Whether conformations were made of it
-        bool         tried = false;
-    };
-    // The lowest minima that differ in energy, the lowest first
-    std::vector<Start> pool(1);
-    pool[0].minimum.found = true;
-    pool[0].minimum.epot  = harmonic->epot;
-    pool[0].minimum.x     = *xmin;
-    const double toler      = lowerMinimumTolerance();
-    const size_t maxPool    = 2*lowerMinimumStarts();
-    const size_t maxTotal   = static_cast<size_t>(lowerMinimumRounds())*number;
-    size_t       nminimized = 0;
-    int          nstart     = 0;
-    // The starts since the lowest minimum was found
-    int          nwithout   = 0;
-    while (nwithout < lowerMinimumStarts() && nminimized < maxTotal)
-    {
-        const auto start = std::find_if(pool.begin(), pool.end(), [](const Start &s) { return !s.tried; });
-        if (pool.end() == start)
-        {
-            break;
-        }
-        const double ebest         = pool[0].minimum.epot;
-        auto         conformations = generator.generate(start->minimum.x, number, rng);
-        start->tried = true;
-        // The order of the bonds should not matter
-        std::shuffle(conformations.begin(), conformations.end(), *rng);
-        nstart += 1;
-        bool lower = false;
-        for(size_t i = 0; !lower && i < conformations.size() && nminimized < maxTotal; i++)
-        {
-            nminimized += 1;
-            auto minima = minimaOfSnapshots(msghandler, pd, actmol, forceComp, simConfig,
-                                            { conformations[i] }, ebest + lowerMinimumWindow());
-            // The minimization of a strained structure could give another isomer
-            if (minima.empty() || !generator.sameIsomer(*xmin, minima[0].x))
-            {
-                continue;
-            }
-            const double epot  = minima[0].epot;
-            const bool   known = std::any_of(pool.begin(), pool.end(), [epot, toler](const Start &s)
-                                             { return std::abs(s.minimum.epot - epot) < toler; });
-            if (known)
-            {
-                continue;
-            }
-            lower = epot < ebest - toler;
-            Start found;
-            found.minimum = std::move(minima[0]);
-            pool.insert(std::upper_bound(pool.begin(), pool.end(), found,
-                                         [](const Start &a, const Start &b)
-                                         { return a.minimum.epot < b.minimum.epot; }),
-                        std::move(found));
-        }
-        nwithout = lower ? 0 : nwithout + 1;
-        // Keep what is close to the lowest minimum
-        const double limit = pool[0].minimum.epot + lowerMinimumWindow();
-        pool.erase(std::remove_if(pool.begin(), pool.end(),
-                                  [limit](const Start &s) { return s.minimum.epot > limit; }),
-                   pool.end());
-        if (pool.size() > maxPool)
-        {
-            pool.resize(maxPool);
-        }
-    }
+    const auto search = searchConformations(msghandler, pd, actmol->topology(), forceComp, simConfig,
+                                            generator, number, rng, *xmin, harmonic->epot);
     msghandler->write(gmx::formatString("%zu conformations of %d minim%s were minimized.",
-                                        nminimized, nstart, nstart == 1 ? "um" : "a"));
+                                        search.nminimized, search.nstart, search.nstart == 1 ? "um" : "a"));
     // A structure that the minimizer stops at need not be a minimum
     int ntaken = 0;
-    for(const auto &s : pool)
+    for(const auto &minimum : search.lower)
     {
-        if (s.minimum.epot >= harmonic->epot - toler || ntaken >= 5)
+        if (ntaken >= 5)
         {
             break;
         }
         ntaken += 1;
-        if (takeLowerMinimum(msghandler, pd, actmol, forceComp, simConfig.temperature(), s.minimum,
+        if (takeLowerMinimum(msghandler, pd, actmol, forceComp, simConfig.temperature(), minimum,
                              xmin, harmonic))
         {
             return true;
@@ -769,8 +650,8 @@ int searchLowestMinimum(MsgHandler                    *msghandler,
         if (haveReference && nconf > 0 && !conformationsDone)
         {
             conformationsDone = true;
-            if (searchConformations(msghandler, pd, actmol, forceComp, simConfig, generator, nconf, &rng,
-                                    xmin, harmonic))
+            if (takeLowestConformation(msghandler, pd, actmol, forceComp, simConfig, generator, nconf, &rng,
+                                       xmin, harmonic))
             {
                 nlower++;
                 if (nlower >= maxLower)

@@ -74,15 +74,26 @@ public:
     /*! \brief Constructor for a compound
      * Shells and virtual sites turn with the atom that they belong to.
      * \param[in] topology The topology of the compound, may be nullptr
+     * \param[in] frozen   The atoms that do not move, numbered from zero
+     *                     among the atoms only, see the other constructor
      */
-    explicit ConformationGenerator(const Topology *topology);
+    explicit ConformationGenerator(const Topology         *topology,
+                                   const std::vector<int> &frozen = {});
 
     /*! \brief Constructor for atoms only
+     *
+     * In a complex each compound turns around its own bonds, the other
+     * compounds stay where they are. A frozen atom does not move: the
+     * other side of a bond turns if the smaller side has a frozen atom,
+     * a bond with frozen atoms at both sides, other than its own two
+     * atoms, does not turn, and a frozen nitrogen does not invert.
      * \param[in] atomicNumbers The atomic number of each atom
      * \param[in] bonds         The bonds between the atoms
+     * \param[in] frozen        The atoms that do not move
      */
     ConformationGenerator(const std::vector<int>          &atomicNumbers,
-                          const std::vector<ChemicalBond> &bonds);
+                          const std::vector<ChemicalBond> &bonds,
+                          const std::vector<int>          &frozen = {});
 
     //! A nitrogen that inverts
     struct Inversion
@@ -140,6 +151,25 @@ public:
     //! \return the distance in nm below which two atoms are on top of each other
     static double overlapDistance() { return 0.12; }
 
+    /*! \brief The shortest distance between two atoms without a bond or an angle
+     *
+     * Atoms with a bond between them, or with a bond to the same atom,
+     * are left out, as in overlap(). A force field without enough
+     * repulsion has minima in which such atoms are far too close, which
+     * this tells.
+     * \param[in]  x     The coordinates of all particles in nm
+     * \param[in]  heavy Whether hydrogens are left out: a hydrogen bond
+     *                   is short in a sound structure as well
+     * \param[out] ai    The particle of the first atom, if not nullptr
+     * \param[out] aj    The particle of the second atom, if not nullptr
+     * \return the distance in nm, zero if there are no such atoms, and
+     *         the particles are not set then
+     */
+    double shortestContact(const std::vector<gmx::RVec> &x,
+                           bool                          heavy,
+                           int                          *ai = nullptr,
+                           int                          *aj = nullptr) const;
+
     /*! \brief Whether a structure is the same isomer as another one
      *
      * A rotation around a single bond keeps the isomer, but the
@@ -190,6 +220,8 @@ private:
     };
     //! The particle of each atom
     std::vector<int>               particles_;
+    //! The atomic number of each atom
+    std::vector<int>               atomicNumbers_;
     //! The atoms that each atom has a bond to: atom numbers
     std::vector<std::vector<int>>  neighbors_;
     //! The bonds: two particles each
@@ -209,10 +241,12 @@ private:
      * \param[in] atomicNumbers The atomic number of each atom
      * \param[in] bonds         The bonds between the atoms
      * \param[in] follow        For each atom the other particles that move with it
+     * \param[in] frozen        The atoms that do not move
      */
     void init(const std::vector<int>              &atomicNumbers,
               const std::vector<ChemicalBond>     &bonds,
-              const std::vector<std::vector<int>> &follow);
+              const std::vector<std::vector<int>> &follow,
+              const std::vector<int>              &frozen);
 };
 
 } // namespace alexandria

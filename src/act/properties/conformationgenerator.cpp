@@ -103,14 +103,16 @@ bool torsionCosine(const std::vector<gmx::RVec> &x, const int a[4], double *cosi
 } // namespace
 
 ConformationGenerator::ConformationGenerator(const std::vector<int>          &atomicNumbers,
-                                             const std::vector<ChemicalBond> &bonds)
+                                             const std::vector<ChemicalBond> &bonds,
+                                             const std::vector<int>          &frozen)
 {
     particles_.resize(atomicNumbers.size());
     std::iota(particles_.begin(), particles_.end(), 0);
-    init(atomicNumbers, bonds, std::vector<std::vector<int>>(atomicNumbers.size()));
+    init(atomicNumbers, bonds, std::vector<std::vector<int>>(atomicNumbers.size()), frozen);
 }
 
-ConformationGenerator::ConformationGenerator(const Topology *topology)
+ConformationGenerator::ConformationGenerator(const Topology         *topology,
+                                             const std::vector<int> &frozen)
 {
     std::vector<int> atomicNumbers;
     const auto       bonds = chemicalBonds(topology, &atomicNumbers, &particles_);
@@ -147,14 +149,25 @@ ConformationGenerator::ConformationGenerator(const Topology *topology)
             }
         }
     }
-    init(atomicNumbers, bonds, follow);
+    init(atomicNumbers, bonds, follow, frozen);
 }
 
 void ConformationGenerator::init(const std::vector<int>              &atomicNumbers,
                                  const std::vector<ChemicalBond>     &bonds,
-                                 const std::vector<std::vector<int>> &follow)
+                                 const std::vector<std::vector<int>> &follow,
+                                 const std::vector<int>              &frozen)
 {
     const int natom = static_cast<int>(atomicNumbers.size());
+    atomicNumbers_  = atomicNumbers;
+    // The atoms that stay where they are
+    std::vector<bool> fixed(natom, false);
+    for(const int f : frozen)
+    {
+        if (f >= 0 && f < natom)
+        {
+            fixed[f] = true;
+        }
+    }
     neighbors_.assign(natom, {});
     for(const auto &b : bonds)
     {
@@ -204,15 +217,49 @@ void ConformationGenerator::init(const std::vector<int>              &atomicNumb
         {
             continue;
         }
-        // The smaller side turns
-        const bool turnSide = 2*nside <= natom;
-        Rotation   rotation;
+        // The atoms at the side of ai: in a complex there are other compounds
+        std::vector<bool> other(natom, false);
+        todo           = { b.ai };
+        other[b.ai]    = true;
+        int nother     = 1;
+        while (!todo.empty())
+        {
+            const int atom = todo.back();
+            todo.pop_back();
+            for(const int nb : neighbors_[atom])
+            {
+                if (!other[nb] && !side[nb])
+                {
+                    other[nb] = true;
+                    nother   += 1;
+                    todo.push_back(nb);
+                }
+            }
+        }
+        // The smaller side turns, unless an atom of it is frozen: the two
+        // atoms of the bond are on the axis and may be
+        bool sideFrozen = false, otherFrozen = false;
+        for(int i = 0; i < natom; i++)
+        {
+            if (fixed[i] && i != b.ai && i != b.aj)
+            {
+                sideFrozen  = sideFrozen || side[i];
+                otherFrozen = otherFrozen || other[i];
+            }
+        }
+        if (sideFrozen && otherFrozen)
+        {
+            continue;
+        }
+        const bool  turnSide = otherFrozen || (!sideFrozen && nside <= nother);
+        const auto &turns    = turnSide ? side : other;
+        Rotation    rotation;
         rotation.ai = particles_[b.ai];
         rotation.aj = particles_[b.aj];
         for(int i = 0; i < natom; i++)
         {
             // The two atoms of the bond are on the axis
-            if (side[i] == turnSide)
+            if (turns[i])
             {
                 if (i != b.ai && i != b.aj)
                 {
@@ -226,7 +273,7 @@ void ConformationGenerator::init(const std::vector<int>              &atomicNumb
     for(int i = 0; i < natom; i++)
     {
         // An amine: with one other atom than hydrogens a rotation does the same
-        if (atomicNumbers[i] != 7 || neighbors_[i].size() != 3)
+        if (atomicNumbers[i] != 7 || neighbors_[i].size() != 3 || fixed[i])
         {
             continue;
         }
@@ -371,6 +418,43 @@ bool ConformationGenerator::overlap(const std::vector<gmx::RVec> &x) const
         }
     }
     return false;
+}
+
+double ConformationGenerator::shortestContact(const std::vector<gmx::RVec> &x,
+                                              bool                          heavy,
+                                              int                          *ai,
+                                              int                          *aj) const
+{
+    double shortest2 = -1;
+    for(size_t i = 0; i < particles_.size(); i++)
+    {
+        if (heavy && atomicNumbers_[i] == 1)
+        {
+            continue;
+        }
+        for(size_t j = i + 1; j < particles_.size(); j++)
+        {
+            if (excluded_[i][j] || (heavy && atomicNumbers_[j] == 1))
+            {
+                continue;
+            }
+            const auto   d  = difference(x, particles_[i], particles_[j]);
+            const double d2 = dot(d, d);
+            if (shortest2 < 0 || d2 < shortest2)
+            {
+                shortest2 = d2;
+                if (ai)
+                {
+                    *ai = particles_[i];
+                }
+                if (aj)
+                {
+                    *aj = particles_[j];
+                }
+            }
+        }
+    }
+    return shortest2 < 0 ? 0.0 : std::sqrt(shortest2);
 }
 
 bool ConformationGenerator::sameIsomer(const std::vector<gmx::RVec> &reference,

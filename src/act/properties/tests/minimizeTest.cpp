@@ -739,6 +739,241 @@ TEST_F(MinimizeTest, MinimizeStructureInMemory)
     }
 }
 
+//! \return whether a file has a text
+bool fileHasText(const std::string &fileName, const std::string &text)
+{
+    const std::ifstream in(fileName);
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    return buffer.str().find(text) != std::string::npos;
+}
+
+//! \return the distance in nm between two particles of coordinates in JSON
+double jsonDistance(const nlohmann::json &x, int i, int j)
+{
+    double d2 = 0;
+    for(int m = 0; m < 3; m++)
+    {
+        const double d = x[i][m].get<double>() - x[j][m].get<double>();
+        d2 += d*d;
+    }
+    return std::sqrt(d2);
+}
+
+// Test: With -nconf the program gives the lowest minimum among the
+// conformations of the compound, not the one next to the structure
+TEST_F(MinimizeTest, LowestMinimumAmongConformations)
+{
+    // 1-butanol minimizes to the minimum next to its structure. One of
+    // the conformations made by rotation around its three bonds, the
+    // hydroxyl group included, is 0.76 kJ/mol lower, whatever the random
+    // numbers: see SimulateBeadsTest.LowestMinimumFromConformations
+    const auto run = [this](const std::string &label, const std::string &ff,
+                            const std::vector<std::string> &extra, nlohmann::json *json)
+    {
+        const auto jsonFile = fileManager().getTemporaryFilePath(label + ".json");
+        ASSERT_EQ(0, runMinimize("1-butanol.pdb", ff, label, extra, jsonFile));
+        const auto tree = readJsonOutput(jsonFile);
+        ASSERT_TRUE(tree.is_object() && tree.contains("minimize")) << jsonFile;
+        *json = tree["minimize"];
+    };
+    nlohmann::json plain;
+    run("conf-none", "ACS-g1.xml", {}, &plain);
+    ASSERT_TRUE(plain.is_object());
+    EXPECT_FALSE(plain.contains("conformations"));
+    EXPECT_FALSE(fileHasText(fileManager().getTemporaryFilePath("conf-none.log"), "Search for the lowest minimum"));
+    const double        first = plain["Energies after"]["EPOT"]["value"].get<double>();
+    std::vector<double> lowest;
+    for(int seed : { 1993, 7 })
+    {
+        const auto     label = "conf-" + std::to_string(seed);
+        nlohmann::json js;
+        run(label, "ACS-g1.xml", { "-nconf", "-1", "-seed", std::to_string(seed) }, &js);
+        ASSERT_TRUE(js.is_object());
+        ASSERT_TRUE(js.contains("conformations")) << js.dump();
+        const auto &conf = js["conformations"];
+        EXPECT_EQ(3, conf["bonds"].get<int>());
+        EXPECT_EQ(0, conf["nitrogens"].get<int>());
+        EXPECT_EQ(45, conf["number"].get<int>());
+        EXPECT_GT(conf["minimized"].get<int>(), 0);
+        EXPECT_LE(conf["minimized"].get<int>(), 6*45);
+        EXPECT_GE(conf["starts"].get<int>(), 2);
+        EXPECT_TRUE(conf["lower"].get<bool>());
+        EXPECT_EQ("kJ/mol", conf["Energy gain"]["unit"].get<std::string>());
+        EXPECT_NEAR(0.763, conf["Energy gain"]["value"].get<double>(), 0.01);
+        EXPECT_NEAR(first, conf["Energy first minimum"]["value"].get<double>(), 0.002);
+        // What is after the minimization is of the lowest minimum
+        lowest.push_back(conf["Energy lowest minimum"]["value"].get<double>());
+        EXPECT_NEAR(lowest.back(), js["Energies after"]["EPOT"]["value"].get<double>(), 0.002);
+        EXPECT_GT(js["rmsd"]["value"].get<double>(), 5*plain["rmsd"]["value"].get<double>());
+        // The contacts are those of the structures: the distance between the two particles
+        const auto &after = js["coordinates"]["after"];
+        for(const auto *name : { "Shortest contact lowest minimum", "Shortest contact without hydrogens lowest minimum" })
+        {
+            ASSERT_TRUE(conf.contains(name)) << conf.dump();
+            const auto &contact = conf[name];
+            EXPECT_EQ("nm", contact["distance"]["unit"].get<std::string>());
+            ASSERT_EQ(2U, contact["particles"].size());
+            const int ai = contact["particles"][0].get<int>();
+            const int aj = contact["particles"][1].get<int>();
+            ASSERT_TRUE(ai >= 0 && ai < aj && aj < static_cast<int>(after.size()));
+            EXPECT_NEAR(jsonDistance(after, ai, aj), contact["distance"]["value"].get<double>(), 2e-4);
+            EXPECT_GT(contact["distance"]["value"].get<double>(), 0.15);
+        }
+        // Without hydrogens the closest atoms are further apart, and not hydrogens
+        EXPECT_GT(conf["Shortest contact without hydrogens lowest minimum"]["distance"]["value"].get<double>(),
+                  conf["Shortest contact lowest minimum"]["distance"]["value"].get<double>());
+        for(const auto &particle : conf["Shortest contact without hydrogens lowest minimum"]["particles"])
+        {
+            EXPECT_NE("H", js["molecule"]["particles"][particle.get<int>()].value("element", ""));
+        }
+        EXPECT_TRUE(conf.contains("Shortest contact first minimum"));
+        EXPECT_TRUE(conf.contains("Shortest contact without hydrogens first minimum"));
+        const auto log = fileManager().getTemporaryFilePath(label + ".log");
+        EXPECT_TRUE(fileHasText(log, "rotation around 3 bonds and inversion of 0 nitrogens are minimized, 45 of a minimum."));
+        EXPECT_TRUE(fileHasText(log, "minima were minimized"));
+        EXPECT_TRUE(fileHasText(log, "The lowest minimum:"));
+        EXPECT_TRUE(fileHasText(log, "The shortest distance between atoms without a bond or an angle between them:"));
+    }
+    ASSERT_EQ(2U, lowest.size());
+    EXPECT_NEAR(lowest[0], lowest[1], 0.002);
+    {
+        // A number of conformations, and a new seed each time
+        nlohmann::json js;
+        run("conf-12", "ACS-g1.xml", { "-nconf", "12" }, &js);
+        ASSERT_TRUE(js.is_object());
+        EXPECT_EQ(12, js["conformations"]["number"].get<int>());
+        EXPECT_LE(js["conformations"]["minimized"].get<int>(), 6*12);
+        EXPECT_LE(js["conformations"]["Energy lowest minimum"]["value"].get<double>(),
+                  js["conformations"]["Energy first minimum"]["value"].get<double>() + 1e-6);
+    }
+    {
+        // With shells, which turn with their atoms: 3.6 kJ/mol lower with
+        // this force field, and the contacts are between atoms
+        nlohmann::json js;
+        run("conf-shells", "ACS-pg1.xml", { "-nconf", "-1", "-seed", "1993" }, &js);
+        ASSERT_TRUE(js.is_object());
+        const auto &conf = js["conformations"];
+        EXPECT_TRUE(conf["lower"].get<bool>());
+        EXPECT_NEAR(3.595, conf["Energy gain"]["value"].get<double>(), 0.02);
+        EXPECT_NEAR(conf["Energy lowest minimum"]["value"].get<double>(),
+                    js["Energies after"]["EPOT"]["value"].get<double>(), 0.002);
+        for(const auto &particle : conf["Shortest contact lowest minimum"]["particles"])
+        {
+            EXPECT_EQ("Atom", js["molecule"]["particles"][particle.get<int>()].value("particletype", ""));
+        }
+    }
+}
+
+// Test: Frozen atoms stay where they are in the search for the lowest minimum
+TEST_F(MinimizeTest, ConformationsWithFrozenAtoms)
+{
+    // All atoms of 1-butanol but the two hydrogens of the last carbon and
+    // the hydroxyl group: two bonds are left to turn around
+    const auto index = fileManager().getTemporaryFilePath("frozen.ndx");
+    {
+        std::ofstream out(index);
+        out << "[ frozen ]\n1 2 3 4 5 6 7 8 9 10 11\n";
+    }
+    const auto jsonFile = fileManager().getTemporaryFilePath("conf-frozen.json");
+    ASSERT_EQ(0, runMinimize("1-butanol.pdb", "ACS-g1.xml", "conf-frozen",
+                             { "-freeze", index, "-nconf", "-1", "-seed", "1993" }, jsonFile));
+    const auto tree = readJsonOutput(jsonFile);
+    ASSERT_TRUE(tree.is_object() && tree.contains("minimize")) << jsonFile;
+    const auto &js = tree["minimize"];
+    ASSERT_TRUE(js.contains("conformations")) << js.dump();
+    const auto &conf = js["conformations"];
+    EXPECT_EQ(2, conf["bonds"].get<int>());
+    EXPECT_EQ(30, conf["number"].get<int>());
+    EXPECT_GT(conf["minimized"].get<int>(), 0);
+    EXPECT_LE(conf["Energy lowest minimum"]["value"].get<double>(),
+              conf["Energy first minimum"]["value"].get<double>() + 1e-6);
+    // The frozen atoms are where they were with respect to each other
+    const auto &before = js["coordinates"]["before"];
+    const auto &after  = js["coordinates"]["after"];
+    for(int i = 0; i < 11; i++)
+    {
+        for(int j = i + 1; j < 11; j++)
+        {
+            EXPECT_NEAR(jsonDistance(before, i, j), jsonDistance(after, i, j), 5e-5) << i << " " << j;
+        }
+    }
+    // The hydroxyl hydrogen is not
+    EXPECT_GT(js["rmsd"]["value"].get<double>(), 0);
+}
+
+// Test: A compound without a bond to turn, and a complex
+TEST_F(MinimizeTest, ConformationsNothingToTurn)
+{
+    {
+        const auto jsonFile = fileManager().getTemporaryFilePath("conf-rigid.json");
+        ASSERT_EQ(0, runMinimize("dichloromethane.sdf", "ACS-g1.xml", "conf-rigid", { "-nconf", "-1" }, jsonFile));
+        const auto tree = readJsonOutput(jsonFile);
+        ASSERT_TRUE(tree.is_object() && tree.contains("minimize")) << jsonFile;
+        const auto &js = tree["minimize"];
+        ASSERT_TRUE(js.contains("conformations")) << js.dump();
+        const auto &conf = js["conformations"];
+        EXPECT_EQ(0, conf["bonds"].get<int>());
+        EXPECT_EQ(0, conf["number"].get<int>());
+        EXPECT_EQ(0, conf["minimized"].get<int>());
+        EXPECT_FALSE(conf["lower"].get<bool>());
+        EXPECT_EQ(0.0, conf["Energy gain"]["value"].get<double>());
+        EXPECT_NEAR(js["Energies after"]["EPOT"]["value"].get<double>(),
+                    conf["Energy lowest minimum"]["value"].get<double>(), 0.002);
+        // Each two of its five atoms have a bond or an angle between them
+        EXPECT_EQ(0.0, conf["Shortest contact lowest minimum"]["distance"]["value"].get<double>());
+        EXPECT_TRUE(fileHasText(fileManager().getTemporaryFilePath("conf-rigid.log"),
+                                "No search for a lower minimum of the energy among conformations"));
+    }
+    {
+        // The two compounds of a complex are not turned as one, and the
+        // interaction energy is that of the structure that is written
+        const auto jsonFile = fileManager().getTemporaryFilePath("conf-complex.json");
+        ASSERT_EQ(0, runMinimize("methanol#water.pdb", "ACS-g1.xml", "conf-complex",
+                                 { "-nconf", "-1", "-seed", "1993" }, jsonFile));
+        const auto tree = readJsonOutput(jsonFile);
+        ASSERT_TRUE(tree.is_object() && tree.contains("minimize")) << jsonFile;
+        const auto &js = tree["minimize"];
+        ASSERT_TRUE(js.contains("conformations")) << js.dump();
+        const auto &conf = js["conformations"];
+        EXPECT_NEAR(js["Energies after"]["EPOT"]["value"].get<double>(),
+                    conf["Energy lowest minimum"]["value"].get<double>(), 0.002);
+        EXPECT_TRUE(js.contains("Interaction energies"));
+        // Methanol has no bond to turn. The shortest contact is between
+        // the two compounds: the six particles of methanol come first
+        EXPECT_EQ(0, conf["number"].get<int>());
+        const auto &contact = conf["Shortest contact lowest minimum"];
+        ASSERT_EQ(2U, contact["particles"].size());
+        const int ai = contact["particles"][0].get<int>();
+        const int aj = contact["particles"][1].get<int>();
+        EXPECT_LT(ai, 6);
+        EXPECT_GE(aj, 6);
+        EXPECT_NEAR(jsonDistance(js["coordinates"]["after"], ai, aj), contact["distance"]["value"].get<double>(), 2e-4);
+    }
+}
+
+// Test: A wrong number of conformations is refused, with and without a command line
+TEST_F(MinimizeTest, ConformationsWrongNumber)
+{
+    const auto jsonFile = fileManager().getTemporaryFilePath("conf-wrong.json");
+    EXPECT_EQ(1, runMinimize("acetone.sdf", "ACS-g1.xml", "conf-wrong", { "-nconf", "-2" }, jsonFile));
+    EXPECT_FALSE(std::filesystem::exists(jsonFile));
+    MinimizeOptions options;
+    EXPECT_EQ(0, options.simulation.minimizeConformations());
+    options.simulation.setMinimizeConformations(-1);
+    EXPECT_NO_THROW(options.checkSettings());
+    options.simulation.setMinimizeConformations(100001);
+    try
+    {
+        options.checkSettings();
+        ADD_FAILURE() << "Accepted a wrong number of conformations";
+    }
+    catch (const gmx::InvalidInputError &ex)
+    {
+        EXPECT_NE(std::string::npos, std::string(ex.what()).find("-nconf")) << ex.what();
+    }
+}
+
 TEST_F(MinimizeTest, WrongSmilesFails)
 {
     const auto jsonFile = fileManager().getTemporaryFilePath("wrongsmiles.json");

@@ -376,6 +376,8 @@ Without the last two points this is the rotor of the Open Babel program, which w
 
 The output of *alexandria nma* lists the number of rotatable bonds and has :math:`S_{conf}` as the component *Conformation* of the standard entropy, which is part of the total. With the flag *-nosconf* the component is zero. There is no such term in the energy or the heat capacity, and none at zero temperature.
 
+The thermochemistry is that of the minimum that the minimization ends in, the one next to the structure that was given. With the option *-nconf* the program first looks for the lowest minimum among conformations of the compound, as :ref:`alexandria minimize does <sec-minimize-conformations>`, such that the frequencies and the enthalpy of formation are those of the most stable conformation.
+
 The *alexandria nma* used above to generate the infrared spectrum in :numref:`fig-ethanol`  computes the thermochemical variables as well (:numref:`tab-thermo`).
 
 The values are given at 0 K and at 298.15 K. The internal energy of the vibrations includes the zero point energy

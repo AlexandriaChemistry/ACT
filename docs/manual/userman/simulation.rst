@@ -26,6 +26,20 @@ The energy of a molecule or small cluster can be minimized using *alexandria min
 where *actff.xml* is the force field file, *coords.pdb* is a structure file (*xyz* and *sdf*
 are supported as well). The *-charges mp2.xml* option indicates a molprop file (database) with monomeric (optimized) structures used for generating charges. The files *afterem.pdb* and *minimize.log* are output files. The minimization algorithm is selected with *-minalg*, atoms can be frozen using an index file with *-freeze* and bond lengths or angles can be constrained with *-constrain*, see :ref:`sec-constraints`. The same minimization can be done using *alexandria simulate -minimize*, which can in addition run a simulation starting from the minimized structure.
 
+.. _sec-minimize-conformations:
+
+.. index::
+   single: conformations; lowest minimum
+   single: energy minimization; conformations
+
+A minimization ends in the minimum next to the structure that it was given, which need not be the lowest minimum of a flexible compound. With the option *-nconf* the program looks for the lowest one among conformations that it makes itself::
+
+    alexandria minimize -ff actff.xml -f coords.pdb -nconf -1 -seed 1993
+
+It turns one side of the compound around each single bond outside a ring, by steps of 60 degrees, and two to five of these bonds together by random angles, and it puts the nitrogen of an amine at the other side of its neighbors. Each conformation is minimized, and as soon as one is lower the search goes on from that minimum, until none of the conformations of the lowest minimum or of the two minima above it is lower. The number given with *-nconf* is that of the conformations made of one minimum: with -1 the program chooses it, 15 for each bond and nitrogen, at most 300 and fewer for a large compound, and 0, the default, means no search. The random numbers follow from *-seed*. The energies, the structure and the other results are those of the lowest minimum then. Atoms that are frozen with *-freeze* do not move, and in a complex each compound is turned around its own bonds, while the compounds move with respect to each other in the minimizations only. The conformations of rings are not searched, for which *alexandria simulate -thermo* has a simulation at a high temperature, see :ref:`sec-simulate-thermo`. *alexandria nma* has the same option, and does the normal mode analysis and the thermochemistry of the lowest minimum.
+
+The search is a test of a force field as well. The log file and the object *conformations* of the JSON output give the energy of the lowest minimum below that of the first one, and in both structures the shortest distance between two atoms that have no bond or angle between them, once for all atoms and once without the hydrogens. If the lowest minimum is tens of kJ/mol below the structure from quantum chemistry, with atoms much closer to each other than their sizes allow, the force field lets the compound fold onto itself: it lacks repulsion between atoms within a compound, which a minimization from a sound structure does not show.
+
 .. index::
    single: bond orders
 

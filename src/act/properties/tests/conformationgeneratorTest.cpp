@@ -149,6 +149,142 @@ TEST(ConformationGeneratorTest, TheSmallerSideTurns)
     EXPECT_EQ(10, ConformationGenerator(longest.Z, longest.bonds).defaultNumber());
 }
 
+TEST(ConformationGeneratorTest, FrozenAtomsDoNotMove)
+{
+    const Chain chain(6);
+    {
+        // The other side turns if the smaller one has a frozen atom
+        const ConformationGenerator generator(chain.Z, chain.bonds, { 0 });
+        const auto &rotations = generator.rotations();
+        ASSERT_EQ(3U, rotations.size());
+        EXPECT_EQ(std::vector<int>({ 3, 4, 5 }), rotations[0].moving);
+        EXPECT_EQ(std::vector<int>({ 4, 5 }), rotations[1].moving);
+        EXPECT_EQ(std::vector<int>({ 5 }), rotations[2].moving);
+        std::mt19937 rng(3);
+        const auto   conformations = generator.generate(chain.x, 40, &rng);
+        EXPECT_FALSE(conformations.empty());
+        for(const auto &x : conformations)
+        {
+            for(int m = 0; m < 3; m++)
+            {
+                EXPECT_EQ(chain.x[0][m], x[0][m]);
+            }
+        }
+    }
+    {
+        // The atoms of the bond are on the axis and may be frozen
+        const ConformationGenerator generator(chain.Z, chain.bonds, { 4 });
+        const auto &rotations = generator.rotations();
+        ASSERT_EQ(3U, rotations.size());
+        EXPECT_EQ(std::vector<int>({ 0 }), rotations[0].moving);
+        EXPECT_EQ(std::vector<int>({ 0, 1 }), rotations[1].moving);
+        EXPECT_EQ(std::vector<int>({ 5 }), rotations[2].moving);
+    }
+    {
+        // A frozen atom at both sides: nothing turns. An atom that is not
+        // there is not frozen
+        EXPECT_TRUE(ConformationGenerator(chain.Z, chain.bonds, { 0, 5 }).rotations().empty());
+        EXPECT_EQ(0, ConformationGenerator(chain.Z, chain.bonds, { 0, 5 }).defaultNumber());
+        EXPECT_EQ(3U, ConformationGenerator(chain.Z, chain.bonds, { -1, 6, 100 }).rotations().size());
+    }
+    {
+        // A frozen nitrogen does not invert: the nitrogen of a chain of
+        // five with a hydrogen
+        Chain amine(5);
+        amine.Z[2] = 7;
+        amine.Z.push_back(1);
+        amine.x.emplace_back(static_cast<real>(0.25), static_cast<real>(-0.06), static_cast<real>(0.08));
+        amine.bonds.push_back({ 2, 5, 1.0 });
+        EXPECT_EQ(1U, ConformationGenerator(amine.Z, amine.bonds).inversions().size());
+        EXPECT_TRUE(ConformationGenerator(amine.Z, amine.bonds, { 2 }).inversions().empty());
+        EXPECT_EQ(1U, ConformationGenerator(amine.Z, amine.bonds, { 1 }).inversions().size());
+    }
+}
+
+TEST(ConformationGeneratorTest, ComplexTurnsEachCompound)
+{
+    // A chain of six and one of four atoms, 0.5 nm apart: the smaller
+    // side of a bond is that within its compound, and the other compound
+    // stays where it is
+    Chain       both(6);
+    const Chain second(4);
+    for(int i = 0; i < 4; i++)
+    {
+        both.Z.push_back(6);
+        both.x.emplace_back(second.x[i][0], second.x[i][1], static_cast<real>(0.5));
+        if (i > 0)
+        {
+            both.bonds.push_back({ 6 + i - 1, 6 + i, 1.0 });
+        }
+    }
+    const ConformationGenerator generator(both.Z, both.bonds);
+    const auto &rotations = generator.rotations();
+    ASSERT_EQ(4U, rotations.size());
+    EXPECT_EQ(std::vector<int>({ 0 }), rotations[0].moving);
+    EXPECT_EQ(std::vector<int>({ 4, 5 }), rotations[1].moving);
+    EXPECT_EQ(std::vector<int>({ 5 }), rotations[2].moving);
+    EXPECT_EQ(7, rotations[3].ai);
+    EXPECT_EQ(8, rotations[3].aj);
+    EXPECT_EQ(std::vector<int>({ 9 }), rotations[3].moving);
+    // The shortest contact is within the first chain, not between the two
+    int ai = -1, aj = -1;
+    EXPECT_NEAR(std::sqrt(0.375*0.375 + 0.09*0.09), generator.shortestContact(both.x, false, &ai, &aj), 1e-6);
+    EXPECT_EQ(0, ai);
+    EXPECT_EQ(3, aj);
+    // Closer together it is between them
+    auto x = both.x;
+    for(int i = 6; i < 10; i++)
+    {
+        x[i][2] = static_cast<real>(0.2);
+    }
+    EXPECT_NEAR(0.2, generator.shortestContact(x, false, &ai, &aj), 1e-6);
+    EXPECT_EQ(0, ai);
+    EXPECT_EQ(6, aj);
+}
+
+TEST(ConformationGeneratorTest, ShortestContact)
+{
+    Chain chain(5);
+    const double third = std::sqrt(0.375*0.375 + 0.09*0.09);
+    {
+        // Atoms with a bond or an angle between them do not count
+        const ConformationGenerator generator(chain.Z, chain.bonds);
+        int ai = -1, aj = -1;
+        EXPECT_NEAR(third, generator.shortestContact(chain.x, false, &ai, &aj), 1e-6);
+        EXPECT_EQ(0, ai);
+        EXPECT_EQ(3, aj);
+        EXPECT_NEAR(third, generator.shortestContact(chain.x, true), 1e-6);
+        // Folded, as a force field without enough repulsion would have it
+        auto x = chain.x;
+        x[4] = { 0, static_cast<real>(0.12), 0 };
+        EXPECT_NEAR(0.12, generator.shortestContact(x, false, &ai, &aj), 1e-6);
+        EXPECT_EQ(0, ai);
+        EXPECT_EQ(4, aj);
+    }
+    {
+        // Without hydrogens
+        chain.Z[0] = 1;
+        chain.Z[3] = 1;
+        const ConformationGenerator generator(chain.Z, chain.bonds);
+        int ai = -1, aj = -1;
+        EXPECT_NEAR(third, generator.shortestContact(chain.x, false, &ai, &aj), 1e-6);
+        EXPECT_EQ(0, ai);
+        EXPECT_EQ(3, aj);
+        EXPECT_NEAR(third, generator.shortestContact(chain.x, true, &ai, &aj), 1e-6);
+        EXPECT_EQ(1, ai);
+        EXPECT_EQ(4, aj);
+    }
+    {
+        // Three atoms have a bond or an angle between each two of them
+        const Chain                 small(3);
+        const ConformationGenerator generator(small.Z, small.bonds);
+        int ai = -1, aj = -1;
+        EXPECT_EQ(0.0, generator.shortestContact(small.x, false, &ai, &aj));
+        EXPECT_EQ(-1, ai);
+        EXPECT_EQ(-1, aj);
+    }
+}
+
 TEST(ConformationGeneratorTest, NothingToTurn)
 {
     const Chain                 chain(3);
